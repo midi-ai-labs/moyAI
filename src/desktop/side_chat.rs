@@ -2437,7 +2437,8 @@ mod tests {
                 selected_text: "SELECTED_OLD_TOOL_OUTPUT".to_string(),
             }),
             "current question",
-            side_chat_system_prompt(""),
+            // Keep the space available for history independent of the default prompt's wording.
+            "Answer using the supplied history.".to_string(),
             4_096,
         )
         .expect("selected source unit must fit");
