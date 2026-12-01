@@ -233,7 +233,9 @@ fn permits_untrusted_write(mask: u32, sid: &str) -> bool {
     mask & WRITE_MASK != 0 && sid != SY && sid != BA
 }
 
-fn verify_protected(file: &File) -> Result<(), String> {
+/// Accept a file or directory only when SYSTEM or Administrators own it and no
+/// other account may change it, as Windows Installer leaves Program Files.
+pub(crate) fn verify_protected(file: &File) -> Result<(), String> {
     let (mut owner, mut acl, mut descriptor) = (null_mut(), null_mut(), null_mut());
     let status = unsafe {
         GetSecurityInfo(

@@ -2538,6 +2538,21 @@ const ACTION_DEFINITIONS = [
     run: async (_state, context) => context.setWindowMaximized(await command<boolean>("toggle_maximize_window")),
   },
   { id: "close-window", label: "ウィンドウを閉じる（トレイに格納）", enabled: always, run: (_state, context) => command("hide_to_tray").catch(() => context.desktopWindow.hide()) },
+  {
+    id: "prepare-update",
+    label: "更新の準備（仕事の完了を待って終了）",
+    menu: "file",
+    palette: true,
+    enabled: (state) => !state.exit_requested && !state.update_preparation,
+    run: () => command("prepare_update"),
+  },
+  {
+    id: "cancel-update-preparation",
+    label: "更新の準備を取りやめる",
+    palette: true,
+    enabled: (state) => !state.exit_requested && Boolean(state.update_preparation),
+    run: () => command("cancel_update_preparation"),
+  },
   { id: "exit-app", label: "moyAIを終了（このPCの仕事も停止）", menu: "file", palette: true, enabled: always, run: () => command("exit_app") },
 ] satisfies readonly ActionSourceDefinition[];
 

@@ -159,6 +159,24 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = signal_host.begin_shutdown();
                 }
             });
+            let (query_host, close_host) = (host.clone(), host.clone());
+            let close_runtime = runtime.handle().clone();
+            if let Err(error) = moyai::installer_close::listen(
+                "moyAIRunnerInstallerClose",
+                moyai::installer_close::Handlers {
+                    can_close: Box::new(move || query_host.can_close_for_installer()),
+                    close: Box::new(move || {
+                        if close_host.close_for_installer().is_ok() {
+                            let wait = close_host.wait_stopped();
+                            let _ = close_runtime.block_on(async {
+                                tokio::time::timeout(std::time::Duration::from_secs(10), wait).await
+                            });
+                        }
+                    }),
+                },
+            ) {
+                eprintln!("{error}");
+            }
             let result = listener.serve(host.clone(), &runtime);
             host.begin_shutdown()?;
             runtime.block_on(host.wait_shutdown())?;

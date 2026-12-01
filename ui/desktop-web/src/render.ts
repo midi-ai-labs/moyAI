@@ -58,6 +58,7 @@ import type {
   ProjectRow,
   SessionRow,
   TaskActivityState,
+  UpdatePreparation,
 } from "./types.ts";
 import {
   sideChatModelOptionLabel,
@@ -196,8 +197,39 @@ export function renderDesktopMarkup(
 ): string {
   const exitNotice = model.view.exit_requested
     ? '<div class="desktop-exit-notice" role="status" aria-live="polite"><strong>moyAIの終了処理</strong><span>このPCの仕事と起動したアプリの停止を確認しています。</span></div>'
-    : "";
+    : model.view.update_preparation
+      ? renderUpdatePreparationNotice(model.view.update_preparation)
+      : "";
   return exitNotice + renderDesktopContent(model, options);
+}
+
+/** Shows what 「更新の準備」 still waits for; the counts come from Rust. */
+export function renderUpdatePreparationNotice(progress: UpdatePreparation): string {
+  const waits: string[] = [];
+  if (progress.local_tasks > 0) waits.push(`このPCで実行中の依頼: ${progress.local_tasks}件`);
+  if (progress.shared_attempts > 0) waits.push(`このPCで実行中の共有の仕事: ${progress.shared_attempts}件`);
+  if (progress.remote_jobs > 0) waits.push(`他のPCとの間で実行中の仕事: ${progress.remote_jobs}件`);
+  if (progress.approvals_pending > 0) {
+    waits.push(`承認待ち: ${progress.approvals_pending}件。承認するか停止するまで、準備は終わりません。`);
+  }
+  if (progress.unknown_attempts > 0) {
+    waits.push(`停止を確認できない共有の仕事: ${progress.unknown_attempts}件。「このPCで仕事を実行」で状態を確認してください。`);
+  }
+  if (progress.runner_unconfirmed) waits.push("実行機能（Runner）の状態を確認しています。");
+  const summary = waits.length > 0
+    ? "次の仕事が終わると、moyAIを終了します。仕事を途中で停止することはありません。"
+    : "待っている仕事はありません。moyAIを終了します。";
+  const notes: string[] = [];
+  if (progress.retained_apps > 0) notes.push(`終了の際に、保持中のアプリ${progress.retained_apps}件を停止します。`);
+  if (progress.intake_paused) notes.push("新しい共有の仕事の受付を一時停止しました。次にmoyAIを起動すると、自動で再開します。");
+  notes.push("準備中は新しい依頼を送信できません。");
+  return `<section class="desktop-update-notice" role="status" aria-live="polite" aria-labelledby="desktop-update-notice-title">
+    <strong id="desktop-update-notice-title">更新の準備中</strong>
+    <p>${escapeHtml(summary)}</p>
+    ${waits.length > 0 ? `<ul>${waits.map((wait) => `<li>${escapeHtml(wait)}</li>`).join("")}</ul>` : ""}
+    ${notes.map((note) => `<p class="desktop-update-note">${escapeHtml(note)}</p>`).join("")}
+    <div class="desktop-update-actions"><button type="button" data-action="cancel-update-preparation">準備を取りやめる</button></div>
+  </section>`;
 }
 
 function renderDesktopContent(model: DesktopRenderModel, options: DesktopMarkupOptions): string {

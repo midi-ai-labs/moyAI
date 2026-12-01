@@ -1,0 +1,7 @@
+<WixLocalization Culture="ja-JP" Codepage="932" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="PackageDescription" Value="moyAI" />
+  <String Id="FontFace" Value="Meiryo UI" />
+  <String Id="DowngradeError" Value="このPCには、より新しいmoyAIが導入されています。保存データを守るため、古い版には戻せません。新しい版をそのまま使ってください。" />
+  <String Id="WebView2Missing" Value="moyAIの画面の表示に必要なMicrosoft Edge WebView2 Runtimeが、このPCにありません。社内の配布担当にWebView2 Runtimeの導入を依頼してから、もう一度このインストーラーを開いてください。" />
+  <String Id="LaunchDesktop" Value="moyAIを開く" />
+</WixLocalization>

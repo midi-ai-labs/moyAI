@@ -13,6 +13,7 @@ pub mod distribution;
 #[cfg(feature = "tauri-desktop")]
 mod exit_progress;
 #[cfg(feature = "tauri-desktop")]
+pub mod installer;
 pub mod join_config;
 #[cfg(feature = "tauri-desktop")]
 pub(crate) mod mcp_peers;

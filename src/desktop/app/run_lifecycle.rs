@@ -28,9 +28,8 @@ impl DesktopController {
         prompt_review_to_cancel: Option<PromptReviewTarget>,
         expected_active_turn: ActiveTurnExpectation,
     ) -> bool {
-        if self.exit_drain.is_some() {
-            self.state
-                .set_status_message("moyAIを終了しています。新しい依頼は送信できません。");
+        if let Some(refusal) = self.new_work_refusal() {
+            self.state.set_status_message(refusal);
             return false;
         }
         if self.state.app_state.prompt_review.is_some() && prompt_review_to_cancel.is_none() {

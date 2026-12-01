@@ -376,8 +376,8 @@ impl DesktopController {
         text: String,
         admission_ack_timeout: std::time::Duration,
     ) -> Result<(), String> {
-        if self.exit_drain.is_some() {
-            return Err("moyAIを終了しています。新しい依頼は送信できません。".to_string());
+        if let Some(refusal) = self.new_work_refusal() {
+            return Err(refusal.to_string());
         }
         self.ensure_current_side_chat_owner(owner_session_id)?;
         let text = text.trim().to_string();

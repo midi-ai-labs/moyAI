@@ -459,6 +459,7 @@ export interface DesktopWebState {
   stop_target: StopMutationTarget | null;
   busy: boolean;
   exit_requested?: boolean;
+  update_preparation?: UpdatePreparation | null;
   task_activity_state: TaskActivityState;
   async_polling_required: boolean;
   pending_async_operations: string[];
@@ -535,4 +536,16 @@ export interface DesktopWebState {
 
 export interface DesktopViewState extends DesktopWebState {
   config_draft: ConfigDraftCapabilityProjection;
+}
+
+/** Work that 「更新の準備」 waits for. Counts are owned by Rust. */
+export interface UpdatePreparation {
+  local_tasks: number;
+  shared_attempts: number;
+  unknown_attempts: number;
+  remote_jobs: number;
+  approvals_pending: number;
+  retained_apps: number;
+  runner_unconfirmed: boolean;
+  intake_paused: boolean;
 }

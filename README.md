@@ -156,6 +156,21 @@ Windowsのnative sandbox試験には、明示的に起動承認したhelper test
 
 公開配布はcleanな確定commitから `scripts/package-release.ps1` で作成します。Desktop・CLI・Runner・cleanup・sandbox helperを再ビルドし、版とcommitに対応する手動GUI証跡、Hubは別配布物の実バイナリとの組合せを確認します。資材と引数は[配布を作る担当者向け](docs/user/windows-setup.md#配布を作る担当者向け)を参照してください。配布物の実動作確認後に、ZIP・manifest・SHA256を公開します。
 
+### MSIを作る（未リリース）
+
+Windows Installerの導入用パッケージは、WiX v7（.NET SDK 8以降と `dotnet` が必要）で作ります。WiX v7はビルドのたびに利用条件（OSMF EULA）への同意を求めるため、`installer/moyAI.wixproj` で同意を指定しています。
+
+```powershell
+npm ci
+npm run build:desktop-web
+cargo build --locked --release --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup-desktop --bin moyai-sandbox
+dotnet build installer/moyAI.wixproj -c Release -t:Rebuild
+```
+
+版は `Cargo.toml`、実行ファイルは `target\release`、第三者通知は `installer\THIRD_PARTY_NOTICES.txt` から読みます。`-t:Rebuild` を付けないと、前回の中間ファイル（`installer\obj`）が再利用され、版やProductCodeが更新されないことがあります。`.cargo/config.toml` でC実行環境を静的にリンクするため、MSIにVisual C++のDLLは含めません。WebView2は導入済みのEvergreen版を使い、見つからない場合は導入を始めずに案内を表示します。
+
+依存を変えた場合は `python scripts/third-party-notices.py installer/THIRD_PARTY_NOTICES.txt` で第三者通知を作り直してcommitします。リリース用のMSIは `.github/workflows/msi.yml` がタグの追加または手動実行で作り、artifactとして置きます。このworkflowは、commit済みの第三者通知が作り直した内容と一致しない場合に失敗します。
+
 ## License
 
 [MIT](LICENSE)。Copyright (c) 2026 Hideyoshi Takahashi。`midi-ai-labs` は本個人プロジェクトのGitHub namespaceです。

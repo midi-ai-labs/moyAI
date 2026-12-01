@@ -212,6 +212,40 @@ select:focus-visible,
   pointer-events: none;
 }
 
+.desktop-update-notice {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  /* Below modals, so an approval asked while preparing stays usable. */
+  z-index: 95;
+  display: grid;
+  gap: 6px;
+  width: min(400px, calc(100vw - 36px));
+  padding: 14px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 8px 32px #0008;
+}
+
+.desktop-update-notice p,
+.desktop-update-notice ul {
+  margin: 0;
+}
+
+.desktop-update-notice ul {
+  padding-left: 1.2em;
+}
+
+.desktop-update-note {
+  color: var(--muted);
+}
+
+.desktop-update-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .app-titlebar {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

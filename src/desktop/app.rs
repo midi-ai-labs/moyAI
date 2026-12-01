@@ -1425,6 +1425,10 @@ pub(crate) struct DesktopController {
     next_permission_request_id: Arc<AtomicU64>,
     run_lifecycle: DesktopRunLifecycle,
     exit_drain: Option<DesktopExitDrain>,
+    /// "更新の準備": admission is closed while current work finishes; the
+    /// generation lets a cancelled watcher stop without touching a newer one.
+    update_preparation: Option<(u64, super::web_model::DesktopUpdatePreparationProjection)>,
+    update_preparation_generation: u64,
     prompt_review_workers: Vec<std::thread::JoinHandle<()>>,
     pending_root_submission: Option<PendingRootSubmission>,
     // Keep text-edit snapshots with their draft session when the user navigates away.
@@ -1697,6 +1701,8 @@ impl DesktopController {
             next_permission_request_id: Arc::new(AtomicU64::new(1)),
             run_lifecycle: DesktopRunLifecycle::default(),
             exit_drain: None,
+            update_preparation: None,
+            update_preparation_generation: 0,
             prompt_review_workers: Vec::new(),
             pending_root_submission: None,
             edit_image_drafts: HashMap::new(),
@@ -1792,6 +1798,10 @@ impl DesktopController {
         );
         projection.projection_revision = projection_revision_text(revision);
         projection.exit_requested = self.exit_drain.is_some();
+        projection.update_preparation = self
+            .update_preparation
+            .as_ref()
+            .map(|(_, progress)| progress.clone());
         if let Some(network) = &self.state.device_network {
             let jobs = network.remote_jobs();
             if !projection.confirmation_visible
@@ -2423,9 +2433,8 @@ impl DesktopController {
         raw_prompt: String,
         expected_active_turn: ActiveTurnExpectation,
     ) -> bool {
-        if self.exit_drain.is_some() {
-            self.state
-                .set_status_message("moyAIを終了しています。新しい依頼は送信できません。");
+        if let Some(refusal) = self.new_work_refusal() {
+            self.state.set_status_message(refusal);
             return false;
         }
         if !self.ensure_unscoped_prompt_review_action("prompt enhancement") {
@@ -3421,6 +3430,93 @@ impl DesktopController {
         if !preserve_permission_after_root_finish(self.pending_permission.as_ref()) {
             self.pending_permission = None;
         }
+    }
+
+    /// The single local admission fence for new work. Exit and update
+    /// preparation both close it; running work and approvals continue.
+    pub(crate) fn new_work_refusal(&self) -> Option<&'static str> {
+        if self.exit_drain.is_some() {
+            return Some("moyAIを終了しています。新しい依頼は送信できません。");
+        }
+        if self.update_preparation.is_some() {
+            return Some(
+                "更新の準備中です。新しい依頼は送信できません。準備を取りやめると送信できます。",
+            );
+        }
+        None
+    }
+
+    /// Start "更新の準備". Returns the watcher generation, or None when a
+    /// preparation is already running. The ordinary exit cannot be prepared.
+    pub(crate) fn begin_update_preparation(&mut self) -> Result<Option<u64>, String> {
+        if self.exit_drain.is_some() {
+            return Err("moyAIを終了しています。".into());
+        }
+        if self.update_preparation.is_some() {
+            return Ok(None);
+        }
+        self.update_preparation_generation += 1;
+        let generation = self.update_preparation_generation;
+        self.update_preparation = Some((generation, Default::default()));
+        // The request comes from a menu or the palette; close it so the notice is visible.
+        if matches!(
+            self.state.view.overlay,
+            super::state::DesktopOverlay::FileMenu
+                | super::state::DesktopOverlay::EditMenu
+                | super::state::DesktopOverlay::ViewMenu
+                | super::state::DesktopOverlay::HelpMenu
+                | super::state::DesktopOverlay::ProjectMenu
+                | super::state::DesktopOverlay::CommandPalette
+        ) {
+            self.state.hide_overlay();
+        }
+        self.state.set_status_message(
+            "更新の準備を始めました。実行中の仕事が終わると、moyAIを終了します。",
+        );
+        Ok(Some(generation))
+    }
+
+    /// Reopen admission. Returns false when no preparation was running.
+    pub(crate) fn cancel_update_preparation(&mut self) -> bool {
+        if self.exit_drain.is_some() || self.update_preparation.take().is_none() {
+            return false;
+        }
+        self.state
+            .set_status_message("更新の準備を取りやめました。新しい依頼を送信できます。");
+        true
+    }
+
+    pub(crate) fn update_preparation_is(&self, generation: u64) -> bool {
+        self.update_preparation
+            .as_ref()
+            .is_some_and(|(current, _)| *current == generation)
+    }
+
+    /// Store the watcher's latest observation. Returns true when it changed.
+    pub(crate) fn record_update_preparation(
+        &mut self,
+        generation: u64,
+        progress: super::web_model::DesktopUpdatePreparationProjection,
+    ) -> bool {
+        match &mut self.update_preparation {
+            Some((current, stored)) if *current == generation && *stored != progress => {
+                *stored = progress;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Local work that must finish before the update can exit.
+    /// Returns (running tasks, approvals waiting for a person).
+    pub(crate) fn local_update_work(&mut self) -> (u32, u32) {
+        self.drain_runtime_messages();
+        self.prompt_review_workers
+            .retain(|worker| !worker.is_finished());
+        let tasks = u32::from(self.run_lifecycle.root_is_active())
+            + self.side_chat_runs.len() as u32
+            + self.prompt_review_workers.len() as u32;
+        (tasks, u32::from(self.pending_permission.is_some()))
     }
 
     /// Close local admission once and let the existing Stop owners settle their

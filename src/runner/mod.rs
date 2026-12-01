@@ -5,7 +5,7 @@
 //! start journal and accepts only authenticated Hub assignments for operator-installed mappings.
 
 mod approval;
-mod autostart;
+pub(crate) mod autostart;
 pub mod operations;
 pub mod provision;
 mod render;
@@ -338,6 +338,34 @@ impl RunnerHost {
 
     pub async fn wait_stopped(&self) {
         self.inner.stopped.cancelled().await;
+    }
+
+    /// Windows Installer asks a running Runner to close before it replaces
+    /// the files. Agree only when closing interrupts nothing: no execution is
+    /// active or unconfirmed, and no Hub-shared worker is attached. An
+    /// execution PC ends its Runner through Desktop's 「更新の準備」 instead.
+    pub fn can_close_for_installer(&self) -> bool {
+        let idle = self.inner.state.lock().is_ok_and(|state| {
+            state.closing
+                || state
+                    .runs
+                    .values()
+                    .all(|run| !run.active() && run.processes_drained)
+        });
+        idle && self
+            .inner
+            .shared_worker
+            .try_lock()
+            .is_ok_and(|worker| worker.is_none())
+    }
+
+    /// Close for Windows Installer after `can_close_for_installer` agreed.
+    /// The quiescent shutdown refuses again if work started in between.
+    pub fn close_for_installer(&self) -> Result<(), RunnerError> {
+        if self.is_stopped() {
+            return Ok(());
+        }
+        self.begin_quiescent_shutdown()
     }
 
     /// Entry points must keep their runtime alive through the shared worker's

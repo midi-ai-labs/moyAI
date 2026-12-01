@@ -256,3 +256,95 @@ fn hub_project_refresh_cannot_supply_or_replace_a_local_folder() {
     assert!(state.view.projects[0].directory.is_none());
     assert!(state.view.projects[0].access_mode.is_none());
 }
+
+#[tokio::test]
+async fn update_pause_marker_resumes_only_a_pause_it_recorded() {
+    use crate::storage::{SqliteStore, StoragePaths, StoreBundle};
+    let base = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("project_sandbox/update-preparation/marker");
+    std::fs::create_dir_all(&base).unwrap();
+    let temp = tempfile::tempdir_in(base).unwrap();
+    let root = camino::Utf8Path::from_path(temp.path()).unwrap();
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let paths = StoragePaths {
+        data_dir: root.join("data"),
+        database_path: root.join("data/db.sqlite3"),
+        truncation_dir: root.join("data/output"),
+    };
+    let sqlite = SqliteStore::open(&paths).unwrap();
+    sqlite.migrate().unwrap();
+    let directory = root.join("config/device");
+    let service = DeviceNetworkService::for_workspace(
+        directory.clone(),
+        workspace,
+        StoreBundle::new(sqlite),
+        crate::config::ResolvedConfig::default(),
+    )
+    .await
+    .unwrap();
+    let status = |state: &str| -> RunnerOperationsProjection {
+        serde_json::from_value(serde_json::json!({
+            "runner_id": ulid::Ulid::new(), "mode":"shared", "state":state, "accepting":state == "available",
+            "folder_change_blocked":false, "maintenance_until_ms":null, "autostart":false,
+            "templates":[],"environments":[],"active_attempts":[],"unknown_attempts":[],"error":null,"desktop_binding":"current"
+        }))
+        .unwrap()
+    };
+    service
+        .inner
+        .execution
+        .state
+        .lock()
+        .unwrap()
+        .bind("current");
+
+    // A PC that does not execute shared work has nothing to pause or record.
+    assert_eq!(service.pause_execution_for_update().await, Ok(false));
+    assert!(!update_pause_marker_exists(&directory));
+    assert!(!service.startup_resume_after_update_pending());
+    assert_eq!(
+        service.resume_execution_paused_for_update().await,
+        Ok(false)
+    );
+
+    // A paused Runner without the marker is the user's own pause: leave it.
+    service.accept_execution_status("current", status("paused"));
+    assert!(service.execution_projection().can_resume);
+    assert_eq!(
+        service.resume_execution_paused_for_update().await,
+        Ok(false)
+    );
+
+    // A previous process paused for an update; resuming needs the Runner, so a
+    // failed request keeps the marker for the next attempt.
+    write_update_pause_marker(&directory).unwrap();
+    assert!(service.startup_resume_after_update_pending());
+    assert!(service.resume_execution_paused_for_update().await.is_err());
+    assert!(update_pause_marker_exists(&directory));
+
+    // The marker of a preparation running in this process is not resumed here.
+    service
+        .inner
+        .execution
+        .update_pause_owned
+        .store(true, Ordering::Release);
+    assert!(!service.startup_resume_after_update_pending());
+    service
+        .inner
+        .execution
+        .update_pause_owned
+        .store(false, Ordering::Release);
+
+    // Intake already open (for example, resumed by the user) retires the marker.
+    service.accept_execution_status("current", status("available"));
+    assert!(service.execution_projection().can_pause);
+    assert_eq!(
+        service.resume_execution_paused_for_update().await,
+        Ok(false)
+    );
+    assert!(!update_pause_marker_exists(&directory));
+    assert!(!service.startup_resume_after_update_pending());
+}

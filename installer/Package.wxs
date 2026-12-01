@@ -1,0 +1,228 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!--
+    UpgradeCode identifies "moyAI" (Desktop) across all versions. Never change
+    it: MajorUpgrade uses it to replace the installed version and refuse
+    downgrades. Hub has its own package and UpgradeCode.
+  -->
+  <Package Name="moyAI"
+           Manufacturer="midi-ai-labs"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="5497D2B7-1215-4C85-8BDE-E650FEF2E833"
+           Scope="perMachine"
+           Language="1041"
+           Codepage="932">
+    <SummaryInformation Description="!(loc.PackageDescription)" />
+
+    <!--
+      The database migrations only move forward, so an older Desktop must not
+      open data written by a newer one. Same-version reinstall is allowed so
+      that a rebuilt development MSI replaces the previous build.
+    -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="!(loc.DowngradeError)" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="DesktopIcon" SourceFile="$(var.RepoDir)\logo\fabicon\moyai_app_icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="DesktopIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/midi-ai-labs/moyAI" />
+
+    <!--
+      Desktop shows its screen with the Evergreen WebView2 Runtime that Windows
+      11 includes and Windows Update installs on Windows 10. The package does
+      not carry or download it; without it, stop before changing anything.
+    -->
+    <Property Id="WEBVIEW2_MACHINE">
+      <RegistrySearch Root="HKLM" Bitness="always32" Type="raw" Name="pv"
+                      Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" />
+    </Property>
+    <Property Id="WEBVIEW2_USER">
+      <RegistrySearch Root="HKCU" Type="raw" Name="pv"
+                      Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" />
+    </Property>
+    <Launch Message="!(loc.WebView2Missing)"
+            Condition="Installed OR REMOVE OR (WEBVIEW2_MACHINE AND WEBVIEW2_MACHINE &lt;&gt; &quot;0.0.0.0&quot;) OR (WEBVIEW2_USER AND WEBVIEW2_USER &lt;&gt; &quot;0.0.0.0&quot;)" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="MoyaiFolder" Name="moyAI">
+        <Directory Id="INSTALLFOLDER" Name="Desktop">
+          <Directory Id="AppFolder" Name="app">
+            <Directory Id="BinFolder" Name="bin" />
+            <Directory Id="MaintenanceFolder" Name="maintenance" />
+          </Directory>
+        </Directory>
+        <Directory Id="SandboxFolder" Name="SandboxService" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MoyaiMenuFolder" Name="moyAI" />
+    </StandardDirectory>
+
+    <!--
+      moyAI verifies at every start that these folders and the helper belong
+      to SYSTEM or Administrators and that nobody else can change them
+      (src/sandbox_broker/installed.rs). Program Files would otherwise pass on
+      write access for TrustedInstaller and CREATOR OWNER, so both folders get
+      a protected list: full control for SYSTEM and Administrators, read and
+      run for Users. Hub's folder below moyAI inherits it.
+    -->
+    <ComponentGroup Id="ProtectedFolders">
+      <Component Id="MoyaiFolderSecurity" Directory="MoyaiFolder" Bitness="always64"
+                 Guid="0E6B8C51-3E2A-4C8D-9B57-2F1D7A44C1A1">
+        <CreateFolder>
+          <PermissionEx Sddl="O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+        </CreateFolder>
+        <!-- The script-based Setup created moyAI; removed only when empty, as Hub may still use it. -->
+        <RemoveFolder Id="RemoveMoyaiFolder" On="uninstall" />
+      </Component>
+      <Component Id="SandboxFolderSecurity" Directory="SandboxFolder" Bitness="always64"
+                 Guid="6F2C9E07-1B4A-4E55-A3D9-8C0B5E7F2D90">
+        <CreateFolder>
+          <PermissionEx Sddl="O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+        </CreateFolder>
+        <RemoveFolder Id="RemoveSandboxFolder" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="DesktopFiles">
+      <Component Id="DesktopExecutable" Directory="BinFolder" Bitness="always64">
+        <File Id="DesktopExe" Source="$(var.DesktopBinDir)\moyai-desktop.exe" KeyPath="yes">
+          <Shortcut Id="DesktopShortcut"
+                    Directory="MoyaiMenuFolder"
+                    Name="moyAI"
+                    WorkingDirectory="BinFolder"
+                    Icon="DesktopIcon"
+                    Advertise="no" />
+        </File>
+        <!--
+          Connection files (.moyai-join) from a Hub administrator open in moyAI,
+          which shows the Hub before connecting. Registered for all users, with
+          the executable they start.
+        -->
+        <RegistryValue Root="HKLM" Key="Software\Classes\.moyai-join" Type="string"
+                       Value="moyAI.JoinConfig" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\moyAI.JoinConfig" Type="string"
+                       Value="moyAI Hub connection" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\moyAI.JoinConfig\DefaultIcon" Type="string"
+                       Value="&quot;[#DesktopExe]&quot;,0" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\moyAI.JoinConfig\shell\open\command" Type="string"
+                       Value="&quot;[#DesktopExe]&quot; --join-config &quot;%1&quot;" />
+        <RemoveFolder Id="RemoveMoyaiMenuFolder" Directory="MoyaiMenuFolder" On="uninstall" />
+        <!-- The script-based Setup created these folders too; removed only when empty. -->
+        <RemoveFolder Id="RemoveBinFolder" Directory="BinFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveAppFolder" Directory="AppFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      </Component>
+      <Component Id="DesktopCli" Directory="BinFolder" Bitness="always64">
+        <File Id="CliExe" Source="$(var.DesktopBinDir)\moyai.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopRunner" Directory="BinFolder" Bitness="always64">
+        <File Id="RunnerExe" Source="$(var.DesktopBinDir)\moyai-runner.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopSandboxClient" Directory="BinFolder" Bitness="always64">
+        <!-- Desktop compares this copy with the service's before it connects. -->
+        <File Id="ClientSandboxExe" Source="$(var.DesktopBinDir)\moyai-sandbox.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopCleanup" Directory="MaintenanceFolder" Bitness="always64">
+        <File Id="CleanupExe" Source="$(var.DesktopBinDir)\moyai-cleanup-desktop.exe" KeyPath="yes" />
+        <RemoveFolder Id="RemoveMaintenanceFolder" On="uninstall" />
+      </Component>
+      <Component Id="DesktopLicense" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="LicenseFile" Source="$(var.RepoDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopNotices" Directory="INSTALLFOLDER" Bitness="always64">
+        <File Id="NoticesFile" Source="$(var.NoticesFile)" Name="THIRD_PARTY_NOTICES.txt" KeyPath="yes" />
+      </Component>
+
+      <!--
+        The sandbox helper runs as the demand-start service MoyAISandbox. Its
+        fixed form (own process, LocalSystem, the image with the service
+        argument) and the
+        access list below are what moyAI accepts. Interactive users may query
+        and start it; only SYSTEM and Administrators may change it.
+      -->
+      <Component Id="SandboxService" Directory="SandboxFolder" Bitness="always64">
+        <File Id="ServiceSandboxExe" Source="$(var.DesktopBinDir)\moyai-sandbox.exe" KeyPath="yes" />
+        <ServiceInstall Id="SandboxServiceInstall"
+                        Name="MoyAISandbox"
+                        DisplayName="moyAI Sandbox"
+                        Type="ownProcess"
+                        Start="demand"
+                        Account="LocalSystem"
+                        ErrorControl="normal"
+                        Arguments="--service"
+                        Vital="yes">
+          <PermissionEx Sddl="O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x15;;;IU)" />
+        </ServiceInstall>
+        <ServiceControl Id="SandboxServiceControl" Name="MoyAISandbox" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Desktop" Title="moyAI" Level="1">
+      <ComponentGroupRef Id="ProtectedFolders" />
+      <ComponentGroupRef Id="DesktopFiles" />
+    </Feature>
+
+    <!--
+      Desktop's own executable does what Windows Installer cannot. WixQuietExec
+      runs it without a window and writes its output to the MSI log. A failed
+      step does not stop the install or removal; it removes nothing it cannot
+      verify.
+    -->
+    <SetProperty Id="DesktopInstallMachine" Value="&quot;[#DesktopExe]&quot; --installer-install-machine"
+                 Before="DesktopInstallMachine" Sequence="execute" />
+    <CustomAction Id="DesktopInstallMachine" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="DesktopUninstallUser" Value="&quot;[#DesktopExe]&quot; --installer-uninstall-user"
+                 Before="DesktopUninstallUser" Sequence="execute" />
+    <CustomAction Id="DesktopUninstallUser" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <!--
+        After the files are placed and before the service is registered: the
+        legacy cleanup keeps the MSI's own files and removes the script-based
+        Setup's registration of MoyAISandbox, which StopServices has stopped.
+      -->
+      <Custom Action="DesktopInstallMachine" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <!-- Only on a real removal. A major upgrade keeps the Runner's logon start. -->
+      <Custom Action="DesktopUninstallUser" Before="RemoveFiles"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <!--
+      Runs from the finish dialog in the person's own, non-elevated installer
+      process, so moyAI starts as that person, not as the administrator.
+    -->
+    <CustomAction Id="LaunchDesktop" FileRef="DesktopExe" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchDesktop)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+
+    <UI Id="DesktopUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="!(loc.FontFace)" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="!(loc.FontFace)" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="!(loc.FontFace)" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <!-- One path: welcome, install, finish. No license or folder pages. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchDesktop" Order="1"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Package>
+</Wix>

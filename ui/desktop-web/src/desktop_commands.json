@@ -91,6 +91,8 @@
   "toggle_maximize_window",
   "hide_to_tray",
   "exit_app",
+  "prepare_update",
+  "cancel_update_preparation",
   "show_hub_editor",
   "show_shared_work",
   "shared_work_projection",

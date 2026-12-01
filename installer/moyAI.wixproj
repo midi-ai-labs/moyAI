@@ -1,0 +1,43 @@
+<Project Sdk="WixToolset.Sdk/7.0.1">
+  <!--
+    Builds the per-machine moyAI Desktop MSI from an already built release:
+    npm ci, npm run build:desktop-web, a locked release cargo build of the
+    binaries the package places, then dotnet build installer -c Release.
+    Defaults: the version in Cargo.toml, binaries in target\release and the
+    notices in installer\THIRD_PARTY_NOTICES.txt (scripts\third-party-notices.py).
+    Override with -p:ProductVersion, -p:DesktopBinDir or -p:NoticesFile.
+    WiX v7 requires accepting its EULA (OSMF) on every build.
+  -->
+  <PropertyGroup>
+    <OutputName>moyAI</OutputName>
+    <OutputType>Package</OutputType>
+    <Platform>x64</Platform>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <AcceptEula>wix7</AcceptEula>
+    <Cultures>ja-JP</Cultures>
+    <RepoDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</RepoDir>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(RepoDir)\Cargo.toml')), '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value)</ProductVersion>
+    <DesktopBinDir Condition="'$(DesktopBinDir)' == ''">$(RepoDir)\target\release</DesktopBinDir>
+    <NoticesFile Condition="'$(NoticesFile)' == ''">$(MSBuildThisFileDirectory)THIRD_PARTY_NOTICES.txt</NoticesFile>
+    <!--
+      ICE43/ICE57 assume the Start menu folder is per-user. This package is
+      perMachine (ALLUSERS=1), so the shortcut goes to the all-users Start menu.
+    -->
+    <SuppressIces>ICE43;ICE57</SuppressIces>
+    <DefineConstants>ProductVersion=$(ProductVersion);DesktopBinDir=$(DesktopBinDir);NoticesFile=$(NoticesFile);RepoDir=$(RepoDir)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="7.0.1" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="7.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <RequiredBinary Include="moyai.exe;moyai-desktop.exe;moyai-runner.exe;moyai-sandbox.exe;moyai-cleanup-desktop.exe" />
+  </ItemGroup>
+  <Target Name="RequireDesktopInputs" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(ProductVersion)' == ''" Text="Cannot read the package version from Cargo.toml." />
+    <Error Condition="!Exists('$(DesktopBinDir)\%(RequiredBinary.Identity)')"
+           Text="Build the release binaries first: $(DesktopBinDir) has no %(RequiredBinary.Identity)." />
+    <Error Condition="!Exists('$(NoticesFile)')"
+           Text="Third-party notices for this build are missing: $(NoticesFile)" />
+  </Target>
+</Project>

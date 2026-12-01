@@ -25,6 +25,7 @@ import {
   renderThreadContent,
   renderTitlebar,
   renderTopbar,
+  renderUpdatePreparationNotice,
   type LocalConfirmation,
 } from "../src/render.ts";
 import {
@@ -629,6 +630,10 @@ function representativeSurfaces(): RenderedSurface[] {
   const surfaces: RenderedSurface[] = [
     { name: "startup", html: renderStartupSplash(base, 1_000, 500) },
     { name: "titlebar", html: renderTitlebar(true, false, "file_menu") },
+    { name: "update-preparation", html: renderUpdatePreparationNotice({
+      local_tasks: 1, shared_attempts: 0, unknown_attempts: 0, remote_jobs: 0,
+      approvals_pending: 0, retained_apps: 0, runner_unconfirmed: false, intake_paused: false,
+    }) },
     { name: "sidebar", html: renderSidebar(base) },
     { name: "topbar", html: renderTopbar(base, local) },
     { name: "run-status", html: renderRunStatusStrip(base) },
@@ -1764,6 +1769,53 @@ test("every action rendered by public GUI surfaces resolves through the single r
     }
   }
   assert.deepEqual(unresolved, []);
+});
+
+test("update preparation lists only the work it still waits for and keeps a cancel control", () => {
+  const waiting = renderUpdatePreparationNotice({
+    local_tasks: 1, shared_attempts: 2, unknown_attempts: 1, remote_jobs: 0,
+    approvals_pending: 1, retained_apps: 3, runner_unconfirmed: false, intake_paused: true,
+  });
+  assert.match(waiting, /更新の準備中/);
+  assert.match(waiting, /このPCで実行中の依頼: 1件/);
+  assert.match(waiting, /このPCで実行中の共有の仕事: 2件/);
+  assert.match(waiting, /承認待ち: 1件/);
+  assert.match(waiting, /停止を確認できない共有の仕事: 1件/);
+  assert.match(waiting, /保持中のアプリ3件を停止します/);
+  assert.match(waiting, /次にmoyAIを起動すると、自動で再開します/);
+  assert.doesNotMatch(waiting, /他のPCとの間で実行中の仕事/);
+  assert.match(waiting, /data-action="cancel-update-preparation"/);
+
+  const idle = renderUpdatePreparationNotice({
+    local_tasks: 0, shared_attempts: 0, unknown_attempts: 0, remote_jobs: 0,
+    approvals_pending: 0, retained_apps: 0, runner_unconfirmed: false, intake_paused: false,
+  });
+  assert.match(idle, /待っている仕事はありません/);
+  assert.doesNotMatch(idle, /<ul>/);
+  assert.doesNotMatch(idle, /受付を一時停止しました/);
+});
+
+test("update preparation actions open and close with the preparation and stop at exit", () => {
+  const progress = {
+    local_tasks: 0, shared_attempts: 0, unknown_attempts: 0, remote_jobs: 0,
+    approvals_pending: 0, retained_apps: 0, runner_unconfirmed: false, intake_paused: false,
+  };
+  const local = defaultRenderLocal();
+  const model = (overrides: Parameters<typeof representativeState>[0]) =>
+    createDesktopRenderModel(representativeState(overrides), local);
+  const idle = model({});
+  assert.equal(actionEnabledById("prepare-update", idle), true);
+  assert.equal(actionEnabledById("cancel-update-preparation", idle), false);
+  const preparing = model({ update_preparation: progress });
+  assert.equal(actionEnabledById("prepare-update", preparing), false);
+  assert.equal(actionEnabledById("cancel-update-preparation", preparing), true);
+  const exiting = model({ update_preparation: progress, exit_requested: true });
+  assert.equal(actionEnabledById("prepare-update", exiting), false);
+  assert.equal(actionEnabledById("cancel-update-preparation", exiting), false);
+  assert.match(renderDesktopMarkup(preparing, { backgroundInert: false, taskActivityDelay: "0ms" }), /desktop-update-notice/);
+  const exitMarkup = renderDesktopMarkup(exiting, { backgroundInert: false, taskActivityDelay: "0ms" });
+  assert.match(exitMarkup, /desktop-exit-notice/);
+  assert.doesNotMatch(exitMarkup, /desktop-update-notice/);
 });
 
 test("every registry action is render-reachable or has one explicit host contract", () => {

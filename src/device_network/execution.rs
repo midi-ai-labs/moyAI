@@ -163,6 +163,8 @@ pub enum DeviceExecutionCommand {
 #[derive(Default)]
 pub(super) struct ExecutionOwner {
     started: AtomicBool,
+    /// This process paused intake for an update; its own marker must not be resumed here.
+    update_pause_owned: AtomicBool,
     pub(super) lane: std::sync::Arc<tokio::sync::Mutex<()>>,
     state: Mutex<ExecutionRuntime>,
     receiver: Mutex<ReceiverActivityProjection>,
@@ -320,6 +322,85 @@ impl DeviceNetworkService {
             }
         });
     }
+    /// Stop new shared work before an update while current attempts finish.
+    /// The marker records that this pause was not the user's own, so the next
+    /// Desktop process can restore intake after the update.
+    pub async fn pause_execution_for_update(&self) -> Result<bool, String> {
+        let projection = self.execution_projection();
+        if !projection.can_pause {
+            return Ok(false);
+        }
+        self.inner
+            .execution
+            .update_pause_owned
+            .store(true, Ordering::Release);
+        // Write the marker first: a crash after Pause must not leave an unexplained pause.
+        if write_update_pause_marker(&self.inner.directory).is_err() {
+            self.inner
+                .execution
+                .update_pause_owned
+                .store(false, Ordering::Release);
+            return Err("更新の準備の記録を保存できません。受付は変更していません。".into());
+        }
+        let result = self
+            .execution_command(&projection.revision, DeviceExecutionCommand::Pause)
+            .await;
+        if let Some(error) = result.error {
+            let _ = remove_update_pause_marker(&self.inner.directory);
+            self.inner
+                .execution
+                .update_pause_owned
+                .store(false, Ordering::Release);
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    /// Resume intake only when the update preparation paused it. A pause the
+    /// user made, or one this process still owns, is left unchanged.
+    pub async fn resume_execution_paused_for_update(&self) -> Result<bool, String> {
+        if !update_pause_marker_exists(&self.inner.directory) {
+            return Ok(false);
+        }
+        let projection = self.execution_projection();
+        if projection.can_pause {
+            // Intake is already open (for example, the user resumed it).
+            remove_update_pause_marker(&self.inner.directory)
+                .map_err(|_| "更新の準備の記録を削除できません。".to_string())?;
+            self.inner
+                .execution
+                .update_pause_owned
+                .store(false, Ordering::Release);
+            return Ok(false);
+        }
+        if !projection.can_resume {
+            return Ok(false);
+        }
+        let result = self
+            .execution_command(&projection.revision, DeviceExecutionCommand::Resume)
+            .await;
+        if let Some(error) = result.error {
+            return Err(error);
+        }
+        remove_update_pause_marker(&self.inner.directory)
+            .map_err(|_| "更新の準備の記録を削除できません。".to_string())?;
+        self.inner
+            .execution
+            .update_pause_owned
+            .store(false, Ordering::Release);
+        Ok(true)
+    }
+
+    /// True while a previous process left intake paused for an update.
+    pub fn startup_resume_after_update_pending(&self) -> bool {
+        !self
+            .inner
+            .execution
+            .update_pause_owned
+            .load(Ordering::Acquire)
+            && update_pause_marker_exists(&self.inner.directory)
+    }
+
     pub fn execution_projection(&self) -> DeviceExecutionProjection {
         let mut value = self.inner.execution.state.lock().unwrap().view.clone();
         value.reset_review_required = super::reset::ResetState::load(&self.inner.directory)
@@ -875,6 +956,24 @@ impl DeviceNetworkService {
             }
         }
         Ok(())
+    }
+}
+
+const UPDATE_PAUSE_MARKER: &str = "execution-paused-for-update";
+
+fn update_pause_marker_exists(directory: &camino::Utf8Path) -> bool {
+    directory.join(UPDATE_PAUSE_MARKER).is_file()
+}
+
+fn write_update_pause_marker(directory: &camino::Utf8Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(directory)?;
+    std::fs::write(directory.join(UPDATE_PAUSE_MARKER), b"")
+}
+
+fn remove_update_pause_marker(directory: &camino::Utf8Path) -> std::io::Result<()> {
+    match std::fs::remove_file(directory.join(UPDATE_PAUSE_MARKER)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 

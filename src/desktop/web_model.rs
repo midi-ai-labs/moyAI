@@ -546,6 +546,76 @@ fn task_activity_state(
     }
 }
 
+/// Work that "更新の準備" waits for before the ordinary Desktop exit runs.
+/// Counts come from their current owners; this projection only reports them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesktopUpdatePreparationProjection {
+    /// Main task, Side Chats and Prompt Reviews running in this Desktop.
+    pub local_tasks: u32,
+    /// Shared work this PC is executing through its Runner.
+    pub shared_attempts: u32,
+    /// Shared attempts whose stop cannot be confirmed; the exit waits for them.
+    pub unknown_attempts: u32,
+    /// Tasks this PC requested from another PC that are still running.
+    pub remote_jobs: u32,
+    /// Work waiting for a person's approval; it does not finish by itself.
+    pub approvals_pending: u32,
+    /// Retained apps the ordinary exit stops after the work finishes.
+    pub retained_apps: u32,
+    /// The Runner's state could not be read, so finished work cannot be confirmed.
+    pub runner_unconfirmed: bool,
+    /// New shared work was paused by this preparation and resumes after restart.
+    pub intake_paused: bool,
+}
+
+impl DesktopUpdatePreparationProjection {
+    /// Count the shared and remote work the Runner and remote-job owners report.
+    /// Local tasks are added by the controller, which owns them.
+    pub fn observe(
+        receiver: &crate::device_network::ReceiverActivityProjection,
+        reported_unknown_attempts: usize,
+        remote_jobs_active: bool,
+        remote_approval_pending: bool,
+        intake_paused: bool,
+    ) -> Self {
+        let mut progress = Self {
+            intake_paused,
+            // A PC without a Runner always reads as unavailable. Waiting is needed
+            // only when shared work was last seen here or this PC executes it.
+            runner_unconfirmed: receiver.unavailable
+                && (intake_paused || !receiver.attempts.is_empty()),
+            retained_apps: receiver.retained_services.len() as u32,
+            remote_jobs: u32::from(remote_jobs_active),
+            approvals_pending: u32::from(remote_approval_pending),
+            ..Default::default()
+        };
+        for attempt in &receiver.attempts {
+            match (attempt.state.as_str(), attempt.local_state) {
+                ("unknown", _) => progress.unknown_attempts += 1,
+                (_, Some(crate::runner::LocalRunState::Settled)) => {}
+                (_, Some(crate::runner::LocalRunState::WaitingApproval)) => {
+                    progress.shared_attempts += 1;
+                    progress.approvals_pending += 1;
+                }
+                _ => progress.shared_attempts += 1,
+            }
+        }
+        progress.unknown_attempts = progress
+            .unknown_attempts
+            .max(reported_unknown_attempts as u32);
+        progress
+    }
+
+    pub fn work_remaining(&self) -> bool {
+        self.local_tasks > 0
+            || self.shared_attempts > 0
+            || self.unknown_attempts > 0
+            || self.remote_jobs > 0
+            || self.approvals_pending > 0
+            || self.runner_unconfirmed
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesktopAboutProjection {
     pub product_name: String,
@@ -673,6 +743,8 @@ pub struct DesktopWebState {
     pub stop_target: Option<DesktopStopMutationTarget>,
     pub busy: bool,
     pub exit_requested: bool,
+    #[serde(default)]
+    pub update_preparation: Option<DesktopUpdatePreparationProjection>,
     pub task_activity_state: DesktopTaskActivityState,
     pub async_polling_required: bool,
     pub pending_async_operations: Vec<String>,
@@ -1166,6 +1238,7 @@ pub(crate) fn desktop_web_state_with_permission(
         stop_target,
         busy,
         exit_requested: false,
+        update_preparation: None,
         task_activity_state,
         async_polling_required: state.async_polling_required()
             || hub_polling
@@ -1976,6 +2049,65 @@ fn latest_tool_public_summary(statuses: &[ToolStatusView]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_preparation_waits_for_the_runner_only_where_shared_work_runs() {
+        use super::DesktopUpdatePreparationProjection as Progress;
+        use crate::device_network::{ReceiverActivityProjection, ReceiverAttemptProjection};
+        use crate::runner::LocalRunState;
+        let attempt = |state: &str, local: Option<LocalRunState>| ReceiverAttemptProjection {
+            attempt_id: "attempt".into(),
+            generation: "1".into(),
+            job_id: "job".into(),
+            project_id: "project".into(),
+            environment_id: "environment".into(),
+            run_id: "run".into(),
+            state: state.into(),
+            local_state: local,
+        };
+        // A PC without a Runner reads as unavailable; that alone must not block the exit.
+        let no_runner = ReceiverActivityProjection {
+            unavailable: true,
+            ..Default::default()
+        };
+        assert!(!Progress::observe(&no_runner, 0, false, false, false).work_remaining());
+        // The same reading on a PC whose intake this preparation paused must wait.
+        assert!(Progress::observe(&no_runner, 0, false, false, true).runner_unconfirmed);
+        // Work seen before the Runner became unreadable keeps the preparation waiting.
+        let last_seen = ReceiverActivityProjection {
+            attempts: vec![attempt("executing", Some(LocalRunState::Running))],
+            unavailable: true,
+            ..Default::default()
+        };
+        assert!(Progress::observe(&last_seen, 0, false, false, false).runner_unconfirmed);
+
+        let readable = ReceiverActivityProjection {
+            attempts: vec![
+                attempt("executing", Some(LocalRunState::Running)),
+                attempt("executing", Some(LocalRunState::WaitingApproval)),
+                attempt("executing", Some(LocalRunState::Settled)),
+                attempt("unknown", None),
+            ],
+            ..Default::default()
+        };
+        let progress = Progress::observe(&readable, 3, true, true, true);
+        assert_eq!(progress.shared_attempts, 2);
+        assert_eq!(progress.unknown_attempts, 3);
+        assert_eq!(progress.approvals_pending, 2);
+        assert_eq!(progress.remote_jobs, 1);
+        assert!(!progress.runner_unconfirmed);
+        assert!(progress.work_remaining());
+        assert!(
+            !Progress::observe(
+                &ReceiverActivityProjection::default(),
+                0,
+                false,
+                false,
+                true
+            )
+            .work_remaining()
+        );
+    }
+
     use super::*;
     use crate::config::ResolvedConfig;
 

@@ -33,6 +33,10 @@ struct DesktopLauncherArgs {
 }
 
 fn main() -> ExitCode {
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(step) = desktop::installer::Step::parse(&raw) {
+        return desktop::installer::run(step);
+    }
     let args = DesktopLauncherArgs::parse();
     match desktop::distribution::handoff_if_cloud() {
         Ok(true) => return ExitCode::SUCCESS,
@@ -123,6 +127,9 @@ fn run_on_current_thread(
         println!("moyAI Desktop is already running; showing the existing window.");
         return Ok(());
     };
+    for removed in desktop::installer::remove_legacy_user_registrations() {
+        eprintln!("Removed from the script-based setup: {removed}");
+    }
     let _sandbox_broker = moyai::sandbox_broker::start().map_err(|error| {
         if args.startup_report.is_none() {
             let _ = rfd::MessageDialog::new()

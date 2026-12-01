@@ -7,6 +7,8 @@ mod client;
 mod diagnostics;
 mod execution;
 pub use diagnostics::{DeviceDiagnostic, DiagnosticScope};
+#[cfg(test)]
+pub(crate) use execution::ReceiverAttemptProjection;
 pub use execution::{
     DeviceExecutionCommand, DeviceExecutionProjection, DeviceExecutionState, DeviceProject,
     ExecutionReview, ReceiverActivityProjection, ReceiverServiceStopTarget, ReceiverStopTarget,

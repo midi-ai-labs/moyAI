@@ -7426,6 +7426,100 @@ async fn desktop_exit_waits_for_root_and_side_receipts_and_closes_new_admission(
 }
 
 #[tokio::test]
+async fn update_preparation_closes_new_work_without_stopping_running_work() {
+    let (_temp, _root, mut controller) = empty_access_test_controller().await;
+    let (release, receiver) = mpsc::channel::<()>();
+    controller
+        .prompt_review_workers
+        .push(std::thread::spawn(move || {
+            let _ = receiver.recv();
+        }));
+    assert!(controller.state.show_file_menu());
+    let generation = controller
+        .begin_update_preparation()
+        .expect("begin update preparation")
+        .expect("first preparation owns a watcher");
+    assert_eq!(
+        controller.state.view.overlay,
+        crate::desktop::state::DesktopOverlay::None,
+        "the menu that started the preparation closes so the notice is visible"
+    );
+    assert_eq!(
+        controller.begin_update_preparation(),
+        Ok(None),
+        "a second request reuses the running preparation"
+    );
+    assert!(!controller.start_run("new work".to_string()));
+    assert!(!controller.start_prompt_enhance("new review".to_string()));
+    assert!(controller.new_work_refusal().is_some());
+    // Unlike Exit, preparation waits: the running worker is neither cancelled nor detached.
+    assert_eq!(controller.local_update_work(), (1, 0));
+    assert!(controller.exit_drain.is_none());
+
+    let progress = crate::desktop::web_model::DesktopUpdatePreparationProjection {
+        local_tasks: 1,
+        ..Default::default()
+    };
+    assert!(controller.record_update_preparation(generation, progress.clone()));
+    assert!(!controller.record_update_preparation(generation, progress.clone()));
+    assert!(!controller.record_update_preparation(generation + 1, Default::default()));
+    assert_eq!(
+        controller
+            .next_web_state()
+            .expect("web state")
+            .update_preparation,
+        Some(progress),
+        "the projection reports the watcher's latest observation"
+    );
+
+    release.send(()).expect("finish the running worker");
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while controller.local_update_work() != (0, 0) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("running work finished by itself");
+
+    assert!(controller.cancel_update_preparation());
+    assert!(!controller.update_preparation_is(generation));
+    assert!(controller.new_work_refusal().is_none());
+    assert!(
+        controller
+            .next_web_state()
+            .expect("web state")
+            .update_preparation
+            .is_none()
+    );
+    assert!(!controller.cancel_update_preparation());
+    let next = controller
+        .begin_update_preparation()
+        .expect("begin again")
+        .expect("a new preparation owns a new watcher");
+    assert_ne!(
+        next, generation,
+        "a cancelled watcher cannot observe the new one"
+    );
+}
+
+#[tokio::test]
+async fn update_preparation_cannot_start_or_cancel_during_exit() {
+    let (_temp, _root, mut controller) = empty_access_test_controller().await;
+    let generation = controller
+        .begin_update_preparation()
+        .expect("begin update preparation")
+        .expect("watcher generation");
+    controller.exit_drain = Some(DesktopExitDrain::Completed(Ok(())));
+    assert!(
+        !controller.cancel_update_preparation(),
+        "the exit owns admission now"
+    );
+    assert!(controller.update_preparation_is(generation));
+    controller.update_preparation = None;
+    assert!(controller.begin_update_preparation().is_err());
+}
+
+#[tokio::test]
 async fn desktop_exit_keeps_admission_closed_and_retries_a_failed_local_stop() {
     let (_temp, _root, mut controller) = empty_access_test_controller().await;
     controller.exit_drain = Some(DesktopExitDrain::Completed(Err(

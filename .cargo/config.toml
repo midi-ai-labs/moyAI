@@ -1,0 +1,4 @@
+# Link the MSVC C runtime into the executables, so a Windows PC without the
+# Visual C++ Redistributable can run them and the installer ships no CRT DLLs.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -10,84 +10,25 @@ fn regular_installation_file(path: &Path) -> Result<(), String> {
     })
 }
 
+/// The installed Hub is trusted by its place: Program Files\moyAI\Hub, which
+/// only administrators can change. This holds for the Hub installer (MSI) and
+/// for the earlier script setup alike, so no installation record is needed.
 fn resolve_hub(desktop: &Path, installed_root: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(root) = installed_root.filter(|root| root.exists()) {
-        use sha2::{Digest, Sha256};
-        let receipt = root.join("machine-component.json");
-        regular_installation_file(&receipt)?;
-        let file = std::fs::File::open(&receipt).map_err(
-            |_| "Hubの導入記録を確認できません。Setup-Hub.cmdで導入・更新してください。",
-        )?;
-        if file.metadata().map_err(|error| error.to_string())?.len() > 1024 * 1024 {
-            return Err("Hubの導入記録が不正です。Setup-Hub.cmdで導入・更新してください。".into());
-        }
-        let receipt: serde_json::Value = serde_json::from_reader(file).map_err(
-            |_| "Hubの導入記録を読み取れません。Setup-Hub.cmdで導入・更新してください。",
-        )?;
-        if receipt["schema"] != 1
-            || receipt["product"] != "moyai-machine-component"
-            || receipt["component"] != "Hub"
-            || receipt["install_root"].as_str().is_none_or(|path| {
-                !path
-                    .replace('/', "\\")
-                    .eq_ignore_ascii_case(&root.to_string_lossy().replace('/', "\\"))
-            })
-        {
-            return Err(
-                "Hubの導入記録と配置先が一致しません。Setup-Hub.cmdで導入・更新してください。"
-                    .into(),
-            );
-        }
-        let entries = receipt["files"]
-            .as_array()
-            .ok_or("Hubの導入記録にファイル一覧がありません。")?;
-        let executables = entries
-            .iter()
-            .filter(|entry| entry["path"] == "moyai-hub.exe")
-            .collect::<Vec<_>>();
-        if executables.len() != 1 {
-            return Err(
-                "Hub本体の導入記録が不正です。Setup-Hub.cmdで導入・更新してください。".into(),
-            );
-        }
         let hub = root.join("moyai-hub.exe");
         regular_installation_file(&hub)?;
-        let mut image =
+        let image =
             std::fs::File::open(&hub).map_err(|error| format!("Hub本体を開けません: {error}"))?;
-        let mut hasher = Sha256::new();
-        std::io::copy(&mut image, &mut hasher).map_err(|error| error.to_string())?;
-        if executables[0]["sha256"].as_str() != Some(format!("{:x}", hasher.finalize()).as_str()) {
-            return Err(
-                "Hub本体が導入記録と一致しません。Setup-Hub.cmdで導入・更新してください。".into(),
-            );
-        }
+        #[cfg(windows)]
+        crate::sandbox_broker::verify_protected(&image).map_err(|error| {
+            format!(
+                "Hub本体を管理者以外も変更できる状態のため、起動しません。Hubを導入し直してください。\n{error}"
+            )
+        })?;
+        drop(image);
         return Ok(hub);
     }
     bundled_hub(desktop)
-}
-
-#[cfg(windows)]
-fn installed_hub_root() -> Result<PathBuf, String> {
-    use windows_sys::Win32::{
-        System::Com::CoTaskMemFree,
-        UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath},
-    };
-    let mut value = std::ptr::null_mut();
-    let status = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut value)
-    };
-    if status < 0 || value.is_null() {
-        return Err("Program Filesの場所を確認できません。".into());
-    }
-    let mut length = 0;
-    while unsafe { *value.add(length) } != 0 {
-        length += 1;
-    }
-    let path = String::from_utf16(unsafe { std::slice::from_raw_parts(value, length) });
-    unsafe {
-        CoTaskMemFree(value.cast());
-    }
-    Ok(PathBuf::from(path.map_err(|error| error.to_string())?).join("moyAI/Hub"))
 }
 
 fn bundled_hub(desktop: &Path) -> Result<PathBuf, String> {
@@ -121,7 +62,8 @@ pub fn launch_team_setup() -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         let desktop = std::env::current_exe().map_err(|error| error.to_string())?;
-        let hub = resolve_hub(&desktop, Some(&installed_hub_root()?))?;
+        let installed = super::installer::moyai_program_files()?.join("Hub");
+        let hub = resolve_hub(&desktop, Some(&installed))?;
         let output = std::process::Command::new(&hub)
             .arg("--launch")
             .current_dir(hub.parent().expect("bundled executable parent"))
@@ -159,35 +101,22 @@ mod tests {
     }
 
     #[test]
-    fn desktop_can_launch_a_separately_installed_hub_and_reject_changed_payload() {
-        use sha2::{Digest, Sha256};
+    fn installed_hub_must_be_changeable_only_by_administrators() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("Hub");
         std::fs::create_dir(&root).unwrap();
-        let image = root.join("moyai-hub.exe");
-        std::fs::write(&image, b"owned Hub fixture").unwrap();
-        let receipt = serde_json::json!({
-            "schema":1,"product":"moyai-machine-component","component":"Hub",
-            "install_root":root,"files":[{"path":"moyai-hub.exe","sha256":format!("{:x}",Sha256::digest(b"owned Hub fixture"))}]
-        });
-        std::fs::write(
-            root.join("machine-component.json"),
-            serde_json::to_vec(&receipt).unwrap(),
-        )
-        .unwrap();
         let desktop = fixture.path().join("Desktop/app/bin/moyai-desktop.exe");
-        assert_eq!(resolve_hub(&desktop, Some(&root)).unwrap(), image);
-        std::fs::write(&image, b"changed Hub fixture").unwrap();
+        assert!(resolve_hub(&desktop, Some(&root)).is_err());
+        // A file the current user created can be replaced by that user.
+        std::fs::write(root.join("moyai-hub.exe"), b"user-writable Hub").unwrap();
+        let error = resolve_hub(&desktop, Some(&root)).unwrap_err();
+        assert!(error.contains("管理者以外"), "{error}");
+        // Without an installed Hub, only the bundled layout is considered.
+        let missing = fixture.path().join("missing");
         assert!(
-            resolve_hub(&desktop, Some(&root))
+            resolve_hub(&desktop, Some(&missing))
                 .unwrap_err()
-                .contains("一致しません")
-        );
-        std::fs::remove_file(root.join("machine-component.json")).unwrap();
-        assert!(
-            resolve_hub(&desktop, Some(&root))
-                .unwrap_err()
-                .contains("導入記録")
+                .contains("Hub単体版")
         );
     }
 }

@@ -18,6 +18,8 @@ pub(crate) use client::execute;
 #[cfg(windows)]
 pub use client::{LaunchGuard, inherited_endpoint, start};
 #[cfg(windows)]
+pub(crate) use installed::verify_protected;
+#[cfg(windows)]
 pub(crate) use native::with_impersonation;
 
 #[cfg(not(windows))]

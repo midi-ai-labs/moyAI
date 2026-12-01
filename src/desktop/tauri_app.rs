@@ -202,6 +202,8 @@ macro_rules! desktop_command_manifest {
             toggle_maximize_window,
             hide_to_tray,
             exit_app,
+            prepare_update,
+            cancel_update_preparation,
         }
     };
 }
@@ -541,9 +543,12 @@ pub async fn run_with_startup_report(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            let resume_handle = handle.clone();
+            listen_for_installer_close(handle.clone());
             tauri::async_runtime::spawn(async move {
                 let _ = network.resume().await;
                 network.start_execution_management();
+                tauri::async_runtime::spawn(resume_intake_paused_for_update(resume_handle));
                 handle_join_config_activation(&handle, &arguments, &cwd).await;
             });
             Ok(())
@@ -864,6 +869,220 @@ fn toggle_maximize_window(window: tauri::WebviewWindow) -> Result<bool, String> 
 #[tauri::command]
 fn exit_app(app: tauri::AppHandle) {
     disconnect_hub(&app, true);
+}
+
+/// "更新の準備": close admission, pause new shared work, wait for current work
+/// to finish without stopping it, then run the ordinary exit.
+#[tauri::command]
+async fn prepare_update(app: tauri::AppHandle) -> Result<(), String> {
+    if app.state::<DesktopExitGate>().0.try_lock().is_err() {
+        return Err("moyAIを終了しています。".into());
+    }
+    let generation = {
+        let controller = app.state::<SharedController>();
+        let mut controller = controller.lock().await;
+        controller.begin_update_preparation()?
+    };
+    let Some(generation) = generation else {
+        return Ok(());
+    };
+    let _ = app.emit_to("main", "desktop-state-changed", ());
+    let network = app.state::<DeviceNetworkService>().inner().clone();
+    let intake_paused = match network.pause_execution_for_update().await {
+        Ok(paused) => paused,
+        Err(error) => {
+            let message = format!(
+                "新しい仕事の受付を一時停止できなかったため、更新の準備を取りやめました。\n{error}"
+            );
+            let mut controller = app.state::<SharedController>().inner().lock().await;
+            controller.cancel_update_preparation();
+            controller.state.set_status_message(&message);
+            drop(controller);
+            let _ = app.emit_to("main", "desktop-state-changed", ());
+            return Err(message);
+        }
+    };
+    // A cancel during the pause found no marker to resume; restore intake here.
+    let still_preparing = app
+        .state::<SharedController>()
+        .lock()
+        .await
+        .update_preparation_is(generation);
+    if !still_preparing {
+        if intake_paused {
+            let _ = network.resume_execution_paused_for_update().await;
+        }
+        return Ok(());
+    }
+    tauri::async_runtime::spawn(watch_update_preparation(app, generation, intake_paused));
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_update_preparation(app: tauri::AppHandle) -> Result<(), String> {
+    let cancelled = app
+        .state::<SharedController>()
+        .lock()
+        .await
+        .cancel_update_preparation();
+    if cancelled {
+        let network = app.state::<DeviceNetworkService>().inner().clone();
+        if let Err(error) = network.resume_execution_paused_for_update().await {
+            app.state::<SharedController>()
+                .lock()
+                .await
+                .state
+                .set_status_message(&format!(
+                    "更新の準備を取りやめましたが、新しい仕事の受付を再開できませんでした。「このPCで仕事を実行」から再開してください。\n{error}"
+                ));
+        }
+    }
+    let _ = app.emit_to("main", "desktop-state-changed", ());
+    Ok(())
+}
+
+const UPDATE_PREPARATION_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+async fn watch_update_preparation(app: tauri::AppHandle, generation: u64, intake_paused: bool) {
+    loop {
+        let network = app.state::<DeviceNetworkService>().inner().clone();
+        let receiver = network.receiver_activity_projection();
+        let execution = network.execution_projection();
+        let jobs = network.remote_jobs();
+        let mut progress = super::web_model::DesktopUpdatePreparationProjection::observe(
+            &receiver,
+            execution.unknown_attempts.len(),
+            jobs.has_active_jobs(),
+            jobs.pending_approval().is_some(),
+            intake_paused,
+        );
+        let ready = {
+            let controller = app.state::<SharedController>();
+            let mut controller = controller.lock().await;
+            if !controller.update_preparation_is(generation) {
+                return;
+            }
+            let (local_tasks, local_approvals) = controller.local_update_work();
+            progress.local_tasks = local_tasks;
+            progress.approvals_pending += local_approvals;
+            let ready = !progress.work_remaining();
+            if controller.record_update_preparation(generation, progress) {
+                let _ = app.emit_to("main", "desktop-state-changed", ());
+            }
+            ready
+        };
+        if ready {
+            // Admission stayed closed, so the ordinary exit finds nothing to stop
+            // except retained apps, which it stops as it always does.
+            exit_desktop_and_runner(&app);
+            return;
+        }
+        tokio::time::sleep(UPDATE_PREPARATION_POLL).await;
+    }
+}
+
+/// Windows Installer asks moyAI to close before it replaces the files. When
+/// Desktop agrees, the window library ends the app at once, so agree only
+/// when nothing would be interrupted: no work in this window, none running or
+/// waiting on this PC, and no shared-work intake open. Otherwise refuse and
+/// show why; 「更新の準備」 ends the work first. Unknown means refuse.
+fn listen_for_installer_close(app: tauri::AppHandle) {
+    let query = app.clone();
+    let handlers = crate::installer_close::Handlers {
+        can_close: Box::new(move || {
+            let app = query.clone();
+            let can_close = tauri::async_runtime::block_on(async move {
+                let check = desktop_can_close_for_installer(&app);
+                let answer = tokio::time::timeout(std::time::Duration::from_secs(3), check)
+                    .await
+                    .unwrap_or(false);
+                if !answer {
+                    explain_refused_installer_close(&app).await;
+                }
+                answer
+            });
+            can_close
+        }),
+        // The window library ends the process after this; the Runner answers
+        // the installer itself.
+        close: Box::new(|| {}),
+    };
+    if let Err(error) = crate::installer_close::listen("moyAIDesktopInstallerClose", handlers) {
+        eprintln!("{error}");
+    }
+}
+
+async fn desktop_can_close_for_installer(app: &tauri::AppHandle) -> bool {
+    if app.state::<DesktopExitGate>().0.try_lock().is_err() {
+        return true; // Already ending through the ordinary exit.
+    }
+    let network = app.state::<DeviceNetworkService>().inner().clone();
+    let execution = network.execution_projection();
+    let jobs = network.remote_jobs();
+    let progress = super::web_model::DesktopUpdatePreparationProjection::observe(
+        &network.receiver_activity_projection(),
+        execution.unknown_attempts.len(),
+        jobs.has_active_jobs(),
+        jobs.pending_approval().is_some(),
+        false,
+    );
+    let (local_tasks, local_approvals) = app
+        .state::<SharedController>()
+        .lock()
+        .await
+        .local_update_work();
+    !execution.can_pause && !progress.work_remaining() && local_tasks == 0 && local_approvals == 0
+}
+
+async fn explain_refused_installer_close(app: &tauri::AppHandle) {
+    app.state::<SharedController>()
+        .lock()
+        .await
+        .state
+        .set_status_message(
+            "インストーラーからmoyAIの終了を求められましたが、実行中または受付中の仕事があるため終了しませんでした。「更新の準備」で仕事を終えてから、インストーラーを開き直してください。インストーラーが再起動を求めた場合は、仕事の完了後にPCを再起動してください。",
+        );
+    let _ = app.emit_to("main", "desktop-state-changed", ());
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// After an update the new Desktop restores intake that "更新の準備" paused.
+/// The Runner reports its state only after start-up, so retry for a while.
+async fn resume_intake_paused_for_update(app: tauri::AppHandle) {
+    let network = app.state::<DeviceNetworkService>().inner().clone();
+    for _ in 0..60 {
+        if !network.startup_resume_after_update_pending() {
+            return;
+        }
+        match network.resume_execution_paused_for_update().await {
+            Ok(true) => {
+                app.state::<SharedController>()
+                    .lock()
+                    .await
+                    .state
+                    .set_status_message("更新の前に一時停止した、新しい仕事の受付を再開しました。");
+                let _ = app.emit_to("main", "desktop-state-changed", ());
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                app.state::<SharedController>()
+                    .lock()
+                    .await
+                    .state
+                    .set_status_message(&format!(
+                        "更新の前に一時停止した受付を再開できませんでした。「このPCで仕事を実行」から再開してください。\n{error}"
+                    ));
+                let _ = app.emit_to("main", "desktop-state-changed", ());
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
 }
 
 fn disconnect_hub(app: &tauri::AppHandle, exit: bool) {

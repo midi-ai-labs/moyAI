@@ -13,6 +13,7 @@ pub mod edit;
 pub mod error;
 pub mod harness;
 pub mod hub;
+pub mod installer_close;
 pub mod llm;
 pub mod mcp;
 pub mod mcp_publish;
