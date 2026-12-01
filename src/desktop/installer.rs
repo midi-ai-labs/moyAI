@@ -2,16 +2,15 @@
 //! moyai-desktop.exe, and the one-time cleanup of the script-based installation
 //! the package replaces.
 //!
-//! The legacy cleanup (`migrate_legacy_*`, `remove_legacy_user_registrations`)
+//! The legacy cleanup (`clean_legacy_machine`, `remove_legacy_user_registrations`)
 //! exists only for PCs that still carry the script-based Setup. Retire it with
 //! that Setup (REC-WINDOWS-INSTALLER-01, stage 5) once supported upgrades no
 //! longer start from a script-based version.
-use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-/// Files the MSI places under `Program Files\moyAI\Desktop`. The legacy record
-/// also lists them, but the MSI has replaced them before the cleanup runs.
+/// Files the MSI places under `Program Files\moyAI\Desktop`. Everything else
+/// there was left by the script-based Setup.
 const DESKTOP_MSI_FILES: [&str; 7] = [
     "app/bin/moyai.exe",
     "app/bin/moyai-desktop.exe",
@@ -23,8 +22,9 @@ const DESKTOP_MSI_FILES: [&str; 7] = [
 ];
 /// The MSI's file under `Program Files\moyAI\SandboxService`.
 const SANDBOX_MSI_FILES: [&str; 1] = ["moyai-sandbox.exe"];
-const COMPONENT_RECORD: &str = "machine-component.json";
 const SANDBOX_RECORD: &str = "installation.json";
+/// Locks the script-based Setup held while it changed `Program Files\moyAI`.
+const LEGACY_LOCKS: [&str; 2] = ["component-setup.lock", "sandbox-setup.lock"];
 
 /// An internal step of the Desktop MSI. Each is the only argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,13 +70,10 @@ pub fn run(step: Step) -> std::process::ExitCode {
 
 fn install_machine() -> Result<Vec<String>, String> {
     let base = moyai_program_files()?;
-    let mut lines = Vec::new();
-    let desktop = migrate_legacy_component(&base.join("Desktop"), "Desktop", &DESKTOP_MSI_FILES)?;
-    lines.extend(describe("Desktop", &desktop));
     let sandbox = base.join("SandboxService");
+    // Read before the cleanup removes the record with the other leftovers.
     let had_sandbox_record = sandbox.join(SANDBOX_RECORD).exists();
-    let service = migrate_legacy_sandbox(&sandbox)?;
-    lines.extend(describe("SandboxService", &service));
+    let mut lines = clean_legacy_machine(&base, &known_folder(Folder::ProgramData)?.join("moyAI"));
     if had_sandbox_record {
         lines.push(remove_legacy_service(&sandbox.join("moyai-sandbox.exe"))?);
     }
@@ -92,37 +89,29 @@ fn uninstall_user() -> Result<Vec<String>, String> {
     ])
 }
 
-fn describe(name: &str, cleanup: &LegacyCleanup) -> Vec<String> {
-    let mut lines = Vec::new();
-    if !cleanup.removed.is_empty() {
-        lines.push(format!(
-            "{name}: removed {} files of the script-based setup.",
-            cleanup.removed.len()
-        ));
-    }
-    for path in &cleanup.kept {
-        lines.push(format!(
-            "{name}: kept changed file {path} and its setup record."
-        ));
-    }
-    lines
+#[derive(Clone, Copy)]
+enum Folder {
+    ProgramFiles,
+    ProgramData,
 }
 
-/// `Program Files\moyAI`, from the operating system rather than the
+/// A Windows known folder, from the operating system rather than the
 /// environment, so a changed variable cannot move the trusted location.
-pub(crate) fn moyai_program_files() -> Result<PathBuf, String> {
+fn known_folder(folder: Folder) -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::{
             System::Com::CoTaskMemFree,
-            UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath},
+            UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath},
+        };
+        let id = match folder {
+            Folder::ProgramFiles => &FOLDERID_ProgramFiles,
+            Folder::ProgramData => &FOLDERID_ProgramData,
         };
         let mut value = std::ptr::null_mut();
-        let status = unsafe {
-            SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut value)
-        };
+        let status = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut value) };
         if status < 0 || value.is_null() {
-            return Err("Program Filesの場所を確認できません。".into());
+            return Err("Windowsの既定のフォルダーの場所を確認できません。".into());
         }
         let mut length = 0;
         while unsafe { *value.add(length) } != 0 {
@@ -130,28 +119,195 @@ pub(crate) fn moyai_program_files() -> Result<PathBuf, String> {
         }
         let path = String::from_utf16(unsafe { std::slice::from_raw_parts(value, length) });
         unsafe { CoTaskMemFree(value.cast()) };
-        Ok(PathBuf::from(path.map_err(|error| error.to_string())?).join("moyAI"))
+        Ok(PathBuf::from(path.map_err(|error| error.to_string())?))
     }
     #[cfg(not(windows))]
     {
-        Err("Program Files is a Windows location.".into())
+        let _ = folder;
+        Err("Known folders are a Windows location.".into())
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct LegacyCleanup {
-    pub removed: Vec<String>,
-    /// Listed files whose content changed since the script installed them.
-    pub kept: Vec<String>,
+/// `Program Files\moyAI`.
+pub(crate) fn moyai_program_files() -> Result<PathBuf, String> {
+    Ok(known_folder(Folder::ProgramFiles)?.join("moyAI"))
 }
 
-fn relative_file(path: &str) -> Option<PathBuf> {
-    let path = Path::new(path);
-    let normal = path
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)));
-    (normal && !path.as_os_str().is_empty() && !path.to_string_lossy().contains(':'))
-        .then(|| path.to_path_buf())
+/// Remove what the script-based Setup left on this PC: everything in the
+/// Desktop and SandboxService folders that the MSI does not own, the staging,
+/// backup and shared-runtime folders and the locks next to them, and the
+/// Setup's result records under ProgramData. Saved data is in each user's
+/// profile and is not touched here, and neither is the Hub's folder.
+///
+/// While a script-based Setup holds its lock, nothing is removed. A leftover
+/// that cannot be removed is reported and never fails the installation.
+fn clean_legacy_machine(base: &Path, program_data: &Path) -> Vec<String> {
+    let mut held = Vec::new();
+    for name in LEGACY_LOCKS {
+        let path = base.join(name);
+        if std::fs::symlink_metadata(&path).is_err() {
+            continue;
+        }
+        match open_lock_for_removal(&path) {
+            Ok(lock) => held.push(lock),
+            Err(error) => {
+                return vec![format!(
+                    "Kept the script-based setup's files because {name} is in use: {error}"
+                )];
+            }
+        }
+    }
+    let mut sweep = Sweep::default();
+    if let Ok(entries) = std::fs::read_dir(base) {
+        for entry in entries.flatten() {
+            if is_legacy_folder(&entry.file_name().to_string_lossy()) {
+                sweep.remove(&entry.path());
+            }
+        }
+    }
+    sweep.keep_only(&base.join("Desktop"), &DESKTOP_MSI_FILES);
+    sweep.keep_only(&base.join("SandboxService"), &SANDBOX_MSI_FILES);
+    sweep.remove(&program_data.join("setup-results"));
+    let _ = std::fs::remove_dir(program_data);
+    // The locks were opened delete-on-close; closing them removes the files.
+    drop(held);
+    for name in LEGACY_LOCKS {
+        sweep.remove(&base.join(name));
+    }
+    sweep.report()
+}
+
+/// Staging, backup and shared-runtime folders the script-based Setup made
+/// next to the products in `Program Files\moyAI`.
+fn is_legacy_folder(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "sandbox"
+        || ["desktop", "hub", "sandboxservice"].iter().any(|product| {
+            name.starts_with(&format!("{product}.previous-"))
+                || name.starts_with(&format!("{product}.stage-"))
+                || name.starts_with(&format!(".{product}.stage-"))
+        })
+}
+
+/// Open a Setup lock the way the Setup did (no sharing), so a running Setup
+/// makes this fail, and mark it to be deleted when the handle closes.
+#[cfg(windows)]
+fn open_lock_for_removal(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_lock_for_removal(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+#[derive(Default)]
+struct Sweep {
+    removed: usize,
+    failed: Vec<String>,
+}
+
+impl Sweep {
+    /// Remove a file or folder. A link is removed itself and never followed.
+    fn remove(&mut self, path: &Path) {
+        let Ok(metadata) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        let kind = metadata.file_type();
+        let result = if kind.is_symlink() {
+            std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path))
+        } else if kind.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        match result {
+            Ok(()) => self.removed += 1,
+            Err(error) => self.failed.push(format!("{}: {error}", path.display())),
+        }
+    }
+
+    /// Remove everything under `root` except the `keep` files, given relative
+    /// to `root` with `/` separators.
+    fn keep_only(&mut self, root: &Path, keep: &[&str]) {
+        self.keep_under(root, "", keep);
+    }
+
+    fn keep_under(&mut self, directory: &Path, prefix: &str, keep: &[&str]) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let relative = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let is_directory = entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink());
+            let inside = format!("{relative}/");
+            if is_directory
+                && keep.iter().any(|file| {
+                    file.get(..inside.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(&inside))
+                })
+            {
+                self.keep_under(&entry.path(), &inside, keep);
+            } else if is_directory || !keep.iter().any(|file| file.eq_ignore_ascii_case(&relative))
+            {
+                self.remove(&entry.path());
+            }
+        }
+    }
+
+    fn report(self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.removed > 0 {
+            lines.push(format!(
+                "Removed {} leftovers of the script-based setup.",
+                self.removed
+            ));
+        }
+        lines.extend(
+            self.failed.into_iter().map(|item| {
+                format!("Could not remove a leftover of the script-based setup: {item}")
+            }),
+        );
+        lines
+    }
+}
+
+/// Remove the Setup's per-run records: those next to the user's saved data and
+/// those the per-user Setup kept beside its default folder in `programs`
+/// (`%LOCALAPPDATA%\Programs`). The saved data itself (conversations,
+/// settings, migration records) stays, and so does an old per-user
+/// installation folder, which may still hold a Hub in use.
+fn remove_legacy_setup_logs(installations: &Path, programs: &Path) -> bool {
+    let beside_install = programs.join("moyAI-setup-logs");
+    let mut removed = std::fs::symlink_metadata(&beside_install)
+        .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        && std::fs::remove_dir_all(&beside_install).is_ok();
+    if let Ok(entries) = std::fs::read_dir(installations) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let is_directory = entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink());
+            if is_directory
+                && name.ends_with("-setup-logs")
+                && std::fs::remove_dir_all(entry.path()).is_ok()
+            {
+                removed = true;
+            }
+        }
+    }
+    // An empty folder the Setup created; anything inside it is kept.
+    std::fs::remove_dir(installations.join("logs")).is_ok() || removed
 }
 
 fn same_directory(a: &Path, b: &Path) -> bool {
@@ -174,123 +330,6 @@ fn read_record(path: &Path) -> Result<Option<serde_json::Value>, String> {
     serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
         .map(Some)
         .map_err(|_| "旧方式の導入記録の形式を確認できません。".into())
-}
-
-/// Remove the listed files whose SHA-256 still matches the record, except the
-/// ones the MSI owns. A changed file stays together with the record, so
-/// nothing of unknown ownership is deleted.
-fn remove_recorded_files(
-    root: &Path,
-    record_path: &Path,
-    files: &[(String, String)],
-    msi_files: &[&str],
-) -> Result<LegacyCleanup, String> {
-    let mut cleanup = LegacyCleanup::default();
-    let mut directories = Vec::new();
-    for (path, expected) in files {
-        let relative = relative_file(path).ok_or("旧方式の導入記録に不正なパスがあります。")?;
-        if msi_files
-            .iter()
-            .any(|owned| owned.eq_ignore_ascii_case(&path.replace('\\', "/")))
-        {
-            continue;
-        }
-        let target = root.join(&relative);
-        let body = match std::fs::read(&target) {
-            Ok(body) => body,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("旧方式のファイルを確認できません: {path}: {error}")),
-        };
-        if !format!("{:x}", Sha256::digest(&body)).eq_ignore_ascii_case(expected) {
-            cleanup.kept.push(path.clone());
-            continue;
-        }
-        std::fs::remove_file(&target)
-            .map_err(|error| format!("旧方式のファイルを削除できません: {path}: {error}"))?;
-        cleanup.removed.push(path.clone());
-        let mut parent = relative.parent();
-        while let Some(directory) = parent.filter(|p| !p.as_os_str().is_empty()) {
-            directories.push(root.join(directory));
-            parent = directory.parent();
-        }
-    }
-    // Deepest first; a directory that still holds anything stays.
-    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    directories.dedup();
-    for directory in directories {
-        let _ = std::fs::remove_dir(directory);
-    }
-    if cleanup.kept.is_empty() {
-        std::fs::remove_file(record_path)
-            .map_err(|error| format!("旧方式の導入記録を削除できません: {error}"))?;
-    }
-    Ok(cleanup)
-}
-
-/// Clean `root` after the script-based Setup of `component` (Desktop).
-pub fn migrate_legacy_component(
-    root: &Path,
-    component: &str,
-    msi_files: &[&str],
-) -> Result<LegacyCleanup, String> {
-    let record_path = root.join(COMPONENT_RECORD);
-    let Some(record) = read_record(&record_path)? else {
-        return Ok(LegacyCleanup::default());
-    };
-    if record["schema"] != 1
-        || record["product"] != "moyai-machine-component"
-        || record["component"] != component
-        || !same_directory(
-            Path::new(record["install_root"].as_str().unwrap_or_default()),
-            root,
-        )
-    {
-        return Err(format!(
-            "旧方式の導入記録がこの導入先の{component}のものではありません。"
-        ));
-    }
-    let files = record["files"]
-        .as_array()
-        .ok_or("旧方式の導入記録にファイルの一覧がありません。")?
-        .iter()
-        .map(
-            |file| match (file["path"].as_str(), file["sha256"].as_str()) {
-                (Some(path), Some(sha)) => Ok((path.to_owned(), sha.to_owned())),
-                _ => Err("旧方式の導入記録のファイルの形式を確認できません。".to_string()),
-            },
-        )
-        .collect::<Result<Vec<_>, _>>()?;
-    remove_recorded_files(root, &record_path, &files, msi_files)
-}
-
-/// Clean `Program Files\moyAI\SandboxService` after the script-based Setup.
-pub fn migrate_legacy_sandbox(root: &Path) -> Result<LegacyCleanup, String> {
-    let record_path = root.join(SANDBOX_RECORD);
-    let Some(record) = read_record(&record_path)? else {
-        return Ok(LegacyCleanup::default());
-    };
-    if record["schema"] != 1
-        || record["product"] != "moyai-machine-sandbox"
-        || record["service"] != crate::sandbox_broker::SERVICE_NAME
-        || !same_directory(
-            Path::new(record["install_root"].as_str().unwrap_or_default()),
-            root,
-        )
-    {
-        return Err("旧方式の導入記録がこの導入先の実行補助サービスのものではありません。".into());
-    }
-    let files = record["files"]
-        .as_array()
-        .ok_or("旧方式の導入記録にファイルの一覧がありません。")?
-        .iter()
-        .map(
-            |file| match (file["name"].as_str(), file["sha256"].as_str()) {
-                (Some(name), Some(sha)) => Ok((name.to_owned(), sha.to_owned())),
-                _ => Err("旧方式の導入記録のファイルの形式を確認できません。".to_string()),
-            },
-        )
-        .collect::<Result<Vec<_>, _>>()?;
-    remove_recorded_files(root, &record_path, &files, &SANDBOX_MSI_FILES)
 }
 
 /// The Windows Installer creates `MoyAISandbox` itself and cannot take over a
@@ -380,9 +419,10 @@ fn remove_legacy_service(_image: &Path) -> Result<String, String> {
     Ok(String::new())
 }
 
-/// Remove this Windows user's Start menu shortcut, `.moyai-join` association
-/// and record from the script-based Setup. They start moyAI through a script
-/// that the MSI removed, and the per-user association would hide the MSI's.
+/// Remove this Windows user's Start menu shortcut, `.moyai-join` association,
+/// record and per-run logs from the script-based Setup. They start moyAI
+/// through a script that the MSI removed, and the per-user association would
+/// hide the MSI's.
 /// Runs at Desktop start, only when this Desktop is the MSI's installation.
 pub fn remove_legacy_user_registrations() -> Vec<String> {
     let mut done = Vec::new();
@@ -411,10 +451,12 @@ pub fn remove_legacy_user_registrations() -> Vec<String> {
         done.push("以前の接続ファイルの関連付け".into());
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let receipt =
-            PathBuf::from(local).join(r"midi-ai-labs\moyai-data\installations\desktop.json");
-        if let Ok(true) = remove_user_record(&receipt, &root) {
+        let installations = PathBuf::from(&local).join(r"midi-ai-labs\moyai-data\installations");
+        if let Ok(true) = remove_user_record(&installations.join("desktop.json"), &root) {
             done.push("以前の導入記録".into());
+        }
+        if remove_legacy_setup_logs(&installations, &PathBuf::from(&local).join("Programs")) {
+            done.push("以前のセットアップの記録".into());
         }
     }
     done
@@ -622,31 +664,6 @@ mod registry {
 mod tests {
     use super::*;
 
-    fn sha(body: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(body))
-    }
-
-    fn legacy_desktop(entries: &[(&str, &[u8], &[u8])]) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("Desktop");
-        std::fs::create_dir_all(&root).unwrap();
-        let mut files = Vec::new();
-        for (path, recorded, actual) in entries {
-            let target = root.join(path);
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::write(&target, actual).unwrap();
-            files.push(serde_json::json!({"path": path, "sha256": sha(recorded)}));
-        }
-        let record = serde_json::json!({"schema":1,"product":"moyai-machine-component",
-            "component":"Desktop","install_root": root.to_string_lossy(), "files": files});
-        std::fs::write(
-            root.join(COMPONENT_RECORD),
-            serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
-        (dir, root)
-    }
-
     #[test]
     fn installer_steps_are_only_recognized_alone() {
         let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
@@ -665,77 +682,123 @@ mod tests {
         assert_eq!(Step::parse(&args(&["--join-config"])), None);
     }
 
-    #[test]
-    fn legacy_desktop_cleanup_keeps_msi_and_changed_files() {
-        let (_dir, root) = legacy_desktop(&[
-            ("scripts/Start-moyAI.ps1", b"start", b"start"),
-            ("app/ui/desktop-web/dist/index.html", b"ui", b"ui"),
-            ("app/bin/moyai-desktop.exe", b"old", b"new from msi"),
-            ("README.md", b"readme", b"edited"),
-        ]);
-        std::fs::write(root.join("app/ui/mine.txt"), b"not recorded").unwrap();
-        let cleanup = migrate_legacy_component(&root, "Desktop", &DESKTOP_MSI_FILES).unwrap();
-        assert_eq!(
-            cleanup.removed,
-            [
-                "scripts/Start-moyAI.ps1",
-                "app/ui/desktop-web/dist/index.html"
-            ]
-        );
-        assert_eq!(cleanup.kept, ["README.md"]);
-        assert!(!root.join("scripts").exists());
-        assert!(!root.join("app/ui/desktop-web").exists());
-        assert!(root.join("app/ui/mine.txt").exists());
-        assert_eq!(
-            std::fs::read(root.join("app/bin/moyai-desktop.exe")).unwrap(),
-            b"new from msi"
-        );
-        assert!(root.join(COMPONENT_RECORD).exists());
+    fn write(path: &Path, body: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
     }
 
     #[test]
-    fn legacy_cleanup_refuses_other_components_roots_and_escaping_paths() {
-        let (_dir, root) = legacy_desktop(&[("Start-moyAI.cmd", b"s", b"s")]);
-        assert!(migrate_legacy_component(&root, "Hub", &DESKTOP_MSI_FILES).is_err());
-        let elsewhere = root.parent().unwrap().join("Other");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::copy(
-            root.join(COMPONENT_RECORD),
-            elsewhere.join(COMPONENT_RECORD),
-        )
-        .unwrap();
-        assert!(migrate_legacy_component(&elsewhere, "Desktop", &DESKTOP_MSI_FILES).is_err());
-        let (_dir, root) = legacy_desktop(&[("../outside.txt", b"x", b"x")]);
-        assert!(migrate_legacy_component(&root, "Desktop", &DESKTOP_MSI_FILES).is_err());
-        assert!(root.join("../outside.txt").exists());
-        // The full cleanup removes the record; a second run does nothing.
-        let (_dir, root) = legacy_desktop(&[("Start-moyAI.cmd", b"s", b"s")]);
-        migrate_legacy_component(&root, "Desktop", &DESKTOP_MSI_FILES).unwrap();
-        assert!(!root.join(COMPONENT_RECORD).exists());
-        assert_eq!(
-            migrate_legacy_component(&root, "Desktop", &DESKTOP_MSI_FILES).unwrap(),
-            LegacyCleanup::default()
-        );
-    }
-
-    #[test]
-    fn legacy_sandbox_record_is_removed_but_the_msi_helper_stays() {
+    fn legacy_machine_cleanup_keeps_only_the_msi_files_and_the_hub() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("SandboxService");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("moyai-sandbox.exe"), b"from msi").unwrap();
-        let record = serde_json::json!({"schema":1,"product":"moyai-machine-sandbox",
-            "service":"MoyAISandbox","install_root": root.to_string_lossy(),
-            "files":[{"name":"moyai-sandbox.exe","sha256":sha(b"old")}]});
-        std::fs::write(
-            root.join(SANDBOX_RECORD),
-            serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
-        let cleanup = migrate_legacy_sandbox(&root).unwrap();
-        assert_eq!(cleanup, LegacyCleanup::default());
-        assert!(!root.join(SANDBOX_RECORD).exists());
-        assert!(root.join("moyai-sandbox.exe").exists());
+        let base = dir.path().join("moyAI");
+        let program_data = dir.path().join("ProgramData").join("moyAI");
+        for file in DESKTOP_MSI_FILES {
+            write(&base.join("Desktop").join(file), b"from msi");
+        }
+        write(&base.join("SandboxService/moyai-sandbox.exe"), b"from msi");
+        let leftovers = [
+            "Desktop/machine-component.json",
+            "Desktop/scripts/Start-moyAI.ps1",
+            "Desktop/app/ui/desktop-web/dist/index.html",
+            "Desktop/app/bin/vcruntime140.dll",
+            "Desktop/README.md",
+            "SandboxService/installation.json",
+            "SandboxService/msvcp140.dll",
+            "Sandbox/01M4VD8ZSA49FXB7K65NF8Q1JS/moyai-sandbox.exe",
+            ".Desktop.stage-61f2/app/bin/moyai.exe",
+            "Desktop.previous-1a2b/LICENSE",
+            "SandboxService.previous-3c4d/moyai-sandbox.exe",
+            "Hub.previous-5e6f/moyai-hub.exe",
+            "component-setup.lock",
+            "sandbox-setup.lock",
+        ];
+        for path in leftovers {
+            write(&base.join(path), b"left by the script-based setup");
+        }
+        write(&base.join("Hub/moyai-hub.exe"), b"hub msi");
+        write(&base.join("notes.txt"), b"not a setup name");
+        write(&program_data.join("setup-results/run-1/result.json"), b"{}");
+
+        let lines = clean_legacy_machine(&base, &program_data);
+        assert!(
+            lines.iter().all(|line| !line.starts_with("Could not")),
+            "{lines:?}"
+        );
+        for file in DESKTOP_MSI_FILES {
+            assert!(base.join("Desktop").join(file).exists(), "{file}");
+        }
+        assert!(base.join("SandboxService/moyai-sandbox.exe").exists());
+        for path in leftovers {
+            assert!(!base.join(path).exists(), "{path}");
+        }
+        for folder in [
+            "Desktop/scripts",
+            "Desktop/app/ui",
+            "Sandbox",
+            ".Desktop.stage-61f2",
+        ] {
+            assert!(!base.join(folder).exists(), "{folder}");
+        }
+        assert!(base.join("Hub/moyai-hub.exe").exists());
+        assert!(base.join("notes.txt").exists());
+        assert!(!program_data.exists());
+        // Nothing is left to do on the next installation.
+        assert!(clean_legacy_machine(&base, &program_data).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_script_setup_keeps_all_of_its_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("moyAI");
+        write(&base.join("Desktop/scripts/Start-moyAI.ps1"), b"script");
+        write(&base.join("component-setup.lock"), b"");
+        let _setup = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(base.join("component-setup.lock"))
+            .unwrap();
+        let lines = clean_legacy_machine(&base, &dir.path().join("ProgramData"));
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("component-setup.lock is in use"),
+            "{lines:?}"
+        );
+        assert!(base.join("Desktop/scripts/Start-moyAI.ps1").exists());
+    }
+
+    #[test]
+    fn only_setup_logs_are_removed_beside_the_saved_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let installations = dir.path().join("installations");
+        write(
+            &installations.join("desktop-setup-logs/setup-1/diagnostic.json"),
+            b"{}",
+        );
+        std::fs::create_dir_all(installations.join("moyAI-setup-logs")).unwrap();
+        std::fs::create_dir_all(installations.join("logs")).unwrap();
+        write(&installations.join("hub.json"), b"{}");
+        let programs = dir.path().join("Programs");
+        write(
+            &programs.join("moyAI-setup-logs/setup-1/diagnostic.json"),
+            b"{}",
+        );
+        write(&programs.join("moyAI/installation.json"), b"{}");
+        write(
+            &programs.join("other-setup-logs/log.txt"),
+            b"another product",
+        );
+        assert!(remove_legacy_setup_logs(&installations, &programs));
+        assert!(!installations.join("desktop-setup-logs").exists());
+        assert!(!installations.join("moyAI-setup-logs").exists());
+        assert!(!installations.join("logs").exists());
+        assert!(installations.join("hub.json").exists());
+        assert!(!programs.join("moyAI-setup-logs").exists());
+        assert!(programs.join("moyAI/installation.json").exists());
+        assert!(programs.join("other-setup-logs/log.txt").exists());
+        assert!(!remove_legacy_setup_logs(&installations, &programs));
     }
 
     #[test]
