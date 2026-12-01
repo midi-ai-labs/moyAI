@@ -3,8 +3,8 @@ THIRD-PARTY NOTICES
 These notices cover the registry packages that Cargo resolves for the
 moyAI Windows x64 build, conservatively including build-time packages, and
 the npm packages whose code is in the bundled screen (@tauri-apps/api and
-Vite's helpers). License and notice files are reproduced unchanged from the
-local package sources. No additional software was downloaded.
+Vite's helpers). License and notice files are reproduced from the local
+package sources unchanged except for line endings. Nothing was downloaded.
 
 ==============================================================================
 Package: adler2 2.0.1
