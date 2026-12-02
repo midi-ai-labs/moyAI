@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="README.en.md">English</a> ·
-  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.1.1">ダウンロード v3.1.1</a> ·
+  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.2.0">ダウンロード v3.2.0</a> ·
   <a href="https://github.com/midi-ai-labs/moyAI-Hub">moyAI Hub</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#license">ライセンス</a>
@@ -22,7 +22,7 @@
 
 moyAIは、Desktop・CLI・TUIから使えるRust製のコーディングエージェントです。外部のOpenAI互換LLMサーバーへ接続し、プロジェクトを調べ、ファイルを編集し、コマンドを実行します。会話と成果も保存します。LLMサーバーやモデルの起動・終了・ダウンロードは行いません。
 
-**moyAI Desktop v3.1.1 LYNX** では、Hubのモデル設定が変わっても、選択したモデルが引き続き使える用途は再設定が不要になりました。Windowsの上書き更新とアンインストールの処理も修正しました。Windows x64版にはWebView2とx64 VC++ runtimeが必要です。[3.1.1の変更点](docs/release/v3.1.1.md)を参照してください。
+**moyAI Desktop v3.2.0 LYNX** は、Windows Installer（MSI）で導入・更新・削除できます。右ペインのファイルタブと変更差分、Markdown内のMermaid図の表示、仕事の完了を待って終了する「更新の準備」も追加しました。MSIにはWebView2が必要です。[3.2.0の変更点](docs/release/v3.2.0.md)を参照してください。
 
 ## DesktopとHub
 
@@ -36,6 +36,7 @@ moyAIは、Desktop・CLI・TUIから使えるRust製のコーディングエー�
 ## できること
 
 - ローカルプロジェクトとチャット、ファイル添付、作業内容・成果・保存済み会話の確認。
+- 右ペインのタブでのファイル表示と変更差分の確認。Markdown内のMermaid図も描画します。
 - メインの会話や選択内容について質問する、ツールを使わない独立したサイドチャット。
 - 「承認を求める」「代理で承認」「フルアクセス」の操作権限。前二つにはWindowsの作業フォルダー保護が適用されます。
 - 子エージェントとの分担、進捗計画、長い会話の圧縮、Markdownへの会話保存。
@@ -49,9 +50,9 @@ moyAIは、Desktop・CLI・TUIから使えるRust製のコーディングエー�
 
 ## Quick Start
 
-3.1.1のWindows配布物では、次の順に進みます。
+3.2.0のWindows配布物では、次の順に進みます。
 
-1. ZIP全体を展開して `Setup-moyAI.cmd` を通常の権限で実行します。実行ファイルをProgram Filesへ配置する際は、別画面で管理者承認します。Setupが **moyAI** を通常権限で起動し、初期画面の表示を確認します。開いた画面から利用準備を進め、次回からはスタートメニューで開きます。起動に失敗した場合や120秒以内に表示を確認できなかった場合は、結果と診断ログの保存先を表示し、起動中のアプリは強制終了しません。[Windows導入手順](docs/user/windows-setup.md)を参照してください。
+1. `moyAI-3.2.0-x64.msi` を開き、画面の案内に従ってインストールします。途中で管理者承認を求められます。完了画面の「moyAIを開く」を選ぶと **moyAI** が起動します。次回からはスタートメニューで開きます。ZIP版を使う場合や詳しい手順は、[Windows導入手順](docs/user/windows-setup.md)を参照してください。
 2. 初回画面で目的を選びます。
 
    | 目的 | 選ぶ項目 |
@@ -104,7 +105,7 @@ moyai desktop --dir /path/to/workspace
 moyai model availability --base-url http://omlx-host:8119/v1 --provider-profile openai_compatible
 ```
 
-3.1.1配布物の実行ファイルは `app/bin/` にあります。CLI・TUI・DesktopはRustの共通実装と利用者設定を使います。引数の詳細は `moyai --help` と各コマンドのヘルプで確認してください。
+3.2.0の実行ファイルは、導入先の `%ProgramFiles%\moyAI\Desktop\app\bin\`（ZIP版は展開先の `app/bin/`）にあります。CLI・TUI・DesktopはRustの共通実装と利用者設定を使います。引数の詳細は `moyai --help` と各コマンドのヘルプで確認してください。
 
 WindowsのRunとTUIは、導入済みsandbox helperを使い、起動時のUACは不要です。help・versionや実行を始めないmetadata commandではsandbox helperを起動しません。
 
@@ -156,7 +157,7 @@ Windowsのnative sandbox試験には、明示的に起動承認したhelper test
 
 公開配布はcleanな確定commitから `scripts/package-release.ps1` で作成します。Desktop・CLI・Runner・cleanup・sandbox helperを再ビルドし、版とcommitに対応する手動GUI証跡、Hubは別配布物の実バイナリとの組合せを確認します。資材と引数は[配布を作る担当者向け](docs/user/windows-setup.md#配布を作る担当者向け)を参照してください。配布物の実動作確認後に、ZIP・manifest・SHA256を公開します。
 
-### MSIを作る（未リリース）
+### MSIを作る
 
 Windows Installerの導入用パッケージは、WiX v7（.NET SDK 8以降と `dotnet` が必要）で作ります。WiX v7はビルドのたびに利用条件（OSMF EULA）への同意を求めるため、`installer/moyAI.wixproj` で同意を指定しています。
 
@@ -169,7 +170,7 @@ dotnet build installer/moyAI.wixproj -c Release -t:Rebuild
 
 版は `Cargo.toml`、実行ファイルは `target\release`、第三者通知は `installer\THIRD_PARTY_NOTICES.txt` から読みます。`-t:Rebuild` を付けないと、前回の中間ファイル（`installer\obj`）が再利用され、版やProductCodeが更新されないことがあります。`.cargo/config.toml` でC実行環境を静的にリンクするため、MSIにVisual C++のDLLは含めません。WebView2は導入済みのEvergreen版を使い、見つからない場合は導入を始めずに案内を表示します。
 
-依存を変えた場合は `python scripts/third-party-notices.py installer/THIRD_PARTY_NOTICES.txt` で第三者通知を作り直してcommitします。リリース用のMSIは `.github/workflows/msi.yml` がタグの追加または手動実行で作り、artifactとして置きます。このworkflowは、commit済みの第三者通知が作り直した内容と一致しない場合に失敗します。
+依存を変えた場合は `python scripts/third-party-notices.py installer/THIRD_PARTY_NOTICES.txt` で第三者通知を作り直してcommitします。リリース用のMSIは `.github/workflows/msi.yml` がタグの追加または手動実行で作り、artifactとして置きます。このworkflowは、commit済みの第三者通知が作り直した内容と一致しない場合に失敗します。artifactのMSIを実機で導入して確認してから、リリースへ添付します。
 
 ## License
 
