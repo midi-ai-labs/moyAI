@@ -176,6 +176,14 @@
 | H07 | `jump-history-anchor` | Running、対象details閉 / 開、すでに末尾。Completedへの遷移も確認 | 実行中の「会話履歴の詳細へ」をpointerとTab→Enterで操作。完了後は実行中専用ボタンが消え、会話内の同じ履歴summaryをTab→Enterで開く | 正しいturnの詳細が開き、見える位置とsummary focusへ移る。末尾でも明確な反応。poll後もdraft・選択・details保持。完了後のnative summary操作を旧actionの継続表示と混同しない |
 | H08 | `artifact` | 0件 / 複数 / 削除済file | 一覧の別artifactを交互に選択 | 選んだpathとpreviewが一致。空・取得不能は説明し旧previewを新対象として見せない |
 | H09 | `open-artifact-folder` | artifact選択 / 未選択 / Running | 選択ファイルのフォルダーを開く | 正しい親folderへ移動。未選択・navigation不可では別folderを開かない |
+| H10 | `open-file-view` | 出力一覧、回答や`.md`内の相対リンク、存在しないpath、作業フォルダー外 | 成果物の行とリンクからファイルを開く | 選んだファイルのタブが開き、`.md`は整形（Mermaid図を含む）、他は行番号つきで表示。存在しないpathは「ファイルが見つかりません」、作業フォルダー外は本文なし |
+| H11 | `open-file-changes` | 会話のファイル変更行、変更1件 / 複数 | 変更行をクリックする | そのファイルの「変更」タブが開き、削除行は赤、追加行は緑、変更前後の行番号つきで新しい順に並ぶ。最後の変更後にファイルが変わっていれば注記 |
+| H12 | `show-file-content` | 「変更」表示中のファイルタブ | 「内容」へ切り替える | 同じファイルの現在の内容を表示し、スクロール位置を不意に失わない |
+| H13 | `show-file-changes` | 「内容」表示中のファイルタブ | 「変更」へ切り替える | 同じファイルの変更差分を表示し、別ファイルの差分を出さない |
+| H14 | `reload-file-view` | ファイルタブ表示中にファイルが変わった | 再読み込みする | 最新の内容を表示し、タブとスクロールの対象を変えない |
+| H15 | `select-file-tab` | ファイルタブ複数、出力 / Side / Agentのタブあり | タブを順に選ぶ | 選んだタブの内容だけを表示し、Main・Sideのdraftと選択sessionを変えない |
+| H16 | `close-file-tab` | ファイルタブ1つ / 複数 | タブの×で閉じる | そのタブだけが閉じる。最後のファイルタブを閉じると出力へ戻る |
+| H17 | `close-pane-tab` | Side / Agentのタブ表示中 | タブの×で閉じる | そのタブだけが閉じ、Sideのdraftは再度開いたときも残る。チャットを切り替えるとファイルタブも閉じる |
 
 H07 の具体的な再現: `current_time` を一度完了し次の応答を保持した実 Main 実行で、日本語未送信draftの一部を選択する。詳細を閉じて出力の導線を押し、実 poll の配送後も表示・focus・draftを確認する。応答を完了させ、実行中専用の出力ボタンが消えたことを確認する。同じturnの会話内summaryを閉じ、Tabで到達してEnterで開く。`output-history-running-pointer-detail` と `output-history-completed-keyboard-detail` の2画像は、文字の欠け、対象summary、focus、活動表示、draftを実際に見て裁定する。画像の存在だけでは合格しない。
 
