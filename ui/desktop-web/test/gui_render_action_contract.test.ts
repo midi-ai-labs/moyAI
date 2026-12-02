@@ -645,6 +645,24 @@ function representativeSurfaces(): RenderedSurface[] {
     { name: "composer", html: renderComposer(base, local) },
     { name: "plan", html: renderPlanProjection(base) },
     { name: "artifact-output", html: renderArtifactPane(base, local) },
+    { name: "file-view", html: renderArtifactPane(base, defaultRenderLocal({ artifactPane: {
+      mode: "file",
+      paneTabs: { sideChat: true, agents: true },
+      fileView: {
+        activePath: "docs/plan.md",
+        tabs: [{
+          path: "docs/plan.md", mode: "content", status: "ready", error: "", generation: 1,
+          view: {
+            path: "docs/plan.md", status: "text", message: "", text: "See [the API](api.md).\n", encoding: "utf-8",
+            size_bytes: 24, changes: [], changed_after_latest_change: false, omitted_change_count: 0,
+          },
+        }],
+      },
+    } })) },
+    { name: "file-change-table", html: renderThreadContent({ ...base, transcript_rows: [...base.transcript_rows, {
+      row_kind: "file_changes", stable_history_identity: null, step: "", title: "ファイル変更", body: "",
+      file_changes: [{ label: "plan.md", path: "docs/plan.md", action: "更新", summary: "Updated docs/plan.md" }],
+    }] }, local) },
     { name: "permission", html: renderConfirmation(base) },
     { name: "receiver-permission", html: renderConfirmation({ ...base, confirmation: { ...base.confirmation!, remote: {
       job_id: "job-b", profile_id: "profile-b", session_id: "session-b", requester_label: "WinA", target_label: "Temp",

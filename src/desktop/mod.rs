@@ -12,6 +12,7 @@ pub mod composer_state;
 pub mod distribution;
 #[cfg(feature = "tauri-desktop")]
 mod exit_progress;
+pub mod file_view;
 #[cfg(feature = "tauri-desktop")]
 pub mod installer;
 pub mod join_config;

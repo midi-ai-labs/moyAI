@@ -93,9 +93,19 @@ import type {
   SideChatCatalogResult,
 } from "./types";
 import {
+  beginFileViewLoad,
+  failFileViewLoad,
+  fileViewPresentation,
+  finishFileViewLoad,
+  type DesktopFileView,
+  type FileViewMode,
+} from "./file_view_state";
+import { hydrateMermaidDiagrams } from "./mermaid_render";
+import {
   beginAgentExecutionLoad,
   beginPreviousAgentExecutionPageLoad,
   createUiLocalState,
+  setArtifactPaneCollapsed,
   doclingReadinessRequestPending,
   agentExecutionRequestNeedsRefresh,
   agentExecutionSnapshotOwnerIdentity,
@@ -365,6 +375,7 @@ const eventContext: ActionContext = {
   setWindowMaximized,
   loadAgentExecution,
   loadPreviousAgentExecutionPage,
+  openFileView,
   loadSideChatModels: (args) => command<SideChatCatalogResult>("load_side_chat_models", args),
   jumpToHistoryAnchor,
 };
@@ -703,6 +714,32 @@ function newProjectSessionTargetProjectId(
   return state.project_rows[args.index]?.project_id === rowId ? rowId : null;
 }
 
+/**
+ * Opens (or reloads) a file tab in the right pane and reads the file through
+ * Rust, which checks that the path is inside the current workspace. Only the
+ * latest request of the same chat and tab is shown.
+ */
+async function openFileView(state: DesktopWebState, path: string, mode: FileViewMode | null): Promise<void> {
+  const request = beginFileViewLoad(uiState.fileView, state, path, mode);
+  if (!request) return;
+  uiState.artifactPaneMode = "file";
+  setArtifactPaneCollapsed(uiState, false);
+  if (currentState) acceptState(currentState, true);
+  try {
+    const view = await command<DesktopFileView>("load_file_view", {
+      path: request.path,
+      expectedTarget: request.expectedTarget,
+    });
+    if (finishFileViewLoad(uiState.fileView, request, view) && currentState) acceptState(currentState, true);
+  } catch (error) {
+    recoverCommandConflict(error);
+    const message = humanizeError(error);
+    if (failFileViewLoad(uiState.fileView, request, `${message.title}: ${message.hint}`) && currentState) {
+      acceptState(currentState, true);
+    }
+  }
+}
+
 async function loadAgentExecution(state: DesktopWebState, agentPath: string): Promise<void> {
   const row = state.agent_activity_rows.find((candidate) => candidate.agent_path === agentPath);
   if (!row || state.draft_target.sessionId === null) return;
@@ -955,6 +992,8 @@ function buildDesktopRenderModel(state: DesktopViewState): DesktopRenderModel {
       mode: uiState.artifactPaneMode,
       selectedAgentPath: uiState.selectedAgentPath,
       selectedAgentExecution: selectedAgentExecution(uiState, state),
+      fileView: fileViewPresentation(uiState.fileView),
+      paneTabs: { ...uiState.paneTabs },
     },
     attachmentTrayOpen: uiState.attachmentTrayOpen,
     configMutationPending: configMutationPending(uiState)
@@ -1285,6 +1324,7 @@ function renderCommitted(
     uiState.titlebarMenuFocusContinuation = null;
   }
   const scrollSnapshots = captureScrollSnapshots(previous, state, lastRenderedAgentExecutionOwner);
+  const fileViewScroll = captureFileViewScroll();
   if (modalClosing) scrollSnapshots.push(...(modalScrollReturnStack.pop() ?? []));
   const detailSnapshots = captureDetailSnapshots(previous, state, lastRenderedAgentExecutionOwner);
   if (modalClosing) detailSnapshots.push(...(modalDetailsReturnStack.pop() ?? []));
@@ -1450,6 +1490,8 @@ function renderCommitted(
     restoreDetailSnapshots(detailSnapshots, nextAgentExecutionOwner, nextSettingsOwner);
   }
   restoreScrollSnapshots(scrollSnapshots, nextAgentExecutionOwner, nextSettingsOwner);
+  restoreFileViewScroll(fileViewScroll);
+  hydrateMermaidDiagrams(appRoot);
   const acceptedSettingsAction = restoreSettingsActionViewport(
     settingsAction, previous, state, (selector) => document.querySelector<HTMLElement>(selector),
   ) ? settingsAction : null;
@@ -2185,6 +2227,30 @@ interface DetailSnapshot {
   scope: "global" | "agent-execution" | "settings";
   agentExecutionOwner: string | null;
   settingsSurfaceOwner: string | null;
+}
+
+interface FileViewScrollSnapshot {
+  identity: string;
+  scrollLeft: number;
+  scrollTop: number;
+}
+
+/** The file view keeps its position only while the same file and mode stay shown. */
+function fileViewScrollIdentity(node: HTMLElement): string {
+  return `${node.dataset.fileViewPath ?? ""}\u0000${node.dataset.fileViewMode ?? ""}`;
+}
+
+function captureFileViewScroll(): FileViewScrollSnapshot | null {
+  const node = document.querySelector<HTMLElement>(".file-view-scroll");
+  return node
+    ? { identity: fileViewScrollIdentity(node), scrollLeft: node.scrollLeft, scrollTop: node.scrollTop }
+    : null;
+}
+
+function restoreFileViewScroll(snapshot: FileViewScrollSnapshot | null): void {
+  const node = document.querySelector<HTMLElement>(".file-view-scroll");
+  if (!snapshot || !node || fileViewScrollIdentity(node) !== snapshot.identity) return;
+  restoreScrollPosition(node, snapshot.scrollLeft, snapshot.scrollTop);
 }
 
 const STABLE_LIST_SCROLL_SELECTORS = [

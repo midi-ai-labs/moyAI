@@ -11,14 +11,17 @@
     "test:gui": "node tests/desktop_e2e/run_suite.mjs",
     "verify:gui": "node scripts/verify-gui.mjs",
     "build:desktop-web": "tsc --noEmit && vite build",
+    "build:mermaid-check": "node scripts/build-mermaid-check.mjs",
     "tauri:dev": "tauri dev --features tauri-desktop",
     "tauri:build": "tauri build --features tauri-desktop"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.9.0"
+    "@tauri-apps/api": "^2.9.0",
+    "mermaid": "11.17.2"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.9.0",
+    "esbuild": "0.28.1",
     "typescript": "^5.9.3",
     "vite": "^7.3.6"
   }

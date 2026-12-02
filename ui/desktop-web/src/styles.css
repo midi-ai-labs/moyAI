@@ -500,6 +500,10 @@ select:focus-visible,
   grid-template-columns: 260px minmax(560px, 1fr) minmax(380px, 32vw);
 }
 
+.app-frame.file-view-open .shell {
+  grid-template-columns: 260px minmax(520px, 1fr) minmax(420px, 40vw);
+}
+
 .icon-button.responsive-output-toggle {
   display: none;
 }
@@ -2574,16 +2578,16 @@ select:focus-visible,
   color: #e8f1ff;
 }
 
+/* The tab strip below the title returns to Output, so the title row holds
+   only the heading and the Side Chat's own actions. */
 .side-chat-pane-title {
   display: grid;
-  grid-template-columns: minmax(72px, 1fr) auto minmax(72px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  border-bottom: 1px solid var(--line);
 }
 
 .side-chat-pane-title h2 {
   align-self: center;
-  text-align: center;
 }
 
 .side-chat-pane-title > .pin,
@@ -5296,6 +5300,10 @@ pre {
     --responsive-pane-width: min(460px, calc(100vw - 24px));
   }
 
+  .app-frame.file-view-open {
+    --responsive-pane-width: min(460px, calc(100vw - 24px));
+  }
+
   .shell {
     grid-template-columns: 260px minmax(420px, 1fr);
   }
@@ -5304,7 +5312,8 @@ pre {
     grid-template-columns: 260px minmax(420px, 1fr);
   }
 
-  .app-frame.side-chat-open .shell {
+  .app-frame.side-chat-open .shell,
+  .app-frame.file-view-open .shell {
     grid-template-columns: 260px minmax(420px, 1fr);
   }
 
@@ -5323,6 +5332,10 @@ pre {
   }
 
   .artifact-pane[data-pane-mode="side-chat"]:not(.collapsed) {
+    width: min(460px, calc(100vw - 24px));
+  }
+
+  .artifact-pane[data-pane-mode="file"]:not(.collapsed) {
     width: min(460px, calc(100vw - 24px));
   }
 
@@ -5516,3 +5529,338 @@ pre {
 .message-edit-actions button { font-size:12px; }
 .message-edit-actions span { font-size:11px; color:var(--muted); }
 .local-edit-feedback { margin:12px 18px; color:var(--danger, #f39797); }
+
+/* Right pane tabs: the output list and open files. */
+/* Tabs wrap onto further rows instead of scrolling, so no open tab is hidden. */
+.pane-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pane-tab {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 200px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.pane-tab.active {
+  border-color: var(--accent);
+  background: var(--panel-raised);
+}
+
+.pane-tab > button {
+  min-width: 0;
+  padding: 5px 10px;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pane-tab.active > button {
+  color: var(--text);
+}
+
+.pane-tab > .pane-tab-close {
+  flex: 0 0 auto;
+  padding: 5px 8px 5px 2px;
+  color: var(--quiet);
+}
+
+.pane-tab > .pane-tab-close:hover,
+.pane-tab > .pane-tab-close:focus-visible {
+  color: var(--text);
+}
+
+/* File view */
+.file-view-pane {
+  min-width: 0;
+}
+
+.file-view-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.file-view-path {
+  display: grid;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.file-view-path strong,
+.file-view-path small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-view-path small {
+  color: var(--quiet);
+  font-size: 11px;
+}
+
+.file-view-modes {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.file-view-modes .segment {
+  padding: 5px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.file-view-modes .segment + .segment {
+  border-left: 1px solid var(--line);
+}
+
+.file-view-modes .segment.active {
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
+.file-view-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 14px 24px;
+  overflow: auto;
+}
+
+.file-view-message {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.file-view-message.notice {
+  padding: 8px 10px;
+  border: 1px solid rgba(239, 189, 91, 0.45);
+  border-radius: 8px;
+  background: rgba(239, 189, 91, 0.1);
+  color: #f3d28f;
+}
+
+.file-view-message.error {
+  color: var(--danger);
+}
+
+.file-lines {
+  margin: 0;
+  padding: 0;
+  counter-reset: file-line;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  list-style: none;
+}
+
+.file-lines li {
+  display: flex;
+  counter-increment: file-line;
+}
+
+.file-lines li::before {
+  flex: 0 0 3.5em;
+  padding-right: 12px;
+  color: var(--quiet);
+  text-align: right;
+  content: counter(file-line);
+  user-select: none;
+}
+
+.file-lines code {
+  color: #e6ebf2;
+  font-family: inherit;
+  white-space: pre;
+}
+
+.file-change {
+  margin: 0 0 18px;
+}
+
+.file-change h3 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.file-change time {
+  color: var(--quiet);
+  font-weight: 400;
+}
+
+.file-change-action {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--panel-raised);
+  font-size: 12px;
+}
+
+.file-diff {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.file-diff td {
+  padding: 0 8px;
+  vertical-align: top;
+}
+
+.file-diff .diff-old,
+.file-diff .diff-new {
+  width: 1%;
+  color: var(--quiet);
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.file-diff .diff-sign {
+  width: 1%;
+  padding: 0 4px;
+  user-select: none;
+}
+
+.file-diff .diff-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-diff .diff-add {
+  background: rgba(89, 199, 146, 0.16);
+}
+
+.file-diff .diff-add .diff-sign,
+.file-diff .diff-add .diff-text {
+  color: #8fe3b8;
+}
+
+.file-diff .diff-del {
+  background: rgba(255, 129, 141, 0.16);
+}
+
+.file-diff .diff-del .diff-sign,
+.file-diff .diff-del .diff-text {
+  color: #ffadb4;
+}
+
+.file-diff .diff-hunk td,
+.file-diff .diff-meta td {
+  padding: 2px 8px;
+  background: var(--panel-soft);
+  color: var(--quiet);
+}
+
+.file-markdown {
+  font-size: 14px;
+}
+
+.transcript-change-open {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: #83b9ff;
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.transcript-change-open:hover,
+.transcript-change-open:focus-visible {
+  text-decoration: underline;
+}
+
+/* Mermaid diagrams in Markdown */
+.markdown-body .md-mermaid {
+  margin: 0 0 12px;
+}
+
+.markdown-body .md-mermaid-diagram {
+  padding: 12px;
+  overflow-x: auto;
+  border: 1px solid #303640;
+  border-radius: 8px;
+  background: #1a1d23;
+  text-align: center;
+}
+
+/* A diagram fits the pane down to 3/4 of its drawn size (16px labels stay at
+   least 12px); a wider diagram keeps that size and scrolls sideways. */
+.markdown-body .md-mermaid-diagram svg {
+  display: block;
+  width: 100%;
+  max-width: var(--mermaid-width, 100%) !important;
+  min-width: calc(var(--mermaid-width, 0px) * 0.75);
+  height: auto;
+  margin: 0 auto;
+}
+
+.markdown-body .md-mermaid-status {
+  margin: 0 0 6px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.markdown-body .md-mermaid-error {
+  margin: 0 0 6px;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.markdown-body .md-mermaid-error span {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body .md-mermaid-details {
+  margin-top: 6px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.markdown-body .md-mermaid-details summary {
+  cursor: pointer;
+}
+
+.markdown-body .md-mermaid-details .md-code {
+  margin-top: 6px;
+}

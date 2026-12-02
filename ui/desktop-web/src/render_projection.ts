@@ -26,6 +26,7 @@ import type {
   UiRecoverableError,
 } from "./ui_state.ts";
 import type { SideChatPendingQuote } from "./types.ts";
+import type { FileViewPresentation } from "./file_view_state.ts";
 
 /**
  * Local presentation values consumed while producing Desktop markup.
@@ -46,6 +47,8 @@ export interface DesktopRenderLocalPresentation {
     readonly mode: ArtifactPaneMode;
     readonly selectedAgentPath: string | null;
     readonly selectedAgentExecution: AgentExecutionCacheEntry | null;
+    readonly fileView: FileViewPresentation;
+    readonly paneTabs: { readonly sideChat: boolean; readonly agents: boolean };
   };
   readonly attachmentTrayOpen: boolean;
   readonly configMutationPending: boolean;
@@ -112,6 +115,8 @@ export const DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION: Readonly<DesktopRenderLo
       mode: "output",
       selectedAgentPath: null,
       selectedAgentExecution: null,
+      fileView: { tabs: [], activePath: null },
+      paneTabs: { sideChat: false, agents: false },
     },
     attachmentTrayOpen: false,
     configMutationPending: false,
@@ -243,6 +248,8 @@ function snapshotLocalPresentation(
       mode: local.artifactPane.mode,
       selectedAgentPath: local.artifactPane.selectedAgentPath,
       selectedAgentExecution: local.artifactPane.selectedAgentExecution,
+      fileView: local.artifactPane.fileView ?? { tabs: [], activePath: null },
+      paneTabs: local.artifactPane.paneTabs ?? { sideChat: false, agents: false },
     },
     attachmentTrayOpen: local.attachmentTrayOpen,
     configMutationPending: local.configMutationPending,

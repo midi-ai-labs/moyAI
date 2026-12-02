@@ -2242,7 +2242,9 @@ mod tests {
             None,
             "question",
             side_chat_system_prompt(marker),
-            4_096,
+            // Room for the built-in prompt, including the documentation and
+            // Mermaid diagram guidance, plus the reserved output.
+            8_192,
         )
         .expect("the built-in and small custom prompt fit the baseline fixture");
         assert!(prepared.system_prompt.contains(marker));

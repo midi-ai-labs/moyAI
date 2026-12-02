@@ -65,6 +65,13 @@ jobs:
             throw 'installer/THIRD_PARTY_NOTICES.txt is out of date. Run scripts/third-party-notices.py and commit the result.'
           }
 
+      - name: Check the committed Mermaid checker bundle
+        run: |
+          # The binary embeds assets/mermaid/mermaid-check.js; it must match the
+          # mermaid version in package-lock.json.
+          npm run build:mermaid-check -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build the MSI
         id: msi
         run: |

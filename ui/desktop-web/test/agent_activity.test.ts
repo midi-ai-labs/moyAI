@@ -343,9 +343,14 @@ test("agent inspector separates ordered list and selected execution detail", () 
       selectedAgentExecution: null,
     },
   };
-  const listPane = renderArtifactPane(state, listLocal);
-  assert.match(listPane, /data-action="show-output-pane"/);
-  assert.match(listPane, /data-focus-key="agent-pane-back" aria-label="出力パネルに戻る"/);
+  const listPane = renderArtifactPane(state, {
+    ...listLocal,
+    artifactPane: { ...listLocal.artifactPane, paneTabs: { sideChat: false, agents: true } },
+  });
+  // The list returns to Output through the pane's tab strip, not a back button.
+  assert.doesNotMatch(listPane, /agent-pane-back/);
+  assert.match(listPane, /role="tab" aria-selected="false" data-action="show-output-pane"/);
+  assert.match(listPane, /role="tab" aria-selected="true" data-action="show-agent-pane" data-value="" data-focus-key="agents-pane-tab"/);
 });
 
 test("agent pane selection is frontend-local and resets at owner or row boundaries", async () => {
@@ -423,7 +428,7 @@ test("agent pane back actions request stable focus targets across each rerender"
 
   await actionById("show-agent-list")?.run(state, context, { index: -1, value: "" });
   assert.equal(ui.selectedAgentPath, null);
-  assert.equal(ui.agentPaneFocusAfterRender, "agent-pane-back");
+  assert.equal(ui.agentPaneFocusAfterRender, "agents-pane-tab");
 
   await actionById("show-output-pane")?.run(state, context, { index: -1, value: "" });
   assert.equal(ui.artifactPaneMode, "output");

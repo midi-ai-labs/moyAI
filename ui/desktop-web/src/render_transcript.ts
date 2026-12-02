@@ -244,7 +244,7 @@ function renderFileChangeTable(changes: readonly FileChangeRow[]): string {
   const rows = changes.map((change) => `
     <div class="transcript-change-row">
       <span class="transcript-change-action">${escapeHtml(change.action)}</span>
-      <strong title="${escapeHtml(change.path)}">${escapeHtml(change.path)}</strong>
+      <strong><button type="button" class="transcript-change-open" data-action="open-file-changes" data-value="${escapeHtml(change.path)}" title="${escapeHtml(`${change.path} の変更を右側で開く`)}">${escapeHtml(change.path)}</button></strong>
       <small>${escapeHtml(change.summary || change.label || change.path)}</small>
     </div>
   `).join("");

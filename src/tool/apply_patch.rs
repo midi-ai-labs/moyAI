@@ -115,7 +115,7 @@ async fn execute_admitted_patch_operations(
         ));
     }
 
-    Ok(ToolResult {
+    let mut result = ToolResult {
         title: format!("Applied {} change(s)", commit.changes.len()),
         output_text: commit
             .summaries
@@ -138,7 +138,9 @@ async fn execute_admitted_patch_operations(
         recorded_changes: change_ids,
         change_summaries: commit.summaries.clone(),
         _internal_file_lease: None,
-    })
+    };
+    crate::mermaid::append_report(&mut result, ctx.workspace).await;
+    Ok(result)
 }
 
 fn stage_admitted_patch_commit(

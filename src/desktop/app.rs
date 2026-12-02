@@ -6510,6 +6510,7 @@ pub fn desktop_open_transcript_markdown_preserves_visible_evidence_fixture_passe
         action: "追加".to_string(),
         summary: "Added README.md".to_string(),
         tool_call_ids: vec![crate::session::ToolCallId::new()],
+        change_ids: Vec::new(),
     }];
     let markdown = open_transcript_rows_to_markdown(
         "Markdown evidence fixture",

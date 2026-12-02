@@ -23,6 +23,8 @@ import { hubExecutionRoute } from "./hub_state.ts";
 import { transcriptAnchors, turnPageLoadPending } from "./history_navigation.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { renderEarlierHistoryTrigger, renderTranscriptRows } from "./render_transcript.ts";
+import { renderFileViewPane } from "./render_file_view.ts";
+import { renderPaneTabs } from "./render_pane_tabs.ts";
 import { latestLocalRevisionSource, localRevisionActionEnabled } from "./local_revision_source.ts";
 import { navigationIsIdle, quickChatDeleteAction, sessionRowCapabilities } from "./navigation_state.ts";
 import {
@@ -260,7 +262,7 @@ function renderDesktopContent(model: DesktopRenderModel, options: DesktopMarkupO
     return applyActionAvailabilityToButtons(setupMarkup, model);
   }
   const markup = `
-    <div class="app-frame ${local.artifactPane.collapsed ? "artifact-collapsed" : ""} ${!local.artifactPane.collapsed && local.artifactPane.mode === "side_chat" ? "side-chat-open" : ""}" style="--window-opacity: ${state.window_opacity_percent / 100}; --task-activity-delay: ${options.taskActivityDelay}; --mcp-activity-delay: ${options.mcpActivityDelay ?? "0ms"}">
+    <div class="app-frame ${local.artifactPane.collapsed ? "artifact-collapsed" : ""} ${!local.artifactPane.collapsed && local.artifactPane.mode === "side_chat" ? "side-chat-open" : ""} ${!local.artifactPane.collapsed && local.artifactPane.mode === "file" && local.artifactPane.fileView.activePath !== null ? "file-view-open" : ""}" style="--window-opacity: ${state.window_opacity_percent / 100}; --task-activity-delay: ${options.taskActivityDelay}; --mcp-activity-delay: ${options.mcpActivityDelay ?? "0ms"}">
       ${renderTitlebar(local.windowMaximized, options.backgroundInert, state.overlay)}
       <div class="shell" ${options.backgroundInert ? 'inert aria-hidden="true"' : ""}>
         ${renderSidebar(state, local.sharedWork)}
@@ -1497,6 +1499,15 @@ export function renderArtifactPane(
   if (local.artifactPane.mode === "side_chat") {
     return renderSideChatPane(state, local);
   }
+  if (local.artifactPane.mode === "file") {
+    const filePane = renderFileViewPane(
+      local.artifactPane,
+      `${renderSideChatTrigger(state)}
+        <button class="pin" data-action="toggle-artifact-pane" title="右ペインを閉じる" aria-label="右ペインを閉じる">${icon("x")}</button>`,
+      sideChatTabAvailable(state),
+    );
+    if (filePane) return filePane;
+  }
   if (local.artifactPane.mode === "agents") {
     const selectedAgent = state.agent_activity_rows.find(
       (row) => row.agent_path === local.artifactPane.selectedAgentPath,
@@ -1505,8 +1516,8 @@ export function renderArtifactPane(
     return `
       <aside id="sub-agent-inspector" class="artifact-pane agent-inspector-pane" data-pane-mode="sub-agents" aria-label="サブエージェント履歴">
         <div class="pane-title agent-pane-title">
-          <button class="agent-pane-back" data-action="${selectedAgent ? "show-agent-list" : "show-output-pane"}"
-            data-focus-key="agent-pane-back" aria-label="${selectedAgent ? "サブエージェント一覧に戻る" : "出力パネルに戻る"}">‹ <span>${selectedAgent ? "一覧" : "出力"}</span></button>
+          ${selectedAgent ? `<button class="agent-pane-back" data-action="show-agent-list"
+            data-focus-key="agent-pane-back" aria-label="サブエージェント一覧に戻る">‹ <span>一覧</span></button>` : ""}
           ${selectedAgent && visual
             ? `<span class="agent-pane-identity agent-tone-${visual.tone}"><span class="agent-symbol" aria-hidden="true">${visual.glyph}</span><strong>${escapeHtml(agentDisplayName(selectedAgent))}</strong></span>`
             : "<strong>サブエージェント</strong>"}
@@ -1515,6 +1526,7 @@ export function renderArtifactPane(
             <button class="pin" data-action="toggle-artifact-pane" title="サブエージェントペインを閉じる" aria-label="サブエージェントペインを閉じる">${icon("x")}</button>
           </div>
         </div>
+        ${renderPaneTabs(local.artifactPane, "agents", { sideChatAvailable: sideChatTabAvailable(state) })}
         ${renderAgentInspector(
           state,
           local.artifactPane.selectedAgentPath,
@@ -1543,6 +1555,7 @@ export function renderArtifactPane(
           <button class="pin" data-action="open-artifact-folder"${artifactFolderDisabledAttrs} aria-label="アーティファクトのフォルダーを開く">${icon("folder")}</button>
         </div>
       </div>
+      ${renderPaneTabs(local.artifactPane, "output", { sideChatAvailable: sideChatTabAvailable(state) })}
       <div class="output-scroll" data-focus-key="artifact-pane-content" role="region" aria-label="出力内容" tabindex="0">
         ${renderSubAgentSummaryTrigger(state)}
         ${renderPlanProjection(state)}
@@ -1636,8 +1649,13 @@ function renderSessionUsage(state: DesktopWebState): string {
   `;
 }
 
+/** Side Chat needs a selected chat; the tab and the open button share this rule. */
+function sideChatTabAvailable(state: DesktopWebState): boolean {
+  return state.draft_target.sessionId !== null;
+}
+
 function renderSideChatTrigger(state: DesktopWebState): string {
-  const hasOwner = state.draft_target.sessionId !== null;
+  const hasOwner = sideChatTabAvailable(state);
   const unavailable = hasOwner
     ? ""
     : ' disabled aria-disabled="true" title="チャットを選択してから開いてください"';
@@ -1661,10 +1679,10 @@ function renderSideChatPane(
     return `
       <aside class="artifact-pane side-chat-pane" data-pane-mode="side-chat" aria-labelledby="side-chat-heading" aria-busy="${side.deleting}">
         <div class="pane-title side-chat-pane-title">
-          <button class="agent-pane-back" data-action="show-output-pane" aria-label="出力パネルに戻る">‹ <span>出力</span></button>
           <h2 id="side-chat-heading">サイドチャット</h2>
           <button class="pin" data-action="toggle-artifact-pane" title="サイドチャットを隠す" aria-label="サイドチャットを隠す">${icon("x")}</button>
         </div>
+        ${renderPaneTabs(local.artifactPane, "side_chat", { sideChatAvailable: sideChatTabAvailable(state) })}
         <div class="side-chat-setup" data-focus-key="artifact-pane-content" role="region" aria-label="サイドチャット設定案内" tabindex="0">
           <p>「設定」の「サイドチャット」で、新しいサイドチャットに使う既定値を変更できます。</p>
           <p>「設定」のAIの接続で、サイドチャット用のモデルを確認してください。会話の指示・履歴・下書きは保持します。</p>
@@ -1697,13 +1715,13 @@ function renderSideChatPane(
   return `
     <aside class="artifact-pane side-chat-pane" data-pane-mode="side-chat" aria-labelledby="side-chat-heading" data-side-chat-owner="${escapeHtml(ownerSessionId ?? "")}" aria-busy="${side.deleting}">
       <div class="pane-title side-chat-pane-title">
-        <button class="agent-pane-back" data-action="show-output-pane" aria-label="出力パネルに戻る">‹ <span>出力</span></button>
         <h2 id="side-chat-heading">サイドチャット</h2>
         <div class="pane-actions">
-          <button class="pin danger-pin" data-action="request-delete-side-chat" data-focus-key="side-chat-delete-trigger" title="サイドチャットを削除" aria-label="サイドチャットを削除" aria-haspopup="dialog" aria-controls="side-chat-delete-dialog" aria-expanded="${local.sideChat.deleteConfirmation !== null}" ${canDelete ? "" : "disabled"}>${icon("x")}</button>
+          <button class="pin danger-pin" data-action="request-delete-side-chat" data-focus-key="side-chat-delete-trigger" title="サイドチャットを削除" aria-label="サイドチャットを削除" aria-haspopup="dialog" aria-controls="side-chat-delete-dialog" aria-expanded="${local.sideChat.deleteConfirmation !== null}" ${canDelete ? "" : "disabled"}>${icon("trash")}</button>
           <button class="pin" data-action="toggle-artifact-pane" title="サイドチャットを隠す" aria-label="サイドチャットを隠す">${icon("folder")}</button>
         </div>
       </div>
+      ${renderPaneTabs(local.artifactPane, "side_chat", { sideChatAvailable: sideChatTabAvailable(state) })}
       <div class="side-chat-meta">
         <strong title="${escapeHtml(hubRoute?.modelLabel ?? side.model)}">${escapeHtml(hubRoute?.modelLabel ?? (side.model || "モデル未設定"))}</strong>
         <span class="side-chat-status ${side.deleting ? "side-chat-status-deleting" : `side-chat-status-${escapeHtml(side.status)}`}" role="status">${escapeHtml(statusDetail)}</span>
