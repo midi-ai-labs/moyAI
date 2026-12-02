@@ -17,6 +17,7 @@ pub mod installer_close;
 pub mod llm;
 pub mod mcp;
 pub mod mcp_publish;
+mod mermaid;
 pub mod protocol;
 pub mod remote_agent;
 pub mod runner;

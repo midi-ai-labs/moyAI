@@ -90,6 +90,7 @@ import {
   setArtifactPaneCollapsed,
   showAgentList,
   showOutputPane,
+  closePaneTab,
   sideChatDeleteConfirmationStillTargets,
   sideChatDraftIsDirty,
   sideChatDraftForState,
@@ -100,6 +101,18 @@ import {
   sameSideChatPendingQuote,
   type UiLocalState,
 } from "./ui_state.ts";
+import {
+  closeFileViewTab,
+  normalizeFileViewPath,
+  selectFileViewTab,
+  setFileViewMode,
+  type FileViewMode,
+} from "./file_view_state.ts";
+
+/** A file tab needs a path; Rust checks that the path is inside the workspace. */
+function fileViewAvailable(state: DesktopViewState, path: string): boolean {
+  return normalizeFileViewPath(path).length > 0 && state.workspace_path.trim().length > 0;
+}
 import {
   composerCapabilities,
   beginProviderCatalogRequest,
@@ -153,6 +166,8 @@ export interface ActionContext {
   setWindowMaximized: (maximized: boolean) => void;
   loadAgentExecution: (state: DesktopWebState, agentPath: string) => Promise<void>;
   loadPreviousAgentExecutionPage: (state: DesktopWebState, agentPath: string) => Promise<void>;
+  /** Opens or reloads a file tab; `mode` null keeps the tab's current mode. */
+  openFileView: (state: DesktopWebState, path: string, mode: FileViewMode | null) => Promise<void>;
   loadSideChatModels: (args: {
     baseUrl: string;
     providerProfile: ProviderProfile;
@@ -2073,6 +2088,69 @@ const ACTION_DEFINITIONS = [
     },
   },
   {
+    id: "close-pane-tab",
+    label: "右側のタブを閉じる",
+    enabled: (_state, payload) => payload.value === "side_chat" || payload.value === "agents",
+    run: (_state, context, payload) => {
+      if (payload.value !== "side_chat" && payload.value !== "agents") return;
+      if (closePaneTab(context.uiState, payload.value)) context.rerender();
+    },
+  },
+  {
+    id: "open-file-view",
+    label: "ファイルを右側で開く",
+    enabled: (state, payload) => fileViewAvailable(state, payload.value),
+    run: (state, context, payload) => context.openFileView(state, payload.value, "content"),
+  },
+  {
+    id: "open-file-changes",
+    label: "ファイルの変更を右側で開く",
+    enabled: (state, payload) => fileViewAvailable(state, payload.value),
+    run: (state, context, payload) => context.openFileView(state, payload.value, "changes"),
+  },
+  {
+    id: "reload-file-view",
+    label: "ファイルを読み込み直す",
+    enabled: (state, payload) => fileViewAvailable(state, payload.value),
+    run: (state, context, payload) => context.openFileView(state, payload.value, null),
+  },
+  {
+    id: "select-file-tab",
+    label: "ファイルのタブを表示",
+    enabled: always,
+    run: (_state, context, payload) => {
+      if (!selectFileViewTab(context.uiState.fileView, payload.value)) return;
+      context.uiState.artifactPaneMode = "file";
+      context.rerender();
+    },
+  },
+  {
+    id: "close-file-tab",
+    label: "ファイルのタブを閉じる",
+    enabled: always,
+    run: (_state, context, payload) => {
+      const next = closeFileViewTab(context.uiState.fileView, payload.value);
+      if (next === null && context.uiState.artifactPaneMode === "file") showOutputPane(context.uiState);
+      context.rerender();
+    },
+  },
+  {
+    id: "show-file-content",
+    label: "ファイルの内容を表示",
+    enabled: always,
+    run: (_state, context, payload) => {
+      if (setFileViewMode(context.uiState.fileView, payload.value, "content")) context.rerender();
+    },
+  },
+  {
+    id: "show-file-changes",
+    label: "ファイルの変更を表示",
+    enabled: always,
+    run: (_state, context, payload) => {
+      if (setFileViewMode(context.uiState.fileView, payload.value, "changes")) context.rerender();
+    },
+  },
+  {
     id: "jump-history-anchor",
     label: "会話履歴へ移動",
     enabled: always,
@@ -2401,13 +2479,12 @@ const ACTION_DEFINITIONS = [
       payload.index,
       state.artifact_rows[payload.index]?.path,
     ),
-    run: (state, context, payload) => runIndexedMutation(
-      "select_artifact",
-      payload.index,
-      state.artifact_rows[payload.index]?.path,
-      state,
-      context,
-    ),
+    run: async (state, context, payload) => {
+      const path = state.artifact_rows[payload.index]?.path;
+      await runIndexedMutation("select_artifact", payload.index, path, state, context);
+      const projection = context.getProjection();
+      if (path && projection) await context.openFileView(projection, path, "content");
+    },
   },
   {
     id: "remove-image",

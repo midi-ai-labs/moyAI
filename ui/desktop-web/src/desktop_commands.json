@@ -68,6 +68,7 @@
   "load_initial_setup_config_toml",
   "open_typed_path",
   "open_artifact_folder",
+  "load_file_view",
   "set_local_search",
   "insert_command",
   "load_provider_models",

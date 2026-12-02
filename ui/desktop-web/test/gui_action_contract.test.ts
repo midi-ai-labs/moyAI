@@ -224,6 +224,7 @@ function context(
     setWindowMaximized: () => {},
     loadAgentExecution: async () => {},
     loadPreviousAgentExecutionPage: async () => {},
+    openFileView: async () => {},
     loadSideChatModels: async () => ({ models: [] }),
     jumpToHistoryAnchor: () => {},
     desktopWindow: {

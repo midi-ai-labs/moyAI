@@ -219,7 +219,7 @@ impl Tool for WriteTool {
             } => (summary, change_ids),
         };
 
-        Ok(ToolResult {
+        let mut result = ToolResult {
             title: format!(
                 "Wrote {}",
                 summary
@@ -239,7 +239,9 @@ impl Tool for WriteTool {
             recorded_changes: change_ids,
             change_summaries: vec![summary],
             _internal_file_lease: None,
-        })
+        };
+        crate::mermaid::append_report(&mut result, ctx.workspace).await;
+        Ok(result)
     }
 }
 

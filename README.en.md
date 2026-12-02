@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="README.md">日本語</a> ·
-  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.1.1">Download v3.1.1</a> ·
+  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.2.0">Download v3.2.0</a> ·
   <a href="https://github.com/midi-ai-labs/moyAI-Hub">moyAI Hub</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#license">License</a>
@@ -22,7 +22,7 @@
 
 moyAI is a Rust coding agent with Desktop, CLI and TUI interfaces. It connects to an external OpenAI-compatible LLM server, reads projects, edits files, runs commands and records conversations and results. It does not start, stop or download the LLM server or its models.
 
-**moyAI Desktop v3.1.1 LYNX** keeps compatible model selections when a Hub administrator updates the model catalog. It also fixes Windows upgrades and uninstallation. The Windows x64 package requires WebView2 and the x64 Visual C++ runtime. See the [3.1.1 release notes](docs/release/v3.1.1.md).
+**moyAI Desktop v3.2.0 LYNX** installs, upgrades and uninstalls with Windows Installer (MSI). It also adds file tabs and change diffs in the right pane, Mermaid diagrams in Markdown, and update preparation that waits for running work before exiting. The MSI requires WebView2. See the [3.2.0 release notes](docs/release/v3.2.0.md).
 
 ## Desktop and Hub
 
@@ -36,6 +36,7 @@ For team use, an administrator [prepares Hub](https://github.com/midi-ai-labs/mo
 ## Highlights
 
 - Local projects and quick chats, file attachments, visible tool activity, outputs and saved conversation history.
+- File tabs and change diffs in the right pane, including Mermaid diagrams in Markdown.
 - A separate, tool-free Side Chat for questions about the main conversation and selected content.
 - Three operation modes: ask for approval, AI review of approvals, and full access. Windows workspace restrictions apply in the first two modes; see [permission limits](#permissions-and-platform-limits).
 - Recursive subagents, progress plans, long-conversation compaction and Markdown conversation export.
@@ -49,9 +50,9 @@ Security review uses original guidance informed by OWASP, a built-in Skill, and 
 
 ## Quick Start
 
-For the 3.1.1 Windows package:
+For the 3.2.0 Windows package:
 
-1. Extract the whole ZIP and run `Setup-moyAI.cmd` normally. Approve the separate administrator prompt to install the executable files under Program Files. Setup opens **moyAI** as the original standard user and checks that its initial screen appears. Continue in the opened window; use the Start menu for later launches. If startup fails or remains unconfirmed after 60 seconds, Setup shows the result and diagnostic log location and leaves the app running if it has not exited. Follow the [Windows setup guide](docs/user/windows-setup.md).
+1. Open `moyAI-3.2.0-x64.msi` and follow the installer. Approve the administrator prompt when it appears. Select "moyAIを開く" on the final page to start **moyAI**; use the Start menu for later launches. For the ZIP package and details, see the [Windows setup guide](docs/user/windows-setup.md).
 2. Choose your role in the first-use screen:
 
    | Purpose | Entry |
@@ -108,7 +109,7 @@ moyai desktop --dir /path/to/workspace
 moyai model availability --base-url http://omlx-host:8119/v1 --provider-profile openai_compatible
 ```
 
-The 3.1.1 package keeps binaries in `app/bin/`. CLI, TUI and Desktop share the Rust core and user configuration. Use `moyai --help` and command-specific help for the current options.
+The 3.2.0 binaries are in `%ProgramFiles%\moyAI\Desktop\app\bin\` (`app/bin/` in the extracted ZIP package). CLI, TUI and Desktop share the Rust core and user configuration. Use `moyai --help` and command-specific help for the current options.
 
 On Windows, Run and TUI use the installed sandbox helper without startup UAC. Help, version and metadata-only commands do not start the helper.
 
@@ -158,7 +159,7 @@ Use the [GUI automation guide](tests/desktop_e2e/GUI_AUTOMATION.md) and [manual 
 
 Earlier 3.0.0 candidates were tested with Manual ST Cases 1–7, restoration stages, and virtual WinA/WinB execution and result transfer on one Windows PC. Those results, including generated-code evaluation failures and Side Chat answer inaccuracies, remain historical evidence. Records for the 3.0.4 fix and its verification are in the development workspace at `project_sandbox/local-submit-diagnosis-20261025/RESULTS.md`. Runtime verification was not performed for 3.0.5. The reported startup failure on Windows 10 2016 LTSB has no confirmed cause, and this release has not been verified on that OS. AD domain usage with Hub has been reported; a controlled AD token and group-deny acceptance test remains unverified. Fresh-PC installation and physical multi-PC/LAN/Firewall checks also require separate evidence.
 
-Release packaging uses `scripts/package-release.ps1` from a clean release commit. It rebuilds Desktop, CLI, Runner, cleanup and the sandbox helper, requires version/commit-specific manual GUI evidence, and is tested with the independently distributed Hub. Runtime inputs and commands are in [Windows packaging](docs/user/windows-setup.md#配布を作る担当者向け). Publish the ZIP with its manifest and SHA256 sidecar only after the packaged applications pass acceptance.
+Release packaging uses `scripts/package-release.ps1` from a clean release commit. It rebuilds Desktop, CLI, Runner, cleanup and the sandbox helper, requires version/commit-specific manual GUI evidence, and is tested with the independently distributed Hub. Runtime inputs and commands are in [Windows packaging](docs/user/windows-setup.md#配布を作る担当者向け). Publish the ZIP with its manifest and SHA256 sidecar only after the packaged applications pass acceptance. `.github/workflows/msi.yml` builds the MSI from a tag; attach it to the release after installing it on a real PC.
 
 ## License
 

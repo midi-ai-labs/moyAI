@@ -4609,7 +4609,7 @@ async fn thin_loop_runs_scripted_provider_tool_turn() {
         )
     }));
     assert!(run.requests[0].system_prompt.contains("<world_state>"));
-    assert!(run.requests[0].system_prompt.contains("<current_time"));
+    assert!(run.requests[0].system_prompt.contains("<turn_started_at"));
     assert!(!run.requests[0].system_prompt.contains("<tools>"));
     let requested_tool_names = run.requests[0]
         .tools
@@ -8554,7 +8554,8 @@ async fn responses_preserves_whitespace_only_tool_call_content() {
 #[test]
 fn prompt_asset_stays_small() {
     assert!(include_str!("../../assets/prompts/system.md").len() < 8 * 1024);
-    assert!(crate::system_prompt::DOCUMENTATION_INSTRUCTIONS.len() < 2 * 1024);
+    // Includes the Mermaid diagram guidance that pairs with the write-time check.
+    assert!(crate::system_prompt::DOCUMENTATION_INSTRUCTIONS.len() < 3 * 1024);
     assert!(include_str!("../../assets/prompts/profile_default.md").len() < 2 * 1024);
     assert!(include_str!("../../assets/prompts/collaboration_plan.md").len() < 2 * 1024);
 }

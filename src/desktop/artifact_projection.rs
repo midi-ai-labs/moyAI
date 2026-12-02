@@ -91,6 +91,7 @@ fn file_change_row(
         action: change_kind_label(change.kind).to_string(),
         summary,
         tool_call_ids: vec![call_id],
+        change_ids: vec![change.change_id],
     }
 }
 
@@ -174,6 +175,11 @@ fn dedupe_file_change_rows(rows: Vec<DesktopFileChangeRow>) -> Vec<DesktopFileCh
             for call_id in row.tool_call_ids {
                 if !existing.tool_call_ids.contains(&call_id) {
                     existing.tool_call_ids.push(call_id);
+                }
+            }
+            for change_id in row.change_ids {
+                if !existing.change_ids.contains(&change_id) {
+                    existing.change_ids.push(change_id);
                 }
             }
         } else {
@@ -287,6 +293,7 @@ mod tests {
             action: change_kind_label(kind).to_string(),
             summary: summary.to_string(),
             tool_call_ids: vec![ToolCallId::new()],
+            change_ids: vec![crate::session::ChangeId::new()],
         }
     }
 

@@ -62,6 +62,10 @@ pub struct DesktopFileChangeRow {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_call_ids: Vec<ToolCallId>,
+    /// Stored changes behind this row, oldest first. The file view reads their
+    /// diffs; the screen never sends them back as a command target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_ids: Vec<crate::session::ChangeId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

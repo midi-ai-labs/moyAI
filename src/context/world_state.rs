@@ -478,9 +478,11 @@ impl WorldStateSection for CurrentTimeSection {
         serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
     }
 
+    // The snapshot is fixed at turn start so every step sends the same prompt.
+    // The tag says so; otherwise a long turn reads it as the time right now.
     fn render(&self) -> String {
         format!(
-            "<current_time local=\"{}\" utc=\"{}\" timezone=\"{}\" />",
+            "<turn_started_at local=\"{}\" utc=\"{}\" timezone=\"{}\" />",
             escape_xml_attribute(&self.snapshot.local),
             escape_xml_attribute(&self.snapshot.utc),
             escape_xml_attribute(&self.snapshot.timezone)

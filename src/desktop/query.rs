@@ -3451,6 +3451,7 @@ mod tests {
                 action: "add".to_string(),
                 summary: String::new(),
                 tool_call_ids: vec![crate::session::ToolCallId::new()],
+                change_ids: Vec::new(),
             },
             DesktopFileChangeRow {
                 label: "workflow.snapshot".to_string(),
@@ -3459,6 +3460,7 @@ mod tests {
                 action: "add".to_string(),
                 summary: String::new(),
                 tool_call_ids: vec![crate::session::ToolCallId::new()],
+                change_ids: Vec::new(),
             },
         ];
 

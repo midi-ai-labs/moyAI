@@ -4,6 +4,7 @@ import { createHubUiState, type HubUiState } from "./hub_state.ts";
 import { createDeviceNetworkUiState, type DeviceNetworkUiState } from "./device_network_state.ts";
 import { createMcpHistoryUiState, type McpHistoryUiState } from "./mcp_history_state.ts";
 import { createMcpPeerState, type McpPeerState } from "./mcp_peer.ts";
+import { createFileViewUiState, reconcileFileViewOwner, type FileViewUiState } from "./file_view_state.ts";
 import { agentActivityRowIdentity } from "./agent_activity.ts";
 import {
   asyncTransactionIsCurrent,
@@ -138,8 +139,13 @@ export interface UiRecoverableError {
   details: string;
 }
 
-export type ArtifactPaneMode = "output" | "agents" | "side_chat";
-export type AgentPaneFocusTarget = "agent-pane-back" | "output-agent-trigger";
+export type ArtifactPaneMode = "output" | "agents" | "side_chat" | "file";
+export type AgentPaneFocusTarget = "agents-pane-tab" | "output-agent-trigger";
+
+export interface PaneTabsOpen {
+  sideChat: boolean;
+  agents: boolean;
+}
 export type ArtifactPaneFocusTarget = "content" | "trigger";
 
 export interface SideChatLocalDraft {
@@ -277,6 +283,14 @@ export interface UiLocalState {
   artifactPaneCollapsed: boolean;
   artifactPaneFocusAfterRender: ArtifactPaneFocusTarget | null;
   artifactPaneMode: ArtifactPaneMode;
+  /** Open file tabs of the current chat (right pane). */
+  fileView: FileViewUiState;
+  /**
+   * Side Chat and Sub Agent tabs stay in the right pane's tab strip once
+   * opened, until closed or the chat changes. Closing hides the pane only;
+   * the Side Chat draft is kept as when switching to another tab.
+   */
+  paneTabs: PaneTabsOpen;
   selectedAgentPath: string | null;
   agentPaneOwnerIdentity: string;
   focusSelectedAgentAfterRender: boolean;
@@ -377,6 +391,8 @@ export function createUiLocalState(): UiLocalState {
       && window.localStorage.getItem("moyai.artifactPaneCollapsed") === "true",
     artifactPaneFocusAfterRender: null,
     artifactPaneMode: "output",
+    fileView: createFileViewUiState(),
+    paneTabs: { sideChat: false, agents: false },
     selectedAgentPath: null,
     agentPaneOwnerIdentity: "",
     focusSelectedAgentAfterRender: false,
@@ -1070,6 +1086,7 @@ export function openSideChatPane(
 ): boolean {
   if (!sideChatOwnerSessionId(state)) return false;
   uiState.artifactPaneMode = "side_chat";
+  uiState.paneTabs.sideChat = true;
   uiState.selectedAgentPath = null;
   uiState.focusSelectedAgentAfterRender = false;
   uiState.agentPaneFocusAfterRender = null;
@@ -1111,9 +1128,17 @@ export function reconcileAgentPaneState(
   uiState: UiLocalState,
   state: Pick<DesktopWebState, "workspace_path" | "draft_target" | "agent_activity_rows">,
 ): void {
+  // File tabs belong to one chat; switching chats closes them.
+  reconcileFileViewOwner(uiState.fileView, state);
+  if (uiState.artifactPaneMode === "file" && uiState.fileView.activePath === null) {
+    uiState.artifactPaneMode = "output";
+  }
   const ownerIdentity = agentPaneOwnerIdentity(state);
+  if (state.agent_activity_rows.length === 0) uiState.paneTabs.agents = false;
   if (uiState.agentPaneOwnerIdentity !== ownerIdentity) {
     uiState.artifactPaneMode = "output";
+    // Side Chat and Sub Agent tabs show this chat's work, like file tabs.
+    uiState.paneTabs = { sideChat: false, agents: false };
     uiState.selectedAgentPath = null;
     uiState.agentPaneOwnerIdentity = ownerIdentity;
     uiState.focusSelectedAgentAfterRender = false;
@@ -1152,6 +1177,7 @@ export function openAgentPane(
   });
   if (rows.length === 0) return false;
   uiState.artifactPaneMode = "agents";
+  uiState.paneTabs.agents = true;
   const selected = requestedAgentPath
     ? rows.find((row) => row.agent_path === requestedAgentPath) ?? null
     : null;
@@ -1171,11 +1197,29 @@ export function showOutputPane(uiState: UiLocalState, focusOutputTrigger = false
   uiState.agentExecutionTransaction.active = null;
 }
 
+/**
+ * Closes the Side Chat or Sub Agent tab. The pane returns to Output when the
+ * closed tab was shown. The Side Chat itself, its draft, and running work are
+ * not touched.
+ */
+export function closePaneTab(uiState: UiLocalState, tab: "side_chat" | "agents"): boolean {
+  if (tab === "side_chat") {
+    if (!uiState.paneTabs.sideChat) return false;
+    uiState.paneTabs.sideChat = false;
+  } else {
+    if (!uiState.paneTabs.agents) return false;
+    uiState.paneTabs.agents = false;
+  }
+  if (uiState.artifactPaneMode === tab) showOutputPane(uiState);
+  return true;
+}
+
 export function showAgentList(uiState: UiLocalState): void {
   uiState.artifactPaneMode = "agents";
+  uiState.paneTabs.agents = true;
   uiState.selectedAgentPath = null;
   uiState.focusSelectedAgentAfterRender = false;
-  uiState.agentPaneFocusAfterRender = "agent-pane-back";
+  uiState.agentPaneFocusAfterRender = "agents-pane-tab";
   uiState.agentExecutionTransaction.active = null;
 }
 

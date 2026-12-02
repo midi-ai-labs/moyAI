@@ -1,34 +1,44 @@
 import { escapeHtml } from "./utils.ts";
+import { renderMermaidBlock } from "./mermaid_render.ts";
 
-export function renderMarkdown(value: string): string {
+export interface MarkdownRenderOptions {
+  /**
+   * Workspace-relative folder that relative links start from: the folder of a
+   * Markdown file shown in a file tab, or "" (the workspace root) for chat text.
+   */
+  readonly linkBase?: string;
+}
+
+export function renderMarkdown(value: string, options: MarkdownRenderOptions = {}): string {
   const lines = value.replace(/\r\n/g, "\n").split("\n");
+  const inline = (text: string) => renderInlineMarkdown(text, options);
   let html = "";
   let paragraph: string[] = [];
   const lists: { indent: number; tag: "ul" | "ol" }[] = [];
   let quoteLines: string[] = [];
   let table: { headers: string[]; rows: string[][] } | null = null;
   let codeLines: string[] = [];
-  let fence: { indent: number; length: number } | null = null;
+  let fence: { indent: number; length: number; language: string } | null = null;
 
   const flushParagraph = () => {
     if (paragraph.length === 0) return;
-    html += `<p>${renderInlineMarkdown(paragraph.join(" "))}</p>`;
+    html += `<p>${inline(paragraph.join(" "))}</p>`;
     paragraph = [];
   };
   const closeList = () => { html += `</li></${lists.pop()!.tag}>`; };
   const flushQuote = () => {
     if (quoteLines.length === 0) return;
-    html += `<blockquote>${quoteLines.map((line) => `<p>${renderInlineMarkdown(line)}</p>`).join("")}</blockquote>`;
+    html += `<blockquote>${quoteLines.map((line) => `<p>${inline(line)}</p>`).join("")}</blockquote>`;
     quoteLines = [];
   };
   const renderTable = (headers: string[], bodyRows: string[][]) =>
     `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers
-      .map((cell) => `<th>${renderInlineMarkdown(cell)}</th>`)
+      .map((cell) => `<th>${inline(cell)}</th>`)
       .join("")}</tr></thead><tbody>${bodyRows
       .map(
         (row) =>
           `<tr>${headers
-            .map((_, index) => `<td>${renderInlineMarkdown(row[index] ?? "")}</td>`)
+            .map((_, index) => `<td>${inline(row[index] ?? "")}</td>`)
             .join("")}</tr>`
       )
       .join("")}</tbody></table></div>`;
@@ -47,7 +57,11 @@ export function renderMarkdown(value: string): string {
     const indent = line.length - line.trimStart().length;
     if (fence) {
       if (/^`{3,}$/.test(trimmed) && trimmed.length >= fence.length) {
-        html += `<pre class="md-code"><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`;
+        // Only a closed block becomes a diagram, so a streaming answer shows
+        // the diagram source until the block is complete.
+        html += fence.language === "mermaid"
+          ? renderMermaidBlock(codeLines.join("\n"))
+          : `<pre class="md-code"><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`;
         codeLines = [];
         fence = null;
       } else {
@@ -74,17 +88,18 @@ export function renderMarkdown(value: string): string {
         html += `<${tag}${start}>`;
         lists.push({ indent, tag });
       }
-      html += `<li>${renderInlineMarkdown(item[3])}`;
+      html += `<li>${inline(item[3])}`;
       continue;
     }
     if (lists.length && indent <= lists.at(-1)!.indent) {
       flushTextBlocks();
       while (lists.length && indent <= lists.at(-1)!.indent) closeList();
     }
-    const opening = trimmed.match(/^(`{3,})[^`]*$/);
+    const opening = trimmed.match(/^(`{3,})([^`]*)$/);
     if (opening) {
       flushTextBlocks();
-      fence = { indent, length: opening[1].length };
+      const language = opening[2].trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      fence = { indent, length: opening[1].length, language };
       continue;
     }
     if (divider) {
@@ -114,7 +129,7 @@ export function renderMarkdown(value: string): string {
     if (heading) {
       flushTextBlocks();
       const level = Math.min(6, heading[1].length + 2);
-      html += `<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`;
+      html += `<h${level}>${inline(heading[2])}</h${level}>`;
       continue;
     }
     const quote = trimmed.match(/^>\s?(.*)$/);
@@ -128,6 +143,7 @@ export function renderMarkdown(value: string): string {
   }
 
   if (fence) {
+    // An unclosed block (for example while an answer is streaming) stays code.
     html += `<pre class="md-code"><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`;
   }
   flushTextBlocks();
@@ -164,7 +180,7 @@ function isAlignmentRow(row: string[]): boolean {
   return row.length > 0 && row.every((cell) => /^:?-{3,}:?$/.test(cell.trim()));
 }
 
-function renderInlineMarkdown(value: string): string {
+function renderInlineMarkdown(value: string, options: MarkdownRenderOptions): string {
   let cursor = 0;
   let html = "";
   while (cursor < value.length) {
@@ -178,15 +194,46 @@ function renderInlineMarkdown(value: string): string {
       html += `<code>${escapeHtml(token.content)}</code>`;
     } else if (token.kind === "link") {
       const href = safeMarkdownHref(token.href);
+      const filePath = href ? null : workspaceFileLinkPath(token.href, options.linkBase ?? "");
       html += href
-        ? `<a href="${escapeHtml(href)}"${href.startsWith("#") ? "" : ' data-markdown-web-link rel="noreferrer"'}>${renderInlineMarkdown(token.content)}</a>`
-        : renderInlineMarkdown(token.content);
+        ? `<a href="${escapeHtml(href)}"${href.startsWith("#") ? "" : ' data-markdown-web-link rel="noreferrer"'}>${renderInlineMarkdown(token.content, options)}</a>`
+        : filePath
+          ? `<a href="#" class="md-file-link" data-action="open-file-view" data-value="${escapeHtml(filePath)}" title="${escapeHtml(`${filePath} を右側で開く`)}">${renderInlineMarkdown(token.content, options)}</a>`
+          : renderInlineMarkdown(token.content, options);
     } else {
-      html += `<${token.kind}>${renderInlineMarkdown(token.content)}</${token.kind}>`;
+      html += `<${token.kind}>${renderInlineMarkdown(token.content, options)}</${token.kind}>`;
     }
     cursor = token.end;
   }
   return html;
+}
+
+/**
+ * The workspace path a relative link points at, resolved against `linkBase`.
+ * Absolute paths are passed through. Rust decides whether the path may be
+ * shown; this only rejects what cannot be a file path, such as URL schemes.
+ */
+export function workspaceFileLinkPath(href: string, linkBase: string): string | null {
+  let target = href.trim();
+  if (!target || target.startsWith("#") || target.startsWith("//")) return null;
+  const windowsDrive = /^[a-zA-Z]:[\\/]/.test(target);
+  if (!windowsDrive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) return null;
+  target = target.split("#")[0].split("?")[0];
+  try {
+    target = decodeURI(target);
+  } catch {
+    // Keep the literal text when it is not valid percent-encoding.
+  }
+  target = target.replace(/\\/g, "/").replace(/:\d+(?::\d+)?$/, "");
+  if (!target) return null;
+  if (windowsDrive || target.startsWith("/")) return target;
+  const segments = linkBase ? linkBase.replace(/\\/g, "/").split("/").filter(Boolean) : [];
+  for (const segment of target.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === ".." && segments.length > 0 && segments.at(-1) !== "..") segments.pop();
+    else segments.push(segment);
+  }
+  return segments.length > 0 ? segments.join("/") : null;
 }
 
 type InlineToken =

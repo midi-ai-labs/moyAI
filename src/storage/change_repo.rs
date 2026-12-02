@@ -77,6 +77,57 @@ impl SqliteChangeRepository {
             })
             .collect()
     }
+
+    /// Stored changes with their diffs, oldest first. Unknown ids are skipped.
+    pub(crate) fn changes_by_ids(
+        &self,
+        ids: &[ChangeId],
+    ) -> Result<Vec<crate::edit::FileChange>, StorageError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection.lock().expect("sqlite mutex poisoned");
+        let mut statement = connection.prepare(
+            "SELECT c.id,c.tool_call_id,c.change_kind,c.path_before,c.path_after,c.before_sha256,c.after_sha256,c.diff_text,c.summary_text,c.created_at_ms
+             FROM file_changes c JOIN json_each(?1) ids ON c.id=ids.value
+             ORDER BY c.created_at_ms,c.id",
+        )?;
+        let id_list =
+            serde_json::to_string(&ids.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+        let raw = statement
+            .query_map(params![id_list], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, i64>(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raw.into_iter()
+            .map(|r| {
+                let invalid = || StorageError::Message("invalid stored file change".into());
+                Ok(crate::edit::FileChange {
+                    id: r.0.parse().map_err(|_| invalid())?,
+                    tool_call_id: r.1.parse().map_err(|_| invalid())?,
+                    kind: serde_json::from_value(serde_json::Value::String(r.2))?,
+                    path_before: r.3.map(Into::into),
+                    path_after: r.4.map(Into::into),
+                    before_sha256: r.5,
+                    after_sha256: r.6,
+                    diff_text: r.7,
+                    summary: r.8,
+                    created_at_ms: r.9,
+                })
+            })
+            .collect()
+    }
 }
 
 #[async_trait(?Send)]

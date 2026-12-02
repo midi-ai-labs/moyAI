@@ -27,6 +27,14 @@ sentences only when their conditions, sequence, and emphasis remain intact.
 Retain useful lists, tables, terms, paths, commands, and numbers. Do not impose fixed
 sentence lengths, banned-word lists, or formatting quotas.
 
+When a document or explanation describes a flow, sequence, state change, structure,
+or relationship that readers would grasp faster as a picture, add a Mermaid diagram in
+a ```mermaid block, such as `flowchart LR`, `sequenceDiagram`, `stateDiagram-v2`,
+`erDiagram`, or `classDiagram`. Keep the text complete without it, and keep the diagram
+consistent with the text. Use short labels; quote labels that contain spaces or
+symbols, such as `A["入力 (CSV)"]`. Writing a Markdown file reports whether each
+diagram parses; fix every failure before you finish. Skip diagrams in short answers.
+
 Before returning prose, compare it with the original or, for a new draft, its source
 material. Check for missing conditions, altered claims or certainty, changed actors
 or times, and unsupported additions. Follow the requested output format.

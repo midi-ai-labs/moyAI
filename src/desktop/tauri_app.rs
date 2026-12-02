@@ -179,6 +179,7 @@ macro_rules! desktop_command_manifest {
             load_initial_setup_config_toml,
             open_typed_path,
             open_artifact_folder,
+            load_file_view,
             set_local_search,
             insert_command,
             load_provider_models,
@@ -1394,6 +1395,34 @@ struct DesktopAgentExecutionTarget {
     root_session_id: String,
     agent_path: String,
     child_session_id: String,
+}
+
+/// The chat a file view belongs to. The file view reads that chat's stored
+/// changes, so a stale screen must not read another chat's diffs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DesktopFileViewTarget {
+    workspace_path: String,
+    session_id: Option<String>,
+}
+
+fn validate_file_view_owner(
+    expected: &DesktopFileViewTarget,
+    workspace_path: &str,
+    current_session_id: Option<SessionId>,
+) -> Result<(), DesktopCommandConflict> {
+    let expected_session = match expected.session_id.as_deref() {
+        Some(value) => Some(value.parse::<SessionId>().map_err(|_| {
+            DesktopCommandConflict::new("the requested chat is invalid; select the chat again")
+        })?),
+        None => None,
+    };
+    if expected.workspace_path != workspace_path || expected_session != current_session_id {
+        return Err(DesktopCommandConflict::new(
+            "the chat changed before the file was opened; open the file again",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3028,6 +3057,38 @@ async fn load_previous_agent_execution_page(
     let read_request = previous_agent_execution_page_request(expected_offset, expected_end)
         .map_err(read_only_command_conflict_error)?;
     load_agent_execution_projection(controller.inner(), expected_target, read_request).await
+}
+
+#[tauri::command]
+async fn load_file_view(
+    controller: State<'_, SharedController>,
+    path: String,
+    expected_target: DesktopFileViewTarget,
+) -> Result<super::file_view::DesktopFileView, DesktopCommandError> {
+    let (workspace, change_rows, change_repo) = {
+        let mut controller = controller.lock().await;
+        controller.drain_runtime_messages();
+        validate_file_view_owner(
+            &expected_target,
+            controller.app.workspace.authority_root().as_str(),
+            controller.state.app_state.current_session_id,
+        )
+        .map_err(read_only_command_conflict_error)?;
+        (
+            controller.app.workspace.clone(),
+            controller.state.selected_detail().file_changes,
+            controller.app.store.change_repo(),
+        )
+    };
+    tokio::task::spawn_blocking(move || {
+        super::file_view::load_file_view(&workspace, &path, &change_rows, &change_repo)
+    })
+    .await
+    .map_err(|error| {
+        read_only_command_conflict_error(DesktopCommandConflict::new(format!(
+            "the file could not be read: {error}"
+        )))
+    })
 }
 
 #[tauri::command]
@@ -9223,6 +9284,29 @@ mod tests {
                 .is_err()
         );
         assert!(validate_agent_execution_owner(&target, "C:/workspace", None).is_err());
+    }
+
+    #[test]
+    fn file_view_target_rejects_another_workspace_or_chat() {
+        let session_id = SessionId::new();
+        let target = DesktopFileViewTarget {
+            workspace_path: "C:/workspace".to_string(),
+            session_id: Some(session_id.to_string()),
+        };
+        assert!(validate_file_view_owner(&target, "C:/workspace", Some(session_id)).is_ok());
+        assert!(validate_file_view_owner(&target, "C:/other", Some(session_id)).is_err());
+        assert!(validate_file_view_owner(&target, "C:/workspace", Some(SessionId::new())).is_err());
+        assert!(validate_file_view_owner(&target, "C:/workspace", None).is_err());
+        let no_chat = DesktopFileViewTarget {
+            workspace_path: "C:/workspace".to_string(),
+            session_id: None,
+        };
+        assert!(validate_file_view_owner(&no_chat, "C:/workspace", None).is_ok());
+        let forged = DesktopFileViewTarget {
+            workspace_path: "C:/workspace".to_string(),
+            session_id: Some("not-a-session".to_string()),
+        };
+        assert!(validate_file_view_owner(&forged, "C:/workspace", Some(session_id)).is_err());
     }
 
     #[test]
