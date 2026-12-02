@@ -4440,15 +4440,15 @@ mod integration_tests {
         drop(unrelated);
 
         assert_eq!(output.exit_code, Some(0));
-        assert!(
-            String::from_utf8_lossy(&output.stdout.bytes).contains("blocked"),
-            "stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout.bytes),
-            String::from_utf8_lossy(&output.stderr.bytes)
-        );
+        // The child only gets the handle number. When that number is one of
+        // the child's own handles (its stderr pipe, for example), the write
+        // lands there and the script prints "leaked" without reaching the
+        // parent's file, so only the marker shows whether the handle leaked.
         assert!(
             std::fs::read(&marker).expect("marker read").is_empty(),
-            "an unrelated inheritable parent handle leaked into the child"
+            "an unrelated inheritable parent handle leaked into the child: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout.bytes),
+            String::from_utf8_lossy(&output.stderr.bytes)
         );
     }
 
