@@ -4609,7 +4609,7 @@ async fn thin_loop_runs_scripted_provider_tool_turn() {
         )
     }));
     assert!(run.requests[0].system_prompt.contains("<world_state>"));
-    assert!(run.requests[0].system_prompt.contains("<current_time"));
+    assert!(run.requests[0].system_prompt.contains("<turn_started_at"));
     assert!(!run.requests[0].system_prompt.contains("<tools>"));
     let requested_tool_names = run.requests[0]
         .tools
