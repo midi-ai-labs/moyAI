@@ -119,11 +119,11 @@ export function sideSessionTerminalNavigationMatches(projection, sessions) {
     && row.pending_permission_requests === 0 && row.pending_user_input_requests === 0);
 }
 
+// The heading names the conversation without the row's [status] tag.
 function selectedTerminalNavigationMatches(projection, session) {
-  const [summary] = sideSessionNavigationSummary(projection, [session]);
   return sideSessionTerminalNavigationMatches(projection, [session])
     && projection?.current_session_label === session?.title
-    && projection?.selected_session_title === summary?.label;
+    && projection?.selected_session_title === `${session.title} ${session.session_id.slice(0, 8)}`;
 }
 
 function mainMatches(surface, snapshot, draft) {

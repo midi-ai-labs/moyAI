@@ -50,7 +50,7 @@ function surface(sessionId = ALPHA) {
   return {
     projection: {
       draft_target: { sessionId }, selected_project_index: 0, selected_session_index: 0,
-      current_session_label: title, selected_session_title: label,
+      current_session_label: title, selected_session_title: `${title} ${sessionId.slice(0, 8)}`,
       project_rows: [{ project_id: "project" }],
       session_rows: [{
         session_id: sessionId, title, status: "completed", loaded_status: "idle",
