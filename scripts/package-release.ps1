@@ -287,7 +287,11 @@ try {
     if ($LASTEXITCODE -ne 0) {
       throw "Desktop web release build failed with exit code $LASTEXITCODE"
     }
-    cargo build --release --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup --bin moyai-cleanup-desktop --bin moyai-sandbox
+    # Rust embeds dependency and toolchain source paths in the executables. Map the builder's
+    # home folder to "~" so the published binaries do not carry the Windows user name.
+    # Cargo appends this array to the rustflags in .cargo/config.toml.
+    $homePathRemap = "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~']"
+    cargo build --release --config $homePathRemap --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup --bin moyai-cleanup-desktop --bin moyai-sandbox
     if ($LASTEXITCODE -ne 0) {
       throw "Rust release build failed with exit code $LASTEXITCODE"
     }
