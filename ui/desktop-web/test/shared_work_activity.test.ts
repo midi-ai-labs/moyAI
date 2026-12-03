@@ -74,6 +74,34 @@ test("human denial and cancellation stay distinct from execution failure", () =>
   }
 });
 
+test("shared artifact and child results are summarized instead of showing model-facing text or raw JSON", () => {
+  const { local, activity } = fixture();
+  activity.items.push(
+    { position: 4, kind: "tool_call", payload: { call_id: "call-artifact", tool_name: "shared_publish_artifact", arguments_json: '{"path":"Summarize-Numbers.ps1"}' } },
+    { position: 5, kind: "tool_output", payload: { call_id: "call-artifact", status: "completed", success: true, title: "Shared artifact: Summarize-Numbers.ps1",
+      output_text: "Saved shared artifact Summarize-Numbers.ps1 (407 bytes, SHA-256 abc). This snapshot is attached when the shared execution reports its result or child handoff.",
+      metadata: { artifact: { name: "Summarize-Numbers.ps1", source_path: "C:\\private\\Summarize-Numbers.ps1", sha256: "abc", byte_length: 407 } } } },
+    { position: 6, kind: "tool_call", payload: { call_id: "call-child", tool_name: "shared_delegate", arguments_json: "{}" } },
+    { position: 7, kind: "tool_output", payload: { call_id: "call-child", status: "completed", success: true, title: "Shared child settled",
+      output_text: '{"job_id":"child-job","state":"succeeded","result":{"text":"**集計**が終わりました。","services":[{"service_id":"svc-1"}]}}',
+      metadata: { job_id: "child-job", state: "succeeded", result: { text: "**集計**が終わりました。", services: [{ service_id: "svc-1" }] } } } },
+  );
+  const html = visible(renderWorkDetails(local, "record"));
+  assert.match(html, /操作結果（完了）: 成果ファイルの共有: Summarize-Numbers\.ps1/);
+  assert.match(html, /Summarize-Numbers\.ps1（407 bytes）を保存しました/);
+  assert.match(html, /操作結果（完了）: 依頼先の仕事（完了）/);
+  assert.match(html, /<strong>集計<\/strong>が終わりました/);
+  assert.doesNotMatch(html, /Shared artifact|Saved shared artifact|Shared child settled|child-job|svc-1|service_id|private/);
+
+  local.projection!.detail!.state = "succeeded";
+  local.projection!.transcript!.items.push(...activity.items.slice(2));
+  const archived = renderWorkDetails(local, "record");
+  assert.match(archived, /操作結果: 依頼先の仕事（完了）/);
+  const withoutRawRecords = archived.replace(/<details data-details-key="shared-transcript:[^"]*"><summary>記録の詳細<\/summary><pre>[^]*?<\/pre><\/details>/g, "");
+  assert.match(withoutRawRecords, /成果ファイルの共有: Summarize-Numbers\.ps1/);
+  assert.doesNotMatch(withoutRawRecords, /Shared child settled|Saved shared artifact|child-job/);
+});
+
 test("terminal state retires a stale activity snapshot and shows the canonical answer once", () => {
   const { local } = fixture();
   local.projection!.transcript!.items.push({ position: 1, kind: "assistant_message", payload: "確定回答" });

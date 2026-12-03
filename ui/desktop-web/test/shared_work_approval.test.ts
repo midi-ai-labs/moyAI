@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderSharedWork } from "../src/shared_work_render.ts";
 import type { SharedWorkProjection } from "../src/shared_work_state.ts";
-import { escapeHtml } from "../src/utils.ts";
+import { displayPath, escapeHtml } from "../src/utils.ts";
 import { sharedUiFixture } from "./shared_work_fixture.ts";
 
 type Request = NonNullable<SharedWorkProjection["approval"]>["request"];
@@ -45,6 +45,17 @@ test("shell approval presents the exact command and real permission effect befor
   assert.match(visible, /実際に行う操作は、上のコマンドを確認/);
   assert.doesNotMatch(visible, /Canonical executable|execution boundary|workspace-write|unclassified_shell|Run the CSV/);
   assert.ok(section.includes(escapeHtml(JSON.stringify(local.projection!.approval!.request, null, 2))), "original evidence is retained without translation or omission");
+});
+
+test("Windows extended-length folder paths are shown in their ordinary form while the raw request keeps them", () => {
+  const { section, visible } = approval({ targets: ["\\\\?\\C:\\Work\\app", "\\\\?\\UNC\\server\\share\\app"],
+    details: ["Command: dir", "Workdir: \\\\?\\C:\\Work\\app"] });
+  assert.ok(visible.includes(escapeHtml("C:\\Work\\app")));
+  assert.ok(visible.includes(escapeHtml("\\\\server\\share\\app")));
+  assert.ok(!visible.includes("\\\\?\\"), "visible review omits the extended-length prefix");
+  assert.ok(section.includes("\\\\\\\\?\\\\C:"), "the escaped original JSON in the details keeps the stored form");
+  assert.equal(displayPath("\\\\server\\share"), "\\\\server\\share");
+  assert.equal(displayPath("C:\\Work"), "C:\\Work");
 });
 
 test("exact command precedes Guardian explanation and both stay escaped", () => {

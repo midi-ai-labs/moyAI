@@ -48,7 +48,7 @@ export function manualSuiteControlsSelectionFailures(surface, workspace, { fresh
       || p.transcript_rows.some(row => row.row_kind !== "empty_placeholder")) failures.push("fresh-history");
   } else {
     if (selected?.session_id !== id) failures.push("selected-session");
-    if (!selected || p?.selected_session_title !== selected.label || p?.current_session_label !== selected.title) failures.push("session-title");
+    if (!selected || p?.selected_session_title !== `${selected.title} ${selected.short_id}` || p?.current_session_label !== selected.title) failures.push("session-title");
     if (!Array.isArray(navigation) || navigation.length !== 1 || navigation[0].visible !== true
       || navigation[0].action !== "session" || navigation[0].focus_key !== `session:${id}:select`) failures.push("selected-navigation");
   }

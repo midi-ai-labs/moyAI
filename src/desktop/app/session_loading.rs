@@ -436,7 +436,7 @@ impl DesktopController {
                     );
                     if durable_target_changed {
                         self.state.set_status_message(
-                            "the task changed before Stop was applied; the replacement was not stopped",
+                            "停止を適用する前に実行中の依頼が切り替わりました。新しい依頼は停止していません。",
                         );
                     } else if loaded_status == SessionStatus::Running
                         && matches!(
@@ -448,7 +448,7 @@ impl DesktopController {
                     {
                         self.state.mark_run_stop_requested(
                             "run cancellation requested",
-                            "Stop request accepted; waiting for the matching terminal event",
+                            "停止を要求しました。現在の処理を中断しています。",
                         );
                     } else if matches!(
                         loaded_status,
@@ -464,9 +464,8 @@ impl DesktopController {
                     purpose,
                     CurrentSessionRefreshPurpose::StopRequestRefresh { .. }
                 ) {
-                    self.state.set_status_message(format!(
-                        "failed to confirm durable Stop request: {error}"
-                    ));
+                    self.state
+                        .set_status_message(format!("停止の要求を確認できませんでした: {error}"));
                 } else {
                     self.state.set_status_message(error);
                 }

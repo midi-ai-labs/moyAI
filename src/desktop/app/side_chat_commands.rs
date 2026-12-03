@@ -159,7 +159,7 @@ impl DesktopController {
             phase: active.map_or_else(
                 || {
                     if deleting {
-                        "deletion pending".to_string()
+                        "削除を待っています".to_string()
                     } else {
                         String::new()
                     }
@@ -576,7 +576,10 @@ impl DesktopController {
                                         owner_session_id: stream_owner_session_id,
                                         side_chat_id: stream_side_chat_id.clone(),
                                         run_generation,
-                                        phase: event.phase.as_str().to_string(),
+                                        phase: crate::tui::state::provider_progress_step(
+                                            event.phase,
+                                        )
+                                        .to_string(),
                                     }
                                 }
                             };
@@ -668,7 +671,7 @@ impl DesktopController {
         if run.side_chat_id != side_chat_id.to_string() {
             return Err("the side chat request owner changed".to_string());
         }
-        run.phase = "stop requested".to_string();
+        run.phase = "停止を要求しました".to_string();
         run.cancel.cancel();
         self.side_chat_errors.remove(&owner_session_id);
         Ok(())
@@ -691,7 +694,7 @@ impl DesktopController {
                 return Err("the side chat request owner changed".to_string());
             }
             run.delete_after_finish = true;
-            run.phase = "stopping before deletion".to_string();
+            run.phase = "削除の前に停止しています".to_string();
             run.cancel.cancel();
             self.side_chat_errors.remove(&owner_session_id);
             return Ok(());

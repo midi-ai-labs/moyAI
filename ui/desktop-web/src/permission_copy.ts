@@ -1,3 +1,5 @@
+import { displayPath } from "./utils.ts";
+
 const riskLabels: Record<string, string> = {
   destructive_delete: "削除を含む可能性",
   delete: "削除を含む可能性",
@@ -38,7 +40,7 @@ export function permissionDetailLabel(detail: string): string {
     ["Canonical executable candidate (identity pinned): ", "実行ファイル（確認済み）: "],
   ];
   for (const [prefix, label] of prefixes) {
-    if (detail.startsWith(prefix)) return label + detail.slice(prefix.length);
+    if (detail.startsWith(prefix)) return label + displayPath(detail.slice(prefix.length));
   }
   if (detail.startsWith("Workspace modes run this process in the native workspace-write OS sandbox;")) {
     return "通常は作業フォルダーの保護付きで実行します。保護を外す操作を許可した場合、またはフルアクセスの場合は、このPCにログインしているユーザーの権限で実行します。Windowsでは通信先をファイアウォールで制限しません。";

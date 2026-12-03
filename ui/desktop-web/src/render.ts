@@ -71,6 +71,7 @@ import {
 import {
   configCommitControlState,
   displayAccessLabel,
+  displayPath,
   escapeHtml,
   fileName,
   goalSlashCommandHint,
@@ -943,7 +944,7 @@ function renderProjectRow(row: ProjectRow, selected: boolean, index: number, act
     <div class="nav-row-wrap project-row ${selected ? "selected" : ""}">
       <button class="nav-row" data-action="project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:select"${selected ? ' aria-current="page"' : ""}${disabled}>
         <span class="nav-title">${escapeHtml(row.label)}</span>
-        <small>${escapeHtml(row.path)}</small>
+        <small>${escapeHtml(displayPath(row.path))}</small>
       </button>
       <button class="row-action add-session" data-action="new-project-session" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:new-session" title="このプロジェクトで新しい開発チャット" aria-label="このプロジェクトで新しい開発チャット"${disabled}>${icon("plus")}</button>
       <button class="row-action danger" data-action="delete-project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:delete" title="削除" aria-label="削除"${disabled}>${icon("x")}</button>
@@ -1167,7 +1168,7 @@ export function renderTopbar(
       <div class="title-row">
         <div class="title-copy">
           <h1>${escapeHtml(state.selected_session_index < 0 ? "新しいチャット" : state.selected_session_title)}</h1>
-          <div class="status-line ${state.status_detail.trim().length > 0 ? "has-detail" : ""}">
+          <div class="status-line ${state.status_detail.trim().length > 0 ? "has-detail" : ""} ${state.status_code === "goal_control" ? "is-info" : ""}">
             <span>${escapeHtml(statusMessage)}</span>
             ${
               state.status_detail.trim().length > 0

@@ -9,13 +9,13 @@ import { assertTrustedProbeSequence } from "../drivers/webview_input.mjs";
 const session = "01ARZ3NDEKTSV4RRFFQ69G5FAV", turn = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 function terminal(expected) {
   const target = { workspacePath: "C:/fixture/A", sessionId: session, expectedState: { kind: "idle", latestTurnId: turn } };
-  const row = { session_id: session, title: expected.prompt, label: `${expected.prompt} [完了] ${session.slice(0, 8)}` };
+  const row = { session_id: session, title: expected.prompt, label: `${expected.prompt} [完了] ${session.slice(0, 8)}`, short_id: session.slice(0, 8) };
   return { projection: { busy: false, confirmation_visible: false, post_run_refresh_pending: false, background_mutation_pending: false,
     async_polling_required: false, pending_async_operations: [], run_status_key: "completed", task_activity_state: "idle",
     overlay: "none", navigation_loading: false,
     composer_submit_mode: "new_request", can_submit: true, workspace_path: "C:/fixture/A", run_target: target,
     draft_target: { workspacePath: "C:/fixture/A", sessionId: session }, session_rows: [row], selected_session_index: 0,
-    selected_session_title: row.label, current_session_label: row.title,
+    selected_session_title: `${row.title} ${row.short_id}`, current_session_label: row.title,
     transcript_rows: [{ row_kind: "user", body: expected.prompt }, { row_kind: "assistant", body: expected.responseText }] },
     selected_navigation: [{ action: "session", focus_key: `session:${session}:select`, visible: true }],
     composer: { count: 1, visible: true, run_target: target }, session_usage: { count: 0, visible: false },

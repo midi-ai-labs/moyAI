@@ -245,6 +245,14 @@ export function configCommitControlState(
   return { disabled, ariaDisabled: disabled ? "true" : "false" };
 }
 
+// Stored Windows folders keep the canonical `\\?\` form because ownership checks compare it;
+// people see the ordinary form they would type in Explorer.
+export function displayPath(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+  if (path.startsWith("\\\\?\\")) return path.slice(4);
+  return path;
+}
+
 export function shortenPath(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.slice(-2).join(" / ") || path;

@@ -7,10 +7,45 @@ const button = (action: string, label: string, value = "", disabled = false) => 
 const pretty = (value: unknown): string => typeof value === "string" ? value : JSON.stringify(value, null, 2);
 const record = (value: unknown): Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const text = (value: unknown): string => typeof value === "string" ? value : "";
+const TOOL_LABELS: Record<string, string> = { read: "ファイルの読取り", write: "ファイルの保存", apply_patch: "ファイルの編集", shell: "コマンドの実行", shell_start: "継続するコマンドの起動", shell_status: "コマンドの状態確認", shell_stop: "コマンドの停止", shared_publish_artifact: "成果ファイルの共有", shared_delegate: "別の実行先への依頼", inspect_directory: "フォルダーの確認", list: "フォルダーの確認", glob: "ファイルの検索", grep: "内容の検索", current_time: "現在時刻の確認", update_plan: "作業手順の更新", compact_context: "会話文脈の圧縮" };
 function toolLabel(name: string): string {
-  return ({ read: "ファイルの読取り", write: "ファイルの保存", apply_patch: "ファイルの編集", shell: "コマンドの実行", shell_start: "継続するコマンドの起動", shell_status: "コマンドの状態確認", shell_stop: "コマンドの停止", shared_publish_artifact: "成果ファイルの共有", shared_delegate: "別の実行先への依頼", inspect_directory: "フォルダーの確認", list: "フォルダーの確認", glob: "ファイルの検索", grep: "内容の検索", current_time: "現在時刻の確認", update_plan: "作業手順の更新", compact_context: "会話文脈の圧縮" } as Record<string, string>)[name] ?? "操作";
+  return TOOL_LABELS[name] ?? "操作";
 }
-function renderTranscriptItem(item: { position: number; kind: string; payload: unknown }, owner: string): string {
+type RecordItem = { position: number; kind: string; payload: unknown };
+function toolNamesByCall(items: readonly RecordItem[]): Map<string, string> {
+  return new Map(items.filter(item => item.kind === "tool_call")
+    .map(item => [text(record(item.payload).call_id), text(record(item.payload).tool_name)] as const)
+    .filter(([callId, name]) => callId && name));
+}
+/** The tool's own title and output text are written for the model; people see a summary of known shared tools. */
+function toolOutputView(payload: Record<string, unknown>, toolName: string | undefined): { heading: string; body: string } {
+  const metadata = record(payload.metadata);
+  if (toolName === "shared_publish_artifact") {
+    const artifact = record(metadata.artifact);
+    const name = text(artifact.name);
+    const size = typeof artifact.byte_length === "number" ? `（${artifact.byte_length.toLocaleString()} bytes）` : "";
+    return {
+      heading: name ? `成果ファイルの共有: ${name}` : "成果ファイルの共有",
+      body: `<p>${name ? `${esc(name)}${size}を` : "成果ファイルを"}保存しました。この仕事の結果と一緒にHubへ送ります。</p>`,
+    };
+  }
+  if (toolName === "shared_delegate") {
+    let child = metadata;
+    if (!text(child.state)) {
+      try { child = record(JSON.parse(text(payload.output_text))); } catch { /* Older records may hold plain text. */ }
+    }
+    const state = ({ succeeded: "完了", failed: "失敗", cancelled: "停止" } as Record<string, string>)[text(child.state)] ?? "終了";
+    const result = record(child.result);
+    const answer = text(child.result) || text(result.text) || text(result.message) || text(result.error);
+    return {
+      heading: `依頼先の仕事（${state}）`,
+      body: answer ? `<div class="markdown-body">${renderMarkdown(answer)}</div>` : "<p>依頼先の仕事が終わりました。回答文はありません。</p>",
+    };
+  }
+  const label = toolName ? TOOL_LABELS[toolName] : undefined;
+  return { heading: label ?? text(payload.title), body: `<pre>${esc(text(payload.output_text))}</pre>` };
+}
+function renderTranscriptItem(item: RecordItem, owner: string, toolNames: Map<string, string>): string {
   const payload = record(item.payload);
   let label = ({ user_turn: "依頼", steer_turn: "追加の指示", assistant_message: "応答", tool_call: "操作", tool_output: "操作結果", error: "エラー", file_change: "ファイルの変更", compaction: "会話の要約", user: "依頼", assistant: "応答", tool: "操作結果", event: "実行記録", world_state: "実行環境の確認" } as Record<string, string>)[item.kind] ?? "実行記録";
   let body = "";
@@ -26,8 +61,9 @@ function renderTranscriptItem(item: { position: number; kind: string; payload: u
   } else if (item.kind === "tool_call") {
     label = toolLabel(text(payload.tool_name));
   } else if (item.kind === "tool_output" || item.kind === "tool") {
-    if (text(payload.title)) label = `操作結果: ${text(payload.title)}`;
-    body = `<pre>${esc(text(payload.output_text) || text(item.payload))}</pre>`;
+    const view = toolOutputView(payload, toolNames.get(text(payload.call_id)));
+    if (view.heading) label = `操作結果: ${view.heading}`;
+    body = text(item.payload) && !text(payload.output_text) ? `<pre>${esc(text(item.payload))}</pre>` : view.body;
   } else if (["error", "file_change", "compaction"].includes(item.kind)) {
     body = `<div class="markdown-body">${renderMarkdown(text(payload.message) || text(payload.summary))}</div>`;
   } else {
@@ -103,6 +139,7 @@ function renderWorkActivity(local: SharedWorkPresentation): string {
   const approvalPending = p.approval?.status === "pending" && p.approval.context?.job_id === activity.job_id
     && p.approval.attempt_id === activity.attempt_id;
   const outputs = new Set(activity.items.filter(item => item.kind === "tool_output").map(item => text(record(item.payload).call_id)).filter(Boolean));
+  const toolNames = toolNamesByCall(activity.items);
   const rows = activity.items.map(item => {
     const payload = record(item.payload);
     if (item.kind === "assistant_message") {
@@ -124,7 +161,8 @@ function renderWorkActivity(local: SharedWorkPresentation): string {
       const status = payload.status === "declined" ? "拒否" : payload.status === "cancelled" ? "停止"
         : payload.status === "failed" || payload.success === false ? "失敗" : payload.status === "completed" ? "完了" : "結果";
       const failed = status === "失敗";
-      return `<article class="shared-job${failed ? " shared-error" : ""}"><h3>操作結果（${status}）${text(payload.title) ? `: ${esc(payload.title)}` : ""}</h3><pre>${esc(text(payload.output_text))}</pre></article>`;
+      const view = toolOutputView(payload, toolNames.get(text(payload.call_id)));
+      return `<article class="shared-job${failed ? " shared-error" : ""}"><h3>操作結果（${status}）${view.heading ? `: ${esc(view.heading)}` : ""}</h3>${view.body}</article>`;
     }
     if (item.kind === "error" || item.kind === "file_change") {
       const message = item.kind === "error" ? text(payload.message) : text(payload.summary);
@@ -175,7 +213,8 @@ export function renderWorkDetails(local: SharedWorkPresentation, mode: "conversa
   const assets = renderWorkAssets(local);
   const emptyRecord = !p.transcript?.items.length;
   const waitingText = workRecordWaitingText(local);
-  const transcriptBody = `${p.transcript?.items.map(item => renderTranscriptItem(item, transcriptOwner)).join("") || `<p>${esc(waitingText)}</p>`}${p.transcript?.next_after !== null && p.transcript ? button("transcript-next", "続きの会話を表示", "", busy) : ""}`;
+  const toolNames = toolNamesByCall(p.transcript?.items ?? []);
+  const transcriptBody = `${p.transcript?.items.map(item => renderTranscriptItem(item, transcriptOwner, toolNames)).join("") || `<p>${esc(waitingText)}</p>`}${p.transcript?.next_after !== null && p.transcript ? button("transcript-next", "続きの会話を表示", "", busy) : ""}`;
   const transcript = `<section data-shared-region="transcript" data-shared-record-owner="${esc(transcriptOwner)}" class="shared-card"><h2>会話と実行の記録</h2>${transcriptBody}</section>`;
   const composer = `<section data-shared-region="followup" class="shared-card shared-composer-content"><h2>メッセージ</h2>${detail?.can_continue ? `<label>追加の依頼内容<textarea id="shared-followup" data-shared-field="draft:followup" rows="4" ${busy ? "disabled" : ""}>${esc(local.draft.followup)}</textarea></label>${button("continue", "送信", "", busy || !local.draft.followup?.trim() || p.submission_uncertain)}` : "<p>追加の依頼には、前の仕事の終了、保存された会話、継続する権限が必要です。</p>"}</section>`;
   if (mode === "support") return renderRetainedServices(local) + assets;

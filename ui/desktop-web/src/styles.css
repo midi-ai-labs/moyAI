@@ -1007,6 +1007,7 @@ select:focus-visible,
   overflow: hidden;
   border-right: 1px solid var(--line);
   --composer-reserve: 188px;
+  --composer-gap: 18px;
 }
 
 .run-activity-stack {
@@ -1179,6 +1180,17 @@ select:focus-visible,
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.34);
 }
 
+/* A detail normally explains a failure; a /goal answer is an ordinary result. */
+.status-line.has-detail.is-info > span {
+  color: var(--muted);
+}
+
+.status-line.is-info details[open] pre {
+  border-color: var(--line);
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
 .title-row p {
   margin: 4px 0 0;
   color: var(--muted);
@@ -1239,6 +1251,8 @@ select:focus-visible,
   scrollbar-gutter: stable;
   padding: 22px 44px var(--composer-reserve);
   scroll-padding-bottom: var(--composer-reserve);
+  /* The composer floats above the window edge; history must not show through the gap below it. */
+  mask-image: linear-gradient(to top, transparent var(--composer-gap), #000 var(--composer-gap));
 }
 
 .thread:focus-visible {
@@ -2155,7 +2169,7 @@ select:focus-visible,
 .composer {
   position: absolute;
   left: 50%;
-  bottom: 18px;
+  bottom: var(--composer-gap, 18px);
   z-index: 8;
   transform: translateX(-50%);
   width: min(760px, calc(100% - 70px));

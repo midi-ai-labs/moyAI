@@ -6572,7 +6572,7 @@ async fn running_stop_refresh_waits_for_the_matching_interrupted_summary() {
     assert_eq!(controller.state.app_state.progress.status, "Stopping");
     assert_eq!(
         controller.state.app_state.status_message.as_deref(),
-        Some("Stop request accepted; waiting for the matching terminal event")
+        Some("停止を要求しました。現在の処理を中断しています。")
     );
 
     let summary = RunSummary::from_terminal(
@@ -6669,7 +6669,7 @@ async fn target_changed_stop_refresh_loads_b_without_marking_b_stopping() {
     assert_ne!(controller.state.app_state.progress.status, "Stopping");
     assert_eq!(
         controller.state.app_state.status_message.as_deref(),
-        Some("the task changed before Stop was applied; the replacement was not stopped")
+        Some("停止を適用する前に実行中の依頼が切り替わりました。新しい依頼は停止していません。")
     );
 }
 
@@ -6702,7 +6702,7 @@ async fn turn_a_stop_dispatches_after_the_controller_projects_terminal_latest_a(
     assert!(controller.state.post_run_refresh_pending());
     assert_eq!(
         controller.state.app_state.status_message.as_deref(),
-        Some("validating the exact task Stop target...")
+        Some("停止する処理を確認しています…")
     );
 }
 

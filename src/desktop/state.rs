@@ -771,11 +771,13 @@ impl DesktopState {
             .finish_kind(DesktopAsyncOperationKind::SessionLoad);
     }
 
+    /// The heading names the conversation. Its state is shown by the status line and run strip,
+    /// so the row's stored `[status]` tag is left out instead of competing with them.
     pub fn selected_session_title(&self) -> String {
         self.snapshot
             .session_rows
             .get(self.snapshot.selected_session_index)
-            .map(|row| row.label.clone())
+            .map(|row| format!("{} {}", row.title, row.short_id))
             .or_else(|| {
                 self.app_state
                     .current_session_id
@@ -3278,8 +3280,11 @@ mod tests {
         assert_eq!(row.active_turn_sequence_no, None);
         assert_eq!(row.pending_permission_requests, 0);
         assert_eq!(row.pending_user_input_requests, 0);
-        assert_eq!(state.selected_session_title(), row.label);
-        assert!(!state.selected_session_title().contains("[実行中]"));
+        assert_eq!(
+            state.selected_session_title(),
+            format!("{} {}", row.title, row.short_id)
+        );
+        assert!(!state.selected_session_title().contains("[完了]"));
     }
 
     #[test]
@@ -3304,9 +3309,10 @@ mod tests {
         state.refresh_open_session_projection(&read);
 
         assert_eq!(state.current_session_label(), session.title);
+        let row = &state.snapshot.session_rows[0];
         assert_eq!(
             state.selected_session_title(),
-            state.snapshot.session_rows[0].label
+            format!("{} {}", row.title, row.short_id)
         );
     }
 

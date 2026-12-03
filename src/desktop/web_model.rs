@@ -1031,8 +1031,20 @@ pub(crate) fn desktop_web_state_with_permission(
     .is_none()
         && state.app_state.prompt_review.is_none();
     let latest_tool_summary = latest_tool_public_summary(&state.app_state.tool_statuses);
+    let selected_session_running = state
+        .snapshot
+        .session_rows
+        .get(state.snapshot.selected_session_index)
+        .is_some_and(|row| row.status == crate::session::SessionStatus::Running);
+    let continuing_work =
+        continuing_work_status(busy, runtime.agent_tree_active, selected_session_running);
     let (status_message, status_detail) = if pre_admission_active {
         ("実行を開始しています…".to_string(), String::new())
+    } else if let Some(current) = continuing_work.filter(|_| {
+        state.status_code == DesktopStatusCode::Plain
+            && state.app_state.status_message.as_deref() == Some("run completed")
+    }) {
+        (current.to_string(), String::new())
     } else {
         state
             .app_state
@@ -1158,6 +1170,8 @@ pub(crate) fn desktop_web_state_with_permission(
         },
         run_active_step: if pre_admission_active {
             "依頼を保存しています".to_string()
+        } else if !busy && runtime.agent_tree_active {
+            SUB_AGENTS_CONTINUING.to_string()
         } else {
             display_run_step(&state.app_state.progress.active_step)
         },
@@ -1990,6 +2004,26 @@ pub(crate) fn format_permission_confirmation_text(permission: &PermissionRequest
             "いいえ"
         }
     )
+}
+
+const SUB_AGENTS_CONTINUING: &str = "メインの回答は完了しました。サブエージェントが作業中です。";
+
+/// The previous root run's completion message is stale while the same conversation still works:
+/// Sub Agents after the root answer, or a turn owned by another Desktop process.
+fn continuing_work_status(
+    busy: bool,
+    agent_tree_active: bool,
+    selected_session_running: bool,
+) -> Option<&'static str> {
+    if busy {
+        None
+    } else if agent_tree_active {
+        Some(SUB_AGENTS_CONTINUING)
+    } else if selected_session_running {
+        Some("実行中")
+    } else {
+        None
+    }
 }
 
 fn display_run_step(step: &str) -> String {
@@ -2906,6 +2940,53 @@ mod tests {
         let running_review = desktop_web_state(&state, &DesktopRuntimeProjection::default());
         assert!(!running_review.send_enhanced_enabled);
         assert!(!running_review.send_raw_enabled);
+    }
+
+    #[test]
+    fn a_previous_completion_is_not_shown_while_the_conversation_still_works() {
+        let session_id = crate::session::SessionId::new();
+        let mut state = DesktopState::new(
+            super::super::models::DesktopSnapshot {
+                workspace_path: "C:/workspace".to_string(),
+                provider_label: String::new(),
+                model_label: String::new(),
+                command_rows: Vec::new(),
+                project_rows: Vec::new(),
+                selected_project_index: 0,
+                session_rows: vec![super::super::models::DesktopSessionRow::from_parts(
+                    session_id,
+                    "delegate",
+                    crate::session::SessionStatus::Completed,
+                )],
+                chat_session_rows: Vec::new(),
+                session_details: Vec::new(),
+                selected_session_index: 0,
+            },
+            crate::config::ResolvedConfig::default(),
+        );
+        state.app_state.run_status = crate::tui::state::RunStatus::Completed;
+        state.app_state.status_message = Some("run completed".to_string());
+        state.app_state.progress.current_phase = RunProgressPhase::Terminal;
+        state.app_state.progress.active_step = "実行が完了しました".to_string();
+
+        let idle = desktop_web_state(&state, &DesktopRuntimeProjection::default());
+        assert_eq!(idle.status_message, "実行完了");
+        assert!(!idle.selected_session_title.contains("[完了]"));
+
+        let tree = desktop_web_state(
+            &state,
+            &DesktopRuntimeProjection {
+                agent_tree_active: true,
+                ..DesktopRuntimeProjection::default()
+            },
+        );
+        assert_eq!(tree.task_activity_state, DesktopTaskActivityState::Running);
+        assert_eq!(tree.status_message, SUB_AGENTS_CONTINUING);
+        assert_eq!(tree.run_active_step, SUB_AGENTS_CONTINUING);
+
+        state.snapshot.session_rows[0].set_status(crate::session::SessionStatus::Running);
+        let elsewhere = desktop_web_state(&state, &DesktopRuntimeProjection::default());
+        assert_eq!(elsewhere.status_message, "実行中");
     }
 
     #[test]

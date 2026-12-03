@@ -101,7 +101,9 @@ function terminalSurface({ projection = {}, surface = {} } = {}) {
   return {
     projection: {
       run_status_key: "completed",
-      selected_session_title: "接続確認 [完了] 01M0TEST",
+      selected_session_title: "接続確認 01M0TEST",
+      selected_session_index: 0,
+      session_rows: [{ label: "接続確認 [完了] 01M0TEST", title: "接続確認", short_id: "01M0TEST" }],
       status_message: "実行完了",
       task_activity_state: "idle",
       busy: false,
@@ -134,7 +136,7 @@ function terminalSurface({ projection = {}, surface = {} } = {}) {
       summary_visible: true,
     }],
     terminal_dom: {
-      topbar_title: { count: 1, visible: true, text: "接続確認 [完了] 01M0TEST" },
+      topbar_title: { count: 1, visible: true, text: "接続確認 01M0TEST" },
       topbar_status: { count: 1, visible: true, text: "実行完了" },
       visible_run_strip_count: 0,
       visible_task_activity_indicator_count: 0,
@@ -672,12 +674,12 @@ test("live terminal helper classifies deterministic pass, pending, and product f
   })), "pending");
   assert.equal(liveCurrentTimeTerminalDecision(terminalSurface({
     projection: {
-      selected_session_title: "接続確認 [実行中] 01M0TEST",
+      selected_session_title: "接続確認 01M0TEST",
       status_message: "AIの回答を受信中",
     },
     surface: {
       terminal_dom: {
-        topbar_title: { count: 1, visible: true, text: "接続確認 [実行中] 01M0TEST" },
+        topbar_title: { count: 1, visible: true, text: "接続確認 01M0TEST" },
         topbar_status: { count: 1, visible: true, text: "AIの回答を受信中" },
       },
     },
@@ -695,7 +697,7 @@ test("live terminal helper classifies deterministic pass, pending, and product f
   assert.equal(liveCurrentTimeTerminalDecision(terminalSurface({
     surface: {
       terminal_dom: {
-        topbar_title: { count: 1, visible: true, text: "接続確認 [実行中] 01M0TEST" },
+        topbar_title: { count: 1, visible: true, text: "接続確認 01M0TEST" },
         topbar_status: { count: 1, visible: true, text: "AIの回答を受信中" },
         visible_run_strip_count: 1,
         visible_task_activity_indicator_count: 2,

@@ -3534,7 +3534,7 @@ impl DesktopController {
         self.exit_drain = Some(DesktopExitDrain::Completed(Ok(())));
         self.state.cancel_prompt_review();
         for run in self.side_chat_runs.values_mut() {
-            run.phase = "stop requested".to_string();
+            run.phase = "停止を要求しました".to_string();
             run.cancel.cancel();
         }
         if let Some(generation) = self.run_lifecycle.root_generation()
@@ -3612,7 +3612,7 @@ impl DesktopController {
             },
         );
         self.state
-            .set_status_message("validating the exact task Stop target...");
+            .set_status_message("停止する処理を確認しています…");
     }
 
     pub(crate) fn set_window_opacity_percent(&mut self, percent: i32) {

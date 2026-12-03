@@ -305,9 +305,8 @@ impl DesktopController {
             }
             Err(error) => {
                 self.run_lifecycle.finish_stop_attempt(root_stop_attempt);
-                self.state.set_status_message(format!(
-                    "failed to seal the exact root Stop target: {error}"
-                ));
+                self.state
+                    .set_status_message(format!("停止する処理を確定できませんでした: {error}"));
                 return false;
             }
         };
@@ -354,7 +353,7 @@ impl DesktopController {
             root_stop_attempt,
         );
         self.state
-            .set_status_message("validating the exact root task Stop target...");
+            .set_status_message("停止する処理を確認しています…");
         true
     }
 

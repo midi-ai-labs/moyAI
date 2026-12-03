@@ -1368,7 +1368,7 @@ fn transcript_kind_for_tool_pending(tool: ToolName) -> TranscriptKind {
     }
 }
 
-fn provider_progress_step(phase: crate::llm::ProviderPhase) -> &'static str {
+pub(crate) fn provider_progress_step(phase: crate::llm::ProviderPhase) -> &'static str {
     match phase {
         crate::llm::ProviderPhase::AttemptStarted => "LLMへの接続を準備しています",
         crate::llm::ProviderPhase::RequestInFlight => "LLMの応答を待っています",

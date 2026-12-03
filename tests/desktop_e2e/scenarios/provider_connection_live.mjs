@@ -659,7 +659,7 @@ function liveCurrentTimeProjectionAccepted(surface, options) {
     && projection?.confirmation == null
     && projection?.draft_prompt === ""
     && projection?.can_submit === true
-    && /\[完了\]/u.test(projection?.selected_session_title ?? "")
+    && /\[完了\]/u.test(projection?.session_rows?.[projection?.selected_session_index]?.label ?? "")
     && projection?.status_message === "実行完了"
     && summaries.length === 1
     && terminalToolProjectionUsesTime(projection, time)
@@ -685,7 +685,7 @@ function liveCurrentTimeDomAccepted(surface, time) {
     && surface?.terminal_dom?.topbar_title?.count === 1
     && surface.terminal_dom.topbar_title.visible === true
     && surface.terminal_dom.topbar_title.text === projection?.selected_session_title
-    && /\[完了\]/u.test(surface.terminal_dom.topbar_title.text)
+    && !/\[(完了|実行中)\]/u.test(surface.terminal_dom.topbar_title.text)
     && surface.terminal_dom.topbar_status?.count === 1
     && surface.terminal_dom.topbar_status.visible === true
     && surface.terminal_dom.topbar_status.text === projection?.status_message
