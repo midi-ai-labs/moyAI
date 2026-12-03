@@ -83,12 +83,10 @@ moyai-runner clear-project --runner <提供RunnerのID>
 
 ## 実プロセス検証
 
-機械単位の製品policyを試験で変更しないため、`tests/runner_host.rs`の6件は専用gateです。current libtest内の`runner::shared::process_fixture::isolated_runner_process`が同じRunnerHost・named pipe・SharedWorkerを起動し、policyの保存先だけを`cfg(test)`で隔離します。製品の`serve`と同じ補助機能の接続処理を通り、shutdown完了まで接続を保持します。[Windows native testhostの手順](testing-windows-sandbox.md)で同一helperを管理者セットアップにより導入・更新した後、通常起動したtesthostの`MOYAI_SANDBOX_ENDPOINT`を、このgateの試験プロセスへ渡してください。testhostやRunnerの起動ごとにUACは求めません。IPC consumerはcurrent製品binaryを使います。接続先変更のケースでは、停止済みHubに接続する受付停止中のRunnerに対し、実際のDesktop helperから静止確認のIPCを送り、同じprocess handleの終了待ち・同意保持・再起動後の受付停止も検証します。
+機械単位の製品policyを試験で変更しないため、`tests/runner_host.rs`の6件は専用gateです。current libtest内の`runner::shared::process_fixture::isolated_runner_process`が同じRunnerHost・named pipe・SharedWorkerを起動し、policyの保存先だけを`cfg(test)`で隔離します。製品の`serve`と同じ補助機能の接続処理を通り、shutdown完了まで接続を保持します。[Windows native testhostの手順](testing-windows-sandbox.md)で同一helperを管理者セットアップにより導入・更新した後、通常起動したtesthostの`MOYAI_SANDBOX_ENDPOINT`を、このgateの試験プロセスへ渡します。次のスクリプトが、ライブラリ試験の後に同じtesthostとlibtestでこの6件を実行し、両方の結果を`summary.json`へ記録します。testhostやRunnerの起動ごとにUACは求めません。IPC consumerはcurrent製品binaryを使います。接続先変更のケースでは、停止済みHubに接続する受付停止中のRunnerに対し、実際のDesktop helperから静止確認のIPCを送り、同じprocess handleの終了待ち・同意保持・再起動後の受付停止も検証します。
 
 ```powershell
-# 直前に cargo test --lib --no-run で生成されたcurrent libtest.exeを指定する
-$env:MOYAI_TEST_RUNNER_LIB_EXE = 'C:\...\target\debug\deps\moyai-<hash>.exe'
-cargo test --offline --test runner_host -- --ignored --test-threads=1
+& .\scripts\test-with-installed-sandbox.ps1 -RunnerGate -EvidenceRoot '<project_sandbox\<task>\の新しいフォルダー>'
 ```
 
-環境変数がない状態を成功扱いしません。標準full suiteとこの6件の結果を別に記録します。通常の製品binaryにはmachine policyを迂回する設定・環境変数・起動flagはありません。
+`MOYAI_TEST_RUNNER_LIB_EXE`がない状態を成功扱いしません。`summary.json`は標準full suiteの集計と、この6件の集計（`runner_gate`）を分けて記録します。通常の製品binaryにはmachine policyを迂回する設定・環境変数・起動flagはありません。

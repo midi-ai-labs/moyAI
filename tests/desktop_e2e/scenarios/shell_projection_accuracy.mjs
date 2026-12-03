@@ -253,7 +253,7 @@ async function captureTerminal({ context, cdp, sink, sample, call, mode, owner, 
     const fixture = await readFile(fixturePath);
     if (!fixture.equals(Buffer.from(shellProjectionAccuracyFixture(mode)))) throw fail("shell-projection-fixture-changed", "The shell modified its immutable emission fixture", { fixturePath });
     let exported;
-    if (previous === null) exported = await manualLiveExportTranscript({ context, input, sink, sessionId: turnOwner.sessionId, prompt: call.prompt, owner, stem });
+    if (previous === null) exported = await manualLiveExportTranscript({ context, driver: cdp, input, sink, sessionId: turnOwner.sessionId, prompt: call.prompt, owner, stem });
     else {
       await manualLiveClick(input, EXPORT, sink, "cold-export-transcript", { owner, stem });
       exported = { source_path: previous.export.source_path };

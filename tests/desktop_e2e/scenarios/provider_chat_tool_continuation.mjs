@@ -537,7 +537,7 @@ export function createProviderChatToolContinuationScenario({ profile = null } = 
     productOracle: "pass",
     manualGate: "not_required",
     databaseRequired: true,
-    requestGracefulExit,
+    requestGracefulExit: profile?.requestGracefulExit ?? requestGracefulExit,
     async prepare({ context, sink, phase }) {
       state.provider = await startScriptedProvider({
         expectedPrompt: prompt,
@@ -553,6 +553,7 @@ export function createProviderChatToolContinuationScenario({ profile = null } = 
         sentinelName: profile?.sentinelName ?? "E2E_PROVIDER_CHAT_TOOL_CONTINUATION.txt",
         sentinelText: profile?.sentinelText ?? "moyAI Desktop E2E Chat tool-continuation fixture.\n",
       });
+      if (profile?.prepareWorkspace) await profile.prepareWorkspace(context);
       await sink.record("scripted-provider-started", state.provider.resourceObservation(), { phase, owner: OWNER });
     },
     async execute({ context, driver: cdp, sink, host }) {

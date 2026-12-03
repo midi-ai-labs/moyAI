@@ -116,7 +116,10 @@ export function createShellSingleInstanceScenario() {
         await type(input, PROVIDER_RESTART_PROMPT);
         await wait("fixture prompt enables Send", () => observe(cdp), value => value.prompt === PROVIDER_RESTART_PROMPT && value.send_enabled);
         await click(input, SEND);
-        await wait("one completed session exists before duplicate launch", () => observe(cdp), value => settledCompletedProviderTurn(value.projection));
+        // Type the draft only after the sent prompt left the composer; text typed
+        // before that is kept together with it on purpose.
+        await wait("one completed session exists before duplicate launch", () => observe(cdp),
+          value => settledCompletedProviderTurn(value.projection) && value.prompt === "");
         const typing = await type(input, DRAFT);
         const before = await wait("unsent draft belongs to the completed session", () => observe(cdp), value => value.prompt === DRAFT && value.send_enabled);
         const native = { executionRoot: context.root, ownerPath: runtime.desktop_owner_path, expectedOwner: runtime.desktop_owner };

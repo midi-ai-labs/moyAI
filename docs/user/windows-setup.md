@@ -1,6 +1,6 @@
 # Windowsへの導入と更新
 
-3.2.0の配布物は、Windows Installer（MSI）の `moyAI-3.2.0-x64.msi` と、`Setup-moyAI.cmd` を含むZIP版の2つです。通常はMSIを使います。ZIP版は、配布担当がSetupのスクリプトで配布する場合や、インストールせずに使う場合に使います。旧v2.1.1 ZIPの配置は変更されません。実行先はWindows 10以降のx64です。
+3.2.1の配布物は、Windows Installer（MSI）の `moyAI-3.2.1-x64.msi` と、`Setup-moyAI.cmd` を含むZIP版の2つです。通常はMSIを使います。ZIP版は、配布担当がSetupのスクリプトで配布する場合や、インストールせずに使う場合に使います。旧v2.1.1 ZIPの配置は変更されません。実行先はWindows 10以降のx64です。
 
 まず全員が下の「導入して開く」を行い、その後は担当に合った入口を選んでください。同じ人やPCが複数を担当することもできます。
 
@@ -15,7 +15,7 @@
 
 ## 導入して開く
 
-1. 社内の信頼できる配布元から `moyAI-3.2.0-x64.msi` を受け取ります。配布元が示すSHA256も確認します。
+1. 社内の信頼できる配布元から `moyAI-3.2.1-x64.msi` を受け取ります。配布元が示すSHA256も確認します。
 2. MSIを開き、画面の案内に従ってインストールします。途中で管理者承認を求められます。Desktopは `%ProgramFiles%\moyAI\Desktop`、PC共通の実行補助サービスは `%ProgramFiles%\moyAI\SandboxService` に配置されます。Hub本体は含みません。
 3. 完了画面で「moyAIを開く」を選ぶと、moyAIが起動します。次回からは**Windowsのスタートメニューの「moyAI」**を開きます。
 4. 初回画面では上の表に合った入口を選びます。通常起動時の管理者承認はありません。
@@ -217,16 +217,23 @@ MSIは、リポジトリーの `.github/workflows/msi.yml` がタグから作り
 
 ```powershell
 $releaseVersion = (Get-Content .\package.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+.\scripts\test-with-installed-sandbox.ps1 -RunnerGate -EvidenceRoot C:\evidence\library-tests
 .\scripts\package-release.ps1 -Version $releaseVersion `
   -WebView2FixedRuntimePath C:\release-inputs\WebView2-x64 `
   -VcRuntimePath C:\release-inputs\VC143.CRT-x64 `
-  -ManualGuiStResultsPath C:\evidence\desktop-results.md
+  -TestEvidencePath C:\evidence\library-tests\summary.json
 ```
+
+配布スクリプトは、ビルドの後に同梱するDesktopの実行ファイルで`release` GUI suiteを実ウィンドウで実行します。実行中は他のmoyAI Desktopを終了しておいてください。ビルドした実行補助プログラムがPCに導入済みのものと異なる場合は、同じDesktopの実行ファイルを、導入済みの実行補助プログラムの複製と並べた別フォルダーから実行します。次のどれかに当てはまると、配布物を作りません。
+
+- `-TestEvidencePath`の記録が、配布するcommitの変更のない作業ツリーで作られていない。
+- ライブラリ試験またはRunnerの試験に失敗がある。
+- GUI suiteのいずれかのcaseが合格しない、または試験した実行ファイルのSHA-256が配布するものと異なる。
 
 既設の社内ランタイムを前提にする場合は、明示的に `-RuntimeMode Installed` を使います。これはランタイムがない新PCで動くという証拠にはなりません。どちらも開発用Rust・Nodeを利用先へ要求しません。
 
 Desktopの配布スクリプトはDesktop専用のZIPを作り、Hub本体・Hub用Setup・Hub用cleanupを含めません。HubはmoyAI-Hubリポジトリーの `scripts/package-release.py` で別に作成します。DesktopのHub接続機能と、旧同梱版の導入記録を読む互換性は保持します。両製品の組合せ試験では、独立した配布物の実行ファイルを指定してください。
 
-GUI受入結果はZIP内の `docs/release/manual-gui-st-results.md` にコピーします。公開用の入力には、秘密情報・本人の履歴・内部IPを含まない専用の結果文書を使ってください。ZIP外のmanifestにある `artifacts` と受入結果の `results_file` はmanifestからの相対参照です。`package_copy` は展開した製品rootからの相対参照です。
+GUI suiteの結果はZIP内の `docs/release/gui-release-suite.json` にコピーします。live LLMを使うManual STは任意です。実施した場合は `-ManualGuiStResultsPath` で結果文書を渡すと、ZIP内の `docs/release/manual-gui-st-results.md` に添付します。公開用の入力には、秘密情報・本人の履歴・内部IPを含まない専用の結果文書を使ってください。ZIP外のmanifestにある `artifacts` と各記録の `results_file` はmanifestからの相対参照です。`package_copy` は展開した製品rootからの相対参照です。
 
-未公開の診断packageのみ既存の `-SkipManualGuiStGate` を使えます。同梱資材の存在・x64形式・checksumの検査はfresh PCの実行証拠ではありません。実ランタイムを用いた新PC導入、実Desktop、別配布のHub、最初の仕事、更新後の保持を別途確認します。package manifestの `fresh_pc_verified` は、このスクリプトだけでは常に `false` です。
+未公開の診断packageのみ `-SkipReleaseGate` で試験の確認を省略できます。同梱資材の存在・x64形式・checksumの検査はfresh PCの実行証拠ではありません。実ランタイムを用いた新PC導入、実Desktop、別配布のHub、最初の仕事、更新後の保持を別途確認します。package manifestの `fresh_pc_verified` は、このスクリプトだけでは常に `false` です。

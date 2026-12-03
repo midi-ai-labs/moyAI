@@ -113,3 +113,68 @@ mod window {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{Handlers, listen};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ENDSESSION_CLOSEAPP, FindWindowW, SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION,
+    };
+
+    // The handlers are process-wide, so one test covers every message.
+    #[test]
+    fn only_the_installer_request_reaches_the_handlers() {
+        let class = "moyAI.InstallerClose.Test";
+        let allowed = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let (can, done) = (allowed.clone(), closed.clone());
+        listen(
+            class,
+            Handlers {
+                can_close: Box::new(move || can.load(Ordering::SeqCst)),
+                close: Box::new(move || {
+                    done.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        )
+        .expect("listen");
+        let name: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
+        let window = unsafe { FindWindowW(name.as_ptr(), name.as_ptr()) };
+        assert!(
+            !window.is_null(),
+            "the hidden window must be a top-level window"
+        );
+        let send =
+            |message, wparam, lparam| unsafe { SendMessageW(window, message, wparam, lparam) };
+        let installer = ENDSESSION_CLOSEAPP as isize;
+
+        // Busy: refuse the installer.
+        assert_eq!(send(WM_QUERYENDSESSION, 0, installer), 0);
+        // Idle: agree.
+        allowed.store(true, Ordering::SeqCst);
+        assert_eq!(send(WM_QUERYENDSESSION, 0, installer), 1);
+        // The installer cancelled: do not close.
+        send(WM_ENDSESSION, 0, installer);
+        assert_eq!(closed.load(Ordering::SeqCst), 0);
+        // The installer confirmed: close once.
+        send(WM_ENDSESSION, 1, installer);
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        // Sign-out or shutdown keeps the default handling and never closes here.
+        allowed.store(false, Ordering::SeqCst);
+        assert_eq!(send(WM_QUERYENDSESSION, 0, 0), 1);
+        send(WM_ENDSESSION, 1, 0);
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        // A second listen keeps the first handlers.
+        listen(
+            "moyAI.InstallerClose.Second",
+            Handlers {
+                can_close: Box::new(|| true),
+                close: Box::new(|| {}),
+            },
+        )
+        .expect("second listen is ignored");
+        assert_eq!(send(WM_QUERYENDSESSION, 0, installer), 0);
+    }
+}

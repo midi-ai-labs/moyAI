@@ -72,6 +72,9 @@ import { createManualSuiteScenario } from "./scenarios/manual_suite.mjs";
 import { createManualSuiteControlsScenario } from "./scenarios/manual_suite_controls.mjs";
 import { createHistoryRestartPrependScenario } from "./scenarios/history_restart_prepend.mjs";
 import { createHistoryTerminalReconcileScenario } from "./scenarios/history_terminal_reconcile.mjs";
+import { createFileViewTabsScenario } from "./scenarios/file_view_tabs.mjs";
+import { createShellUpdatePreparationScenario } from "./scenarios/shell_update_preparation.mjs";
+import { createVisualLayoutContractScenario } from "./scenarios/visual_layout_contract.mjs";
 
 const factories = new Map([
   [shellBaseline.id, () => shellBaseline],
@@ -141,6 +144,9 @@ const factories = new Map([
   ["permission.temp-write", createPermissionTempWriteScenario],
   ["provider.chat-tool-continuation", createProviderChatToolContinuationScenario],
   ["history.tool-operation-failure", createToolOperationFailureScenario],
+  ["file-view.tabs-diff-mermaid", createFileViewTabsScenario],
+  ["shell.update-preparation", createShellUpdatePreparationScenario],
+  ["visual.layout-contract", createVisualLayoutContractScenario],
   ["permission.shell-projection-success", () => createShellProjectionAccuracyScenario("success")],
   ["permission.shell-projection-failure", () => createShellProjectionAccuracyScenario("failure")],
   ["provider.responses-compaction-retry", createProviderResponsesCompactionRetryScenario],

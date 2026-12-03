@@ -20,3 +20,19 @@ export function auditGuiCoverage(markdown, actionIds = ACTION_IDS) {
     incomplete_cases: cases.filter(row => !row.state || !row.operation || !row.expected).map(row => row.id),
     cases };
 }
+
+// A case row quotes screen text as 「…」. The quote must still be shown by the
+// product, otherwise the expected result describes a screen that no longer
+// exists. 旧「…」 names a retired label that must stay absent.
+export function auditRunbookLabels(markdown, productText) {
+  const missing = [], retired = [];
+  for (const line of markdown.split(/\r?\n/).filter(row => /^\| [A-Z]\d+ \|/.test(row))) {
+    const id = line.split('|')[1].trim();
+    for (const match of line.matchAll(/(旧)?「([^」]+)」/g)) {
+      const present = productText.includes(match[2]);
+      if (match[1] && present) retired.push(`${id}: ${match[2]}`);
+      if (!match[1] && !present) missing.push(`${id}: ${match[2]}`);
+    }
+  }
+  return { missing_labels: missing, retired_labels_present: retired };
+}

@@ -43,6 +43,20 @@ test("default smoke binds existing automatic scenarios without physical provider
   for (const id of GUI_SUITES.regression) assert.equal(createScenario(id).id, id);
 });
 
+test("the release suite holds every automatic regression case and the current features", () => {
+  const release = GUI_SUITES.release;
+  assert.equal(new Set(release).size, release.length);
+  for (const id of GUI_SUITES.regression) {
+    assert.equal(release.includes(id), createScenario(id).manualGate === "not_required", id);
+  }
+  for (const id of ["file-view.tabs-diff-mermaid", "shell.update-preparation", "visual.layout-contract"]) assert.ok(release.includes(id), id);
+  for (const id of release) {
+    const scenario = createScenario(id);
+    assert.equal(scenario.id, id);
+    assert.equal(scenario.manualGate, "not_required", id);
+  }
+});
+
 test("manual pending remains review_required, with nonzero default and explicit automation-only opt-in", () => {
   const pending = row("pending");
   assert.equal(pending.classification, "manual_pending");

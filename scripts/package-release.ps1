@@ -4,12 +4,13 @@
   [string]$Version,
   [string]$Target = "windows-x86_64",
   [string]$OutputRoot = "",
+  [string]$TestEvidencePath = "",
   [string]$ManualGuiStResultsPath = "",
   [ValidateSet('Bundled', 'Installed')]
   [string]$RuntimeMode = 'Bundled',
   [string]$WebView2FixedRuntimePath = '',
   [string]$VcRuntimePath = '',
-  [switch]$SkipManualGuiStGate,
+  [switch]$SkipReleaseGate,
   [switch]$SkipBuild,
   [switch]$AllowDirtySource
 )
@@ -70,15 +71,6 @@ function Get-CargoPackageVersion {
   throw "Cargo.toml package version was not found"
 }
 
-function Test-ExactMarkerLine([string]$Content, [string]$ExpectedLine) {
-  foreach ($line in ($Content -split "`r?`n")) {
-    if ($line.Trim() -ceq $ExpectedLine) {
-      return $true
-    }
-  }
-  return $false
-}
-
 function Assert-ReleaseNotesIdentity([string]$Content, [string]$Version, [string]$Path) {
   $lines = @($Content -split "`r?`n")
   $expectedHeading = "# moyAI v$Version"
@@ -94,6 +86,37 @@ function Assert-ReleaseNotesIdentity([string]$Content, [string]$Version, [string
   if ($topLevelHeadingCount -ne 1) {
     throw "release notes source must contain exactly one top-level heading: $Path"
   }
+}
+
+# Runs the release GUI suite against the Desktop binary this package ships. The
+# suite runs the real window, so no other moyAI Desktop may be running.
+function Invoke-ReleaseGuiSuite([string]$RepoRoot, [string]$DesktopExe, [string]$ArtifactParent) {
+  New-Item -ItemType Directory -Force -Path $ArtifactParent | Out-Null
+  # Desktop starts only when the helper beside it has the installed service's bytes. A
+  # local build differs from the installed MSI build, so the suite runs the same Desktop
+  # bytes from a copy beside the installed helper, as test-with-installed-sandbox.ps1 does
+  # for the library tests. The installed service itself is not changed.
+  $suiteExe = $DesktopExe
+  $installedHelper = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'moyAI\SandboxService\moyai-sandbox.exe'
+  $builtHelper = Join-Path (Split-Path -Parent $DesktopExe) 'moyai-sandbox.exe'
+  if ((Test-Path -LiteralPath $installedHelper -PathType Leaf) -and
+      (Get-FileHash -LiteralPath $installedHelper -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $builtHelper -Algorithm SHA256).Hash) {
+    $layout = Join-Path $ArtifactParent 'installed-helper-layout'
+    New-Item -ItemType Directory -Force -Path $layout | Out-Null
+    foreach ($name in @('moyai-desktop.exe', 'moyai.exe', 'moyai-runner.exe', 'moyai-cleanup-desktop.exe')) {
+      Copy-RequiredFile (Join-Path (Split-Path -Parent $DesktopExe) $name) (Join-Path $layout $name)
+    }
+    Copy-RequiredFile $installedHelper (Join-Path $layout 'moyai-sandbox.exe')
+    $suiteExe = Join-Path $layout 'moyai-desktop.exe'
+    Write-Warning "The built sandbox helper differs from the installed service. The release GUI suite runs the shipped Desktop beside a copy of the installed helper: $layout"
+  }
+  & node (Join-Path $RepoRoot "tests\desktop_e2e\run_suite.mjs") --suite release --binary $suiteExe --artifact-parent $ArtifactParent | Out-Host
+  $suiteExit = $LASTEXITCODE
+  $roots = @(Get-ChildItem -LiteralPath $ArtifactParent -Directory -Filter "suite-*")
+  if ($roots.Count -ne 1) { throw "The release GUI suite left no single result folder: $ArtifactParent" }
+  if ($suiteExit -ne 0) { throw "The release GUI suite did not pass (exit $suiteExit). Report: $(Join-Path $roots[0].FullName 'RESULTS.md')" }
+  $binarySha = (Get-FileHash -LiteralPath $DesktopExe -Algorithm SHA256).Hash.ToLowerInvariant()
+  Read-MoyaiReleaseGuiSuite (Join-Path $roots[0].FullName "public-summary.json") $binarySha
 }
 
 function Get-RelativePathForRelease([string]$BasePath, [string]$FullPath) {
@@ -220,7 +243,7 @@ try {
     }
     if ($versionTagCommit -ne $commit) {
       $message = "version $Version is already tagged at $versionTagCommit and cannot identify source commit $commit"
-      if ($SkipManualGuiStGate) {
+      if ($SkipReleaseGate) {
         Write-Warning "$message. The diagnostic package must not be published."
       } else {
         throw "$message. Choose and synchronize a new release version, or rebuild from the tagged commit."
@@ -230,31 +253,29 @@ try {
     throw "failed to inspect existing version tag $versionTagRef"
   }
 
-  if ($SkipBuild -and -not $SkipManualGuiStGate) {
-    throw "-SkipBuild is permitted only with -SkipManualGuiStGate for an unpublished diagnostic package. Published packages must rebuild every binary from the recorded source commit."
+  if ($SkipBuild -and -not $SkipReleaseGate) {
+    throw "-SkipBuild is permitted only with -SkipReleaseGate for an unpublished diagnostic package. Published packages must rebuild every binary from the recorded source commit."
   }
 
+  # The release gate is evidence the scripts produce, not a line written by hand:
+  # the library and Runner tests of this commit, then the release GUI suite run
+  # below against the Desktop binary this package ships.
+  $testEvidence = $null
+  if ($SkipReleaseGate) {
+    Write-Warning "Skipping the release test gate. Do not use this for published releases."
+  } else {
+    if ([string]::IsNullOrWhiteSpace($TestEvidencePath)) {
+      throw "The release gate requires -TestEvidencePath: the summary.json written by scripts\test-with-installed-sandbox.ps1 -RunnerGate for commit $commit."
+    }
+    $testEvidence = Read-MoyaiReleaseTestEvidence $TestEvidencePath $commit
+  }
+  # A manual ST record is optional. When given, it is attached to the package as it is.
   $manualGuiStResultsResolved = $null
   $manualGuiStResultsSha256 = $null
-  if ($SkipManualGuiStGate) {
-    Write-Warning "Skipping GUI manual ST release gate. Do not use this for published releases."
-  } else {
-    if ([string]::IsNullOrWhiteSpace($ManualGuiStResultsPath)) {
-      throw "GUI manual ST release gate requires -ManualGuiStResultsPath pointing to a UTF-8 results file containing 'Manual ST Gate: PASS'."
-    }
+  if (-not [string]::IsNullOrWhiteSpace($ManualGuiStResultsPath)) {
     $manualGuiStResultsResolved = (Resolve-Path -LiteralPath $ManualGuiStResultsPath).Path
     if (-not (Test-Path -LiteralPath $manualGuiStResultsResolved -PathType Leaf)) {
       throw "GUI manual ST results file not found: $manualGuiStResultsResolved"
-    }
-    $manualGuiStResultsContent = Get-Content -Raw -Encoding UTF8 -LiteralPath $manualGuiStResultsResolved
-    if (-not (Test-ExactMarkerLine $manualGuiStResultsContent "Manual ST Gate: PASS")) {
-      throw "GUI manual ST results file must contain 'Manual ST Gate: PASS': $manualGuiStResultsResolved"
-    }
-    if (-not (Test-ExactMarkerLine $manualGuiStResultsContent "Release Version: $Version")) {
-      throw "GUI manual ST results file must contain the exact release identity 'Release Version: $Version': $manualGuiStResultsResolved"
-    }
-    if (-not (Test-ExactMarkerLine $manualGuiStResultsContent "Git Commit: $commit")) {
-      throw "GUI manual ST results file must contain the exact source identity 'Git Commit: $commit': $manualGuiStResultsResolved"
     }
     $manualGuiStResultsSha256 = (Get-FileHash -LiteralPath $manualGuiStResultsResolved -Algorithm SHA256).Hash.ToLowerInvariant()
   }
@@ -336,6 +357,13 @@ try {
     throw "release CLI binary version does not match exact expected output '$expectedCliVersionOutput': $cliVersionOutput"
   }
 
+  $guiSuite = $null
+  if (-not $SkipReleaseGate) {
+    $guiParent = Assert-ReleaseOutputPath $OutputRoot (Join-Path $OutputRoot "$releaseName.gui") "release GUI suite evidence"
+    Remove-ReleaseOutputDirectory $OutputRoot $guiParent "release GUI suite evidence"
+    $guiSuite = Invoke-ReleaseGuiSuite $repoRoot $desktopExe $guiParent
+  }
+
   Remove-ReleaseOutputDirectory $OutputRoot $releaseRoot "release directory"
   Remove-ReleaseOutputFile $OutputRoot $zipPath "release zip"
   Remove-ReleaseOutputFile $OutputRoot $manifestPath "release manifest"
@@ -379,6 +407,9 @@ try {
   if ($manualGuiStResultsResolved) {
     Copy-RequiredFile $manualGuiStResultsResolved (Join-Path $releaseRoot "docs\release\manual-gui-st-results.md")
   }
+  if ($guiSuite) {
+    Copy-RequiredFile $guiSuite.summary_path (Join-Path $releaseRoot "docs\release\gui-release-suite.json")
+  }
   $desktopDistDestination = Join-Path $releaseRoot "app\ui\desktop-web\dist"
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $desktopDistDestination) | Out-Null
   Copy-Item -LiteralPath $desktopDist -Destination $desktopDistDestination -Recurse -Force
@@ -421,7 +452,7 @@ try {
   $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
   Write-Utf8File $zipShaPath "$zipHash  $(Split-Path -Leaf $zipPath)"
 
-  $publicPaths = Get-MoyaiReleasePublicPaths $releaseName ([bool]$manualGuiStResultsResolved)
+  $publicPaths = Get-MoyaiReleasePublicPaths $releaseName ([bool]$manualGuiStResultsResolved) ([bool]$guiSuite)
   $manifest = [ordered]@{
     name = $releaseName
     version = $Version
@@ -457,8 +488,23 @@ try {
       zip_sha256_file = $publicPaths.zip_sha256_file
     }
     gates = [ordered]@{
+      required = -not $SkipReleaseGate
+      library_tests = if ($testEvidence) { [ordered]@{
+        git_commit = $testEvidence.git_commit
+        summary_sha256 = $testEvidence.sha256
+        results = @($testEvidence.results)
+        runner_results = @($testEvidence.runner_results)
+      } } else { $null }
+      gui_suite = if ($guiSuite) { [ordered]@{
+        suite = $guiSuite.suite
+        cases = @($guiSuite.cases)
+        desktop_binary_sha256 = $guiSuite.binary_sha256
+        summary_sha256 = $guiSuite.summary_sha256
+        results_file = $publicPaths.gui_suite
+        package_copy = $publicPaths.gui_suite_package_copy
+      } } else { $null }
       manual_gui_st = [ordered]@{
-        required = -not $SkipManualGuiStGate
+        attached = [bool]$manualGuiStResultsResolved
         results_file = $publicPaths.manual_results
         results_sha256 = $manualGuiStResultsSha256
         package_copy = $publicPaths.manual_package_copy

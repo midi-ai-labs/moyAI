@@ -614,6 +614,13 @@ export function createSettingsInitialSetupScenario() {
       };
     },
     async prepare({ context, sink, phase }) {
+      // "チーム環境を用意する" starts the Hub installed under Program Files, which the
+      // fixture cannot isolate. On such a PC this case would open the real Hub.
+      const installedHub = path.join(process.env.ProgramFiles ?? "C:\\Program Files", "moyAI", "Hub", "moyai-hub.exe");
+      if (await stat(installedHub).then(item => item.isFile(), () => false)) {
+        throw new DesktopE2eError("environment", "initial-setup-hub-installed",
+          "This case checks the guidance for a PC without Hub; run it on a PC where Hub is not installed", { installed_hub: installedHub });
+      }
       state.provider = await startScriptedProvider({ expectedPrompt: "initial-setup-network-must-remain-unused" });
       await prepareDesktopFixture({
         context,

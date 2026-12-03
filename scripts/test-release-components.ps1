@@ -73,20 +73,61 @@ try { Resolve-MoyaiHubSetupResources (Join-Path $packageRoot 'No PowerShell') | 
 Check $failed 'A Hub package without its PowerShell setup is rejected'
 
 $releaseName = 'moyAI-v3.0.4-windows-x86_64'
-$publicPaths = Get-MoyaiReleasePublicPaths $releaseName $true
+$publicPaths = Get-MoyaiReleasePublicPaths $releaseName $true $true
 $publicRoot = Join-Path $packageRoot 'public output'
-foreach ($relative in @($publicPaths.zip, $publicPaths.zip_sha256_file, $publicPaths.manual_results)) { [void](Fixture "public output/$relative") }
-foreach ($relative in @($publicPaths.directory, $publicPaths.zip, $publicPaths.zip_sha256_file, $publicPaths.manual_results)) {
+foreach ($relative in @($publicPaths.zip, $publicPaths.zip_sha256_file, $publicPaths.manual_results, $publicPaths.gui_suite)) { [void](Fixture "public output/$relative") }
+foreach ($relative in @($publicPaths.directory, $publicPaths.zip, $publicPaths.zip_sha256_file, $publicPaths.manual_results, $publicPaths.gui_suite)) {
   $resolved = [IO.Path]::GetFullPath((Join-Path $publicRoot $relative))
   Check (-not [IO.Path]::IsPathRooted($relative) -and $resolved.StartsWith($publicRoot + [IO.Path]::DirectorySeparatorChar) -and (Test-Path -LiteralPath $resolved)) "Public manifest reference resolves beside the manifest: $relative"
 }
 Check ((Join-Path (Join-Path $publicRoot $publicPaths.directory) $publicPaths.manual_package_copy) -ceq (Join-Path $publicRoot $publicPaths.manual_results)) 'External and package-relative gate references identify the same copied evidence'
+Check ((Join-Path (Join-Path $publicRoot $publicPaths.directory) $publicPaths.gui_suite_package_copy) -ceq (Join-Path $publicRoot $publicPaths.gui_suite)) 'External and package-relative GUI suite references identify the same copied summary'
 $publicJson = $publicPaths | ConvertTo-Json
 Check (-not $publicJson.Contains($publicRoot) -and -not $publicJson.Contains($env:USERPROFILE)) 'Public path metadata does not contain a local absolute path or user profile'
 $diagnosticPaths = Get-MoyaiReleasePublicPaths $releaseName $false
-Check ($null -eq $diagnosticPaths.manual_results -and $null -eq $diagnosticPaths.manual_package_copy) 'An unpublished package without a manual gate has null evidence references'
+Check ($null -eq $diagnosticPaths.manual_results -and $null -eq $diagnosticPaths.manual_package_copy -and $null -eq $diagnosticPaths.gui_suite -and $null -eq $diagnosticPaths.gui_suite_package_copy) 'A package without attached evidence has null evidence references'
 $failed = $false
 try { Get-MoyaiReleasePublicPaths '../outside' $true | Out-Null } catch { $failed = $true }
 Check $failed 'Public release references reject a name that escapes the output directory'
+# Release gate evidence: only generated, passing records of the packaged commit and binary.
+$commit = 'a' * 40
+function Evidence([string]$Name, $Value) {
+  $path = Join-Path $packageRoot "gate/$Name.json"
+  [void](New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path))
+  [IO.File]::WriteAllText($path, ($Value | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+  return $path
+}
+function Rejects([scriptblock]$Action) { try { & $Action | Out-Null; return $false } catch { return $true } }
+$tests = [ordered]@{ git_commit = $commit; source_clean = $true; exit_code = 0; results = @('test result: ok. 3 passed; 0 failed'); failures = @()
+  runner_gate = [ordered]@{ exit_code = 0; executed = 6; results = @('test result: ok. 6 passed; 0 failed'); failures = @() } }
+$accepted = Read-MoyaiReleaseTestEvidence (Evidence 'tests' $tests) $commit
+Check ($accepted.git_commit -ceq $commit -and @($accepted.runner_results).Count -eq 1) 'Passing library and Runner tests of the packaged commit are accepted'
+foreach ($case in @(
+  @{ name = 'other-commit'; change = { param($v) $v.git_commit = 'b' * 40 } },
+  @{ name = 'dirty'; change = { param($v) $v.source_clean = $false } },
+  @{ name = 'library-failed'; change = { param($v) $v.exit_code = 101; $v.failures = @('x::y') } },
+  @{ name = 'no-runner'; change = { param($v) $v.runner_gate = $null } },
+  @{ name = 'runner-empty'; change = { param($v) $v.runner_gate.executed = 0 } })) {
+  $value = $tests | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+  & $case.change $value
+  $path = Evidence "tests-$($case.name)" $value
+  Check (Rejects { Read-MoyaiReleaseTestEvidence $path $commit }) "Test evidence is rejected: $($case.name)"
+}
+$sha = 'c' * 64
+$suite = [ordered]@{ suite = 'release'; status = 'pass'; expected_cases = 2; passed_automation_cases = 2
+  cases = @([ordered]@{ scenario = 'run.stop'; automation = 'pass'; binary_sha256 = $sha }, [ordered]@{ scenario = 'run.next-turn'; automation = 'pass'; binary_sha256 = $sha }) }
+$gui = Read-MoyaiReleaseGuiSuite (Evidence 'suite' $suite) $sha
+Check ($gui.suite -ceq 'release' -and ($gui.cases -join ',') -ceq 'run.stop,run.next-turn') 'A passing release suite on the packaged binary is accepted'
+foreach ($case in @(
+  @{ name = 'other-binary'; change = { param($v) $v.cases[1].binary_sha256 = 'd' * 64 } },
+  @{ name = 'review-required'; change = { param($v) $v.status = 'review_required' } },
+  @{ name = 'incomplete'; change = { param($v) $v.cases = @($v.cases[0]) } },
+  @{ name = 'smoke-suite'; change = { param($v) $v.suite = 'smoke' } },
+  @{ name = 'case-failed'; change = { param($v) $v.cases[0].automation = 'fail' } })) {
+  $value = $suite | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+  & $case.change $value
+  $path = Evidence "suite-$($case.name)" $value
+  Check (Rejects { Read-MoyaiReleaseGuiSuite $path $sha }) "Release suite summary is rejected: $($case.name)"
+}
 [IO.File]::WriteAllLines((Join-Path $EvidenceRoot 'results.txt'), $checks, [Text.UTF8Encoding]::new($false))
 $checks

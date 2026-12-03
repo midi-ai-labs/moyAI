@@ -1,6 +1,6 @@
 # Desktop GUI 操作・目視確認ランブック
 
-この文書は実 Tauri / WebView2 の moyAI Desktop を繰り返し検証する手順であり、実行結果ではない。2026-10-31に[actions.ts](../../ui/desktop-web/src/actions.ts)の全操作入口、共有チャット、実行PC設定、初回の利用方法、Approve、動的な入力を照合し直した。`gui_coverage.mjs`の自己テストが公開操作の欠落・廃止済み操作の残存・case ID重複・期待結果の欠落を検出する。表の存在は実行済みという意味ではない。ラベル、可用条件、保存先の正本は current Rust / TypeScript と近傍 tests とし、変更時は該当行も更新する。
+この文書は実 Tauri / WebView2 の moyAI Desktop を繰り返し検証する手順であり、実行結果ではない。2026-10-31に[actions.ts](../../ui/desktop-web/src/actions.ts)の全操作入口、共有チャット、実行PC設定、初回の利用方法、Approve、動的な入力を照合し直した。2026-12-03に、表の「」で囲んだ画面文言を現行の製品ソースと照合した。`gui_coverage.mjs`の自己テストが公開操作の欠落・廃止済み操作の残存・case ID重複・期待結果の欠落と、表に引用した画面文言が製品に無いこと（「旧」を付けた退役済みの文言が残っていること）を検出する。表の存在は実行済みという意味ではない。ラベル、可用条件、保存先の正本は current Rust / TypeScript と近傍 tests とし、変更時は該当行も更新する。
 
 共通 driver・起動・入力・終了・証跡の正本は [Desktop E2E README](README.md)。Hub の管理画面は通常ブラウザーで別に検証し、[Hub Web管理 GUI試験の範囲](../../../moyAI-Hub/tests/browser/coverage.md) と対応させる。Hub の Playwright 成功や Desktop の TypeScript unit test を、Desktop 実画面の目視合格へ読み替えない。次ターン予約・新しい MCP 診断機能の実装は本手順の前提にしない。既存の診断ボタンは確認対象である。
 
@@ -36,7 +36,7 @@
 
 ### S: シェル、メニュー、ウィンドウ
 
-自動補助: `shell.baseline`, `shell.about`, `shell.lynx`, `shell.managed-lifecycle`, `input.pointer-keyboard`, `input.command-palette-insertion`。ドラッグ・トレイ・OS ウィンドウ復帰・見た目は別途実操作する。
+自動補助: `shell.baseline`, `shell.about`, `shell.lynx`, `shell.managed-lifecycle`, `shell.update-preparation`, `visual.layout-contract`, `input.pointer-keyboard`, `input.command-palette-insertion`。`visual.layout-contract`は動きの抑制、状態ごとの形、長い名前の折り返し、狭い幅での出力欄を実画面の計算済みスタイルで測る。ドラッグ・トレイ・OS ウィンドウ復帰・見た目の目視は別途実操作する。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -52,7 +52,7 @@
 | S10 | `close-overlay` | 全overlay、clean / dirty / pending | 各画面の閉じる、Esc、外側クリックを §4 の表どおり試す | 画面ごとの取消・保持が正しい。未保存は確認、保存処理中は競合せず、初回setupを未完了で抜けない |
 | S11 | `minimize-window` | Idle / Running / 受付中 | 最小化しタスクバーから復帰 | 同じウィンドウ・セッションに復帰し、最小化を終了と扱わない |
 | S12 | `toggle-maximize-window` | 通常 / 最大化、狭幅 | 最大化→元に戻す。タイトルバーのダブルクリックも確認 | サイズとアイコンが一致。メニュー上の操作がドラッグや最大化へ誤解釈されない |
-| S13 | `close-window` | Idle / Running、受付継続設定OFF / ON | ×でトレイ格納し、トレイから復帰 | プロセス終了と格納を区別。受付は保存した「隠しても続ける」の値に従い、復帰後状態が読める |
+| S13 | `close-window` | Idle / Running / このPCで共有の仕事を受付中 | ×でトレイに格納し、トレイから復帰 | プロセスは終了せず常駐する。実行中の仕事とこのPCの受付は続き、復帰後に状態が読める。完全な終了は「ファイル」→「moyAIを終了（このPCの仕事も停止）」だけで行う |
 | S14 | `exit-app` | Idle / Main実行 / MCP受付 / 管理shellあり | ファイル→終了。共通lifecycleで終了を確認し再起動 | このPCの接続中Runnerの仕事・保持アプリとRunner実プロセスの終了を確認してからDesktopが終了する。×によるトレイ格納では継続する。Hubは独立して存続。再起動時設定は保存値に従う |
 | S15 | `prepare-update` | Idle / Main実行中 / Side実行中 / 承認待ち / 実行PCで共有の仕事を実行中 / 保持アプリあり | ファイル→更新の準備（仕事の完了を待って終了）。実行中なら完了まで待つ | 右下に「更新の準備中」と待っている仕事の件数を表示し、新しい依頼の送信を拒否する。実行中の仕事は停止しない。承認待ちは承認か停止まで待つ。実行PCでは新しい共有の仕事の受付を一時停止する。仕事がなくなると通常の終了と同じ手順で終了し、保持アプリを停止する。次回起動時に、一時停止した受付を自動で再開する |
 | S16 | `cancel-update-preparation` | 更新の準備中（仕事あり / なし）/ 終了処理中 | 表示の「準備を取りやめる」、またはコマンドパレット | 準備中の表示が消え、新しい依頼を送信できる。準備で一時停止した受付を再開する。終了処理が始まった後は取りやめられない |
@@ -129,7 +129,7 @@
 | C14 | `confirm-settings-discard-close` | Global dirtyの閉じる確認 | 破棄して閉じるを選び再表示 | 未保存だけを捨て、ファイル・一時effective値は保存済みのまま |
 | C15 | `load-provider-models` | URL A / B、有効 / 空 / 失敗 / loading | A(oMLX)読込→B(LM Studio)へ入力変更→読込。遅いA応答も用意 | Bの候補だけを表示。Aのmodelを候補として残さず、loading / 0件 / errorを区別。入力・dropdown focusを保持 |
 | C16 | `select-provider-model` | catalog候補あり / なし | 各候補を選択し適用前の値を見る | 選んだIDをdraftへ反映。未適用のまま本実行先を変えず、候補0件で旧モデルを偽表示しない |
-| C17 | `apply-provider-session` | 完全なProvider draft / 不正 | 「この起動中だけ」等の一時適用を選び、再起動前後を比較 | 今のUI sessionへ適用。global fileを保存しないことが文言と再起動結果で一致 |
+| C17 | `apply-provider-session` | 完全なProvider draft / 不正 | 「設定ファイルに保存せず適用」を選び、再起動前後を比較 | 今のUI sessionへ適用。global fileを保存しないことが文言と再起動結果で一致 |
 | C18 | `save-provider-global` | Provider draft有効 / 保存不可 | 設定ファイルへ保存→再表示→正常再起動 | 選んだURL/profile/modelを永続復元。保存失敗で成功表示せず修正できる |
 | C19 | `apply-session-config` | Global draft有効 / 不正 / pending | 複数分類を編集しUI sessionに適用 | 全設定を一貫して一時適用。global保存とは区別し、不正値の一部だけ適用しない |
 | C20 | `save-global-config` | Global draft有効 / 不正 / pending | 保存し他画面→戻る→再起動 | ファイル保存・effective・表示が一致。二度押し競合なし。エラーはdraftを保持 |
@@ -163,7 +163,7 @@
 
 ### H: Main履歴、出力、成果物
 
-自動補助: `history.restart-prepend`, `history.terminal-reconcile`, `provider.chat-tool-continuation`, `output.history-navigation`。最後のscenarioは **manualGate: pending**。機械判定・スクリーンショット取得後も目視reviewを別途残す。
+自動補助: `history.restart-prepend`, `history.terminal-reconcile`, `provider.chat-tool-continuation`, `output.history-navigation`, `file-view.tabs-diff-mermaid`。`file-view.tabs-diff-mermaid`は回答中のファイルリンクとMermaid、変更差分、内容と差分の切替、再読込、タブの切替と閉じる操作を扱う。`output.history-navigation`は **manualGate: pending**。機械判定・スクリーンショット取得後も目視reviewを別途残す。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -173,7 +173,7 @@
 | H04 | `load-next-turn-page` | 前ページ閲覧 / 最新 / loading | 新しい履歴へ移動 | 対象ページへ戻り重複・欠落なし。末尾到達時のボタン状態が正しい |
 | H05 | `toggle-artifact-pane` | 出力 / Side / Agent、開 / 閉 | paneを開閉し元の入力へ戻る | 一貫した幅とfocus。閉じる際のmode整理後もMain / Sideの内容を失わない |
 | H06 | `show-output-pane` | Side / Agent表示中 | 出力へ戻る | 現在のMainの活動・成果物を表示し、別sessionを選択しない |
-| H07 | `jump-history-anchor` | Running、対象details閉 / 開、すでに末尾。Completedへの遷移も確認 | 実行中の「会話履歴の詳細へ」をpointerとTab→Enterで操作。完了後は実行中専用ボタンが消え、会話内の同じ履歴summaryをTab→Enterで開く | 正しいturnの詳細が開き、見える位置とsummary focusへ移る。末尾でも明確な反応。poll後もdraft・選択・details保持。完了後のnative summary操作を旧actionの継続表示と混同しない |
+| H07 | `jump-history-anchor` | Running、対象details閉 / 開、すでに末尾。Completedへの遷移も確認 | 出力の実行一覧にある「会話履歴で詳細を開く」と、会話欄の履歴マーカーをpointerとTab→Enterで操作。完了後は実行中専用ボタンが消え、会話内の同じ履歴summaryをTab→Enterで開く | 正しいturnの詳細が開き、見える位置とsummary focusへ移る。末尾でも明確な反応。poll後もdraft・選択・details保持。完了後のnative summary操作を旧actionの継続表示と混同しない |
 | H08 | `artifact` | 0件 / 複数 / 削除済file | 一覧の別artifactを交互に選択 | 選んだpathとpreviewが一致。空・取得不能は説明し旧previewを新対象として見せない |
 | H09 | `open-artifact-folder` | artifact選択 / 未選択 / Running | 選択ファイルのフォルダーを開く | 正しい親folderへ移動。未選択・navigation不可では別folderを開かない |
 | H10 | `open-file-view` | 出力一覧、回答や`.md`内の相対リンク、存在しないpath、作業フォルダー外 | 成果物の行とリンクからファイルを開く | 選んだファイルのタブが開き、`.md`は整形（Mermaid図を含む）、他は行番号つきで表示。存在しないpathは「ファイルが見つかりません」、作業フォルダー外は本文なし |
@@ -339,7 +339,7 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 | X04 | 全設定field・分類リンク | GlobalのMain、入力上限/モデル機能、Sub、Approve、権限、エージェント、ツール、ファイル、詳細、現在のチャット、ウィンドウを順に移動。表示された全fieldをキー単位で記録し、種類ごとに下記matrixを適用 | 到達不能fieldなし。label/help/継承/dirty/エラーを表示し、変更を指定scopeへ保存。画面の項目一覧をtask evidenceへ保存し、分類を開いただけで全項目PASSにしない |
 | X05 | Directモデル一覧 | profileとURLをA→B→A。0件、削除済保存ID、読込失敗、古い応答を作り、Main / Side / 初回 / Sessionを比較 | 接続先と候補が一致。保存済だが候補外のIDは状態として説明し、存在する候補へ偽装しない。外部ホストのload/unloadを勝手に変更しない |
 | X06 | Hubモデルfield・差分 | Main/Sub/Approve別に標準モデル・明示モデルのDDDWを変更。Hub側で追加/削除/機能改訂し再取得 | 各contextのbefore/after・未保存・再確認が明確。old response、poll、tab移動でdraft/focus/detailsが戻らない。未設定から保存した後の継承案内も閉じずに確認 |
-| X09 | MCP活動表示 | 受入待機→実行→承認→停止→終端、複数受入、状態取得不能。Main同時実行中にchat切替 | 赤系共通indicatorと文言/件数が一致。全終了で消え、取得不能は「何も実行なし」と見せない。Mainの青表示と同時に識別可能 |
+| X09 | MCP活動表示 | 受入待機→実行→承認→停止→終端、複数受入、状態取得不能。Main同時実行中にchat切替 | 赤系共通indicatorと文言/件数が一致。全終了で消え、取得不能を、実行中の仕事がない状態と同じ表示にしない。Mainの青表示と同時に識別可能 |
 | X10 | MCP履歴の大量/長文/エラー | page超の行、空方向、長いID/path、Markdown code/table/長文、本文省略、peer不通を表示。本文途中でpoll・方向切替 | 一覧はbounded、本文・page・選択の対応が正しい。読書位置/details保持、拡張子等の文字が欠けず、停止要求/確認/最終観測を区別 |
 | X11 | Main履歴rail / details / scroll | streaming中は末尾と途中を交互に読む。User/Assistant/tool/work/error/usage等のdetails、rail hover/移動、以前のページを操作 | 読んでいる位置を強制的に末尾へ戻さず、末尾追従は意図どおり。canonical化後の重複・欠落・順序逆転なし |
 | X12 | ペインと引用、表示リンク | 出力/Side/Agentを狭幅で切替。Markdownリンク、code、table、長いpath、引用selectionを実操作 | 読みやすい折返し/横scroll。pane切替・引用でMain owner不変。外部link等は実装された範囲を明記し、未提供操作を暗黙に合格にしない |

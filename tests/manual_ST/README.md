@@ -157,7 +157,7 @@ suiteの通常ケースでは、fixtureが明示する設定を適用し、省�
 - workspace output と diff summary
 - provider/image変更時の model capability と request diagnostics（moyAI local context budget、provider-reported context/output metadata、generation wireにhost-owned fieldがないことを含む）
 
-release package の gate artifact は `Manual ST Gate: PASS` を含め、`scripts/package-release.ps1` の入力条件を満たす。`manual_pending`のmachine artifactだけではこのgateを満たさない。
+配布物の作成には、このManual STは必須ではない。`scripts/package-release.ps1`の関門は、ライブラリ・Runner試験の`summary.json`と、配布scriptが実行する`release` GUI suiteの結果で判定する。Manual STを実施した場合は、その`RESULTS.md`を`-ManualGuiStResultsPath`で渡すと配布物に添付される。
 
 ## Failure handling
 

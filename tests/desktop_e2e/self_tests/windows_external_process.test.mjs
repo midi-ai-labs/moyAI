@@ -16,7 +16,8 @@ const windowsTest = process.platform === "win32" ? test : test.skip;
 
 async function temporaryExecution(context) {
   const parent = await mkdtemp(path.join(os.tmpdir(), "moyai-e2e-job-process-"));
-  context.after(() => rm(parent, { recursive: true, force: true }));
+  // A process that just exited can hold its folder open for a moment (EBUSY).
+  context.after(() => rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const root = path.join(parent, "execution root");
   const logs = path.join(root, "logs");
   await mkdir(logs, { recursive: true });

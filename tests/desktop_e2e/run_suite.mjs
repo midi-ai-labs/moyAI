@@ -11,15 +11,21 @@ const smoke = Object.freeze([
   "input.pointer-keyboard", "input.command-palette-insertion", "prompt-review.raw-interaction",
   "settings.preferences-config", "run.stop", "run.next-turn",
 ]);
-export const GUI_SUITES = Object.freeze({
-  smoke,
-  regression: Object.freeze([...smoke,
-    "navigation.menu-entry-controls", "navigation.palette-entry-controls",
-    "navigation.workspace-controls", "navigation.modal-keyboard-controls", "navigation.external-sidebar-stop",
-    "settings.field-controls", "settings.initial-field-controls", "settings.session-field-controls", "settings.temporary-apply-controls",
-    "side-chat.session", "provider.chat-tool-continuation", "provider.responses-progress",
-  ]),
-});
+const regression = Object.freeze([...smoke,
+  "navigation.menu-entry-controls", "navigation.palette-entry-controls",
+  "navigation.workspace-controls", "navigation.modal-keyboard-controls", "navigation.external-sidebar-stop",
+  "settings.field-controls", "settings.initial-field-controls", "settings.session-field-controls", "settings.temporary-apply-controls",
+  "side-chat.session", "provider.chat-tool-continuation", "provider.responses-progress",
+]);
+// scripts/package-release.ps1 runs this suite against the Desktop binary it ships
+// and accepts only a full pass. It holds the scenarios that decide automatically and
+// need no live model, peer PC or scenario config. Cases that wait for a person's
+// visual review stay in regression.
+const release = Object.freeze([
+  ...regression.filter(id => !["navigation.workspace-controls", "navigation.modal-keyboard-controls", "navigation.external-sidebar-stop"].includes(id)),
+  "file-view.tabs-diff-mermaid", "shell.update-preparation", "visual.layout-contract",
+]);
+export const GUI_SUITES = Object.freeze({ smoke, regression, release });
 
 export function parseSuiteArguments(argv) {
   const result = { suite: "smoke", automationOnly: false, list: false };

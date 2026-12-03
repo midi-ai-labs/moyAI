@@ -234,135 +234,19 @@ test("palette command candidates match the query and retain their original mutat
   assert.deepEqual(rows.map(row => row.name), ["build-local", "review-local"]);
 });
 
-test("quiet text meets normal-text contrast and reduced-motion disables continuous effects", () => {
+// Rendered motion, shapes, wrapping, focus rings and the narrow layout are
+// measured in the real window by the visual.layout-contract GUI scenario.
+// Contrast stays here because it follows from the colour tokens alone.
+test("quiet text meets normal-text contrast against the window background", () => {
   const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
   const quiet = css.match(/--quiet:\s*(#[0-9a-f]{6})/i)?.[1];
   const background = css.match(/--bg:\s*(#[0-9a-f]{6})/i)?.[1];
   assert.ok(quiet);
   assert.ok(background);
   assert.ok(contrastRatio(quiet, background) >= 4.5);
-
-  const reducedMotionStart = css.indexOf("@media (prefers-reduced-motion: reduce)");
-  const nextMedia = css.indexOf("@media (max-width", reducedMotionStart);
-  assert.notEqual(reducedMotionStart, -1);
-  const reducedMotion = css.slice(reducedMotionStart, nextMedia < 0 ? undefined : nextMedia);
-  assert.match(reducedMotion, /\*::before/);
-  assert.match(reducedMotion, /\*::after/);
-  assert.match(reducedMotion, /animation-iteration-count:\s*1\s*!important/);
-  assert.match(reducedMotion, /transition-duration:\s*0\.01ms\s*!important/);
-  assert.match(reducedMotion, /\.task-activity-indicator\s*\{[\s\S]*animation:\s*none\s*!important/);
-  assert.match(reducedMotion, /\.task-activity-indicator\[data-task-activity="running"\]/);
-  assert.match(reducedMotion, /\.task-activity-indicator\[data-task-activity="finalizing"\]/);
-  assert.match(reducedMotion, /\.task-activity-indicator\[data-task-activity="attention"\]/);
-  assert.match(reducedMotion, /border-style:\s*double/);
-  assert.match(reducedMotion, /border-radius:\s*5px/);
 });
 
-test("hidden recoverable notices override the visible error surface", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const visibleRule = css.match(/\.ui-error-notice\s*\{([^}]*)\}/)?.[1];
-  const hiddenRule = css.match(/\.ui-error-notice\[hidden\]\s*\{([^}]*)\}/)?.[1];
-
-  assert.ok(visibleRule);
-  assert.match(visibleRule, /display:\s*flex/);
-  assert.ok(hiddenRule);
-  assert.match(hiddenRule, /display:\s*none\s*!important/);
-});
-
-test("wide primary text actions override the icon-only send button width", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const iconSendStart = css.indexOf(".send {");
-  const wideSendStart = css.indexOf(".wide-send {");
-  assert.notEqual(iconSendStart, -1);
-  assert.ok(wideSendStart > iconSendStart, "the text variant must win the width cascade");
-
-  const iconRule = css.slice(iconSendStart, css.indexOf("}", iconSendStart) + 1);
-  const wideRule = css.slice(wideSendStart, css.indexOf("}", wideSendStart) + 1);
-  assert.match(iconRule, /width:\s*34px/);
-  assert.match(wideRule, /width:\s*auto/);
-  assert.match(wideRule, /min-width:\s*112px/);
-});
-
-test("task activity keeps distinct shapes and selected versus background emphasis", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  assert.match(
-    css,
-    /\.task-activity-indicator\s*\{[^}]*width:\s*18px[^}]*min-width:\s*18px[^}]*height:\s*18px/s,
-  );
-  const running = css.match(
-    /\.task-activity-indicator\[data-task-activity="running"\]\s*\{([^}]*)\}/,
-  )?.[1];
-  const finalizing = css.match(
-    /\.task-activity-indicator\[data-task-activity="finalizing"\]\s*\{([^}]*)\}/,
-  )?.[1];
-  const attention = css.match(
-    /\.task-activity-indicator\[data-task-activity="attention"\]\s*\{([^}]*)\}/,
-  )?.[1];
-  assert.ok(running);
-  assert.match(running, /border-radius:\s*999px/);
-  assert.match(running, /animation:\s*moyai-task-activity-running/);
-  assert.match(css, /data-task-activity="running"\]::after\s*\{[^}]*width:\s*4px[^}]*height:\s*4px/s);
-  assert.ok(finalizing);
-  assert.match(finalizing, /border:\s*3px double/);
-  assert.match(finalizing, /border-radius:\s*5px/);
-  assert.match(finalizing, /animation:\s*moyai-task-activity-finalizing/);
-  assert.match(css, /data-task-activity="finalizing"\]::after\s*\{[^}]*rotate\(45deg\)/s);
-  assert.ok(attention);
-  assert.match(attention, /border-radius:\s*2px/);
-  assert.match(attention, /transform:\s*rotate\(45deg\)/);
-  assert.doesNotMatch(attention, /scale\(/);
-  assert.match(css, /data-task-activity="attention"\]::after\s*\{[^}]*content:\s*"!"/s);
-
-  assert.match(
-    css,
-    /\.task-activity-indicator\.small\s*\{[^}]*width:\s*16px[^}]*min-width:\s*16px[^}]*height:\s*16px/s,
-  );
-  assert.match(
-    css,
-    /\.task-activity-badge \.task-activity-indicator\s*\{[^}]*width:\s*20px[^}]*min-width:\s*20px[^}]*height:\s*20px/s,
-  );
-  assert.match(
-    css,
-    /\.nav-row-wrap:not\(\.selected\) \.task-activity-indicator\s*\{[^}]*animation:\s*none/s,
-  );
-  for (const state of ["running", "finalizing", "attention"]) {
-    assert.match(css, new RegExp(`data-task-activity-badge="${state}"`));
-  }
-  assert.match(css, /\.nav-row-wrap\[data-task-activity-row\]::before/);
-  assert.match(css, /\.nav-row-wrap\[data-task-activity-row="attention"\]\s*\{[^}]*background:/s);
-  assert.match(
-    css,
-    /\.nav-row-wrap\.selected\[data-task-activity-row="attention"\]\s*\{[^}]*background:[^}]*box-shadow:\s*inset/s,
-  );
-  assert.match(css, /@media \(forced-colors: active\)/);
-  assert.match(css, /forced-color-adjust:\s*none/);
-});
-
-test("responsive output visibility owns its cascade", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-
-  const baseToggle = css.match(/\.icon-button\.responsive-output-toggle\s*\{([^}]*)\}/)?.[1];
-  assert.ok(baseToggle);
-  assert.match(baseToggle, /display:\s*none/);
-  const responsiveStart = css.indexOf("@media (max-width: 1220px)");
-  assert.notEqual(responsiveStart, -1);
-  const responsiveCss = css.slice(responsiveStart);
-  assert.match(
-    responsiveCss,
-    /\.icon-button\.responsive-output-toggle\s*\{[^}]*display:\s*grid/s,
-  );
-});
-
-test("history prepend thread fallback has an unclipped keyboard focus indicator", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const rule = css.match(/\.thread:focus-visible\s*\{([^}]*)\}/)?.[1];
-
-  assert.ok(rule);
-  assert.match(rule, /outline:\s*2px solid rgba\(141, 185, 255, 0\.9\)/);
-  assert.match(rule, /outline-offset:\s*-2px/);
-});
-
-test("initial setup primary action has a distinct accessible contrast treatment", () => {
+test("initial setup primary action meets normal-text contrast", () => {
   const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
   const rule = css.match(
     /\.settings-header-actions button\.setup-primary-action,\s*\.split-actions button\.setup-primary-action\s*\{([^}]*)\}/,
@@ -373,80 +257,6 @@ test("initial setup primary action has a distinct accessible contrast treatment"
   assert.ok(background);
   assert.ok(foreground);
   assert.ok(contrastRatio(foreground, background) >= 4.5);
-  assert.match(rule, /font-weight:\s*650/);
-});
-
-test("agent inspector long names wrap without changing compact preview rows", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const listNameRule = css.match(
-    /\.agent-inspector-list \.sub-agent-list-card \.agent-job-copy strong\s*\{([^}]*)\}/,
-  )?.[1];
-  const detailNameRule = css.match(/\.agent-pane-identity strong\s*\{([^}]*)\}/)?.[1];
-  const compactCopyRule = css.match(
-    /\.agent-job-copy,\s*\.agent-job-copy strong,\s*\.agent-job-copy small\s*\{([^}]*)\}/,
-  )?.[1];
-
-  for (const rule of [listNameRule, detailNameRule]) {
-    assert.ok(rule);
-    assert.match(rule, /overflow-wrap:\s*anywhere/);
-    assert.match(rule, /text-overflow:\s*clip/);
-    assert.match(rule, /white-space:\s*normal/);
-  }
-  assert.ok(compactCopyRule);
-  assert.match(compactCopyRule, /text-overflow:\s*ellipsis/);
-  assert.match(compactCopyRule, /white-space:\s*nowrap/);
-});
-
-test("agent execution content wraps unbroken identities inside the narrow pane", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const scrollRule = css.match(/\.agent-execution-scroll\s*\{([^}]*)\}/)?.[1];
-  const messageRule = css.match(/\.agent-execution-scroll \.message\s*\{([^}]*)\}/)?.[1];
-  const markdownRule = [...css.matchAll(/\.agent-execution-scroll \.markdown-body\s*\{([^}]*)\}/g)]
-    .map((match) => match[1])
-    .find((rule) => /overflow-wrap:/.test(rule));
-  const preRule = css.match(/\.agent-execution-scroll \.markdown-body pre\s*\{([^}]*)\}/)?.[1];
-
-  assert.ok(scrollRule);
-  assert.match(scrollRule, /min-width:\s*0/);
-  assert.ok(messageRule);
-  assert.match(messageRule, /max-width:\s*100%/);
-  assert.ok(markdownRule);
-  assert.match(markdownRule, /overflow-wrap:\s*anywhere/);
-  assert.match(markdownRule, /word-break:\s*break-word/);
-  assert.ok(preRule);
-  assert.match(preRule, /max-width:\s*100%/);
-  assert.match(preRule, /overflow-x:\s*auto/);
-});
-
-test("agent pane header keeps both action groups inside a narrow drawer", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const headerRule = css.match(/\.agent-pane-title\s*\{([^}]*)\}/)?.[1];
-
-  assert.ok(headerRule);
-  assert.match(headerRule, /grid-template-columns:\s*auto minmax\(0, 1fr\) auto/);
-  assert.match(
-    css,
-    /\.agent-pane-title > \.pin,\s*\.agent-pane-title > \.pane-actions\s*\{[^}]*justify-self:\s*end/,
-  );
-});
-
-test("responsive output and Side drawers reserve space for the main composer controls", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const composerRule = css.match(
-    /\.app-frame:not\(\.artifact-collapsed\) \.composer\s*\{([^}]*)\}/,
-  )?.[1];
-
-  assert.match(css, /--responsive-pane-width:\s*min\(352px, calc\(100vw - 24px\)\)/);
-  assert.ok(composerRule);
-  assert.match(composerRule, /left:\s*calc\(\(100% - var\(--responsive-pane-width\)\) \/ 2\)/);
-  assert.match(
-    composerRule,
-    /width:\s*min\(760px, calc\(100% - var\(--responsive-pane-width\) - 70px\)\)/,
-  );
-  assert.match(
-    css,
-    /\.app-frame:not\(\.artifact-collapsed\) \.run-strip\s*\{[^}]*padding-right:\s*calc\(var\(--responsive-pane-width\) \+ 28px\)/,
-  );
 });
 
 function contrastRatio(foreground: string, background: string): number {

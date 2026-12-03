@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Runs the library tests against the installed Windows sandbox service without UAC.
 
@@ -13,13 +13,19 @@ evidence layout beside a copy of the installed helper. The tests then exercise t
 client code against the installed service. Service-side changes are not covered in that mode;
 install the development helper with the procedure in docs/testing-windows-sandbox.md instead.
 
+-RunnerGate also runs the six Runner process tests in tests/runner_host.rs against the same
+testhost, with the library test binary as MOYAI_TEST_RUNNER_LIB_EXE. summary.json records the
+source commit and whether the worktree was clean, so a release can show that both results
+come from the commit it packages.
+
 This script never changes the service, its registration or its files.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$EvidenceRoot,
     [string[]]$TestArguments = @('--test-threads=1'),
     [string]$Features = '',
-    [switch]$Release
+    [switch]$Release,
+    [switch]$RunnerGate
 )
 $ErrorActionPreference = 'Stop'
 # powershell.exe -File passes 'a','b' as one string. Test names never contain commas.
@@ -81,7 +87,15 @@ $installedVersion = $null
 $installedReceipt = Join-Path (Split-Path -Parent $installedHelper) 'installation.json'
 if (Test-Path -LiteralPath $installedReceipt -PathType Leaf) {
     $installedVersion = (Get-Content -LiteralPath $installedReceipt -Raw -Encoding UTF8 | ConvertFrom-Json).version
+} else {
+    # The MSI writes no receipt; Windows keeps the installed product version instead.
+    $msi = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -ceq 'moyAI' -and $_.WindowsInstaller -eq 1 })
+    if ($msi.Count -eq 1) { $installedVersion = [string]$msi[0].DisplayVersion }
 }
+
+$gitCommit = (& git -C $repoRoot rev-parse HEAD 2>$null | Out-String).Trim()
+$sourceClean = $LASTEXITCODE -eq 0 -and @(& git -C $repoRoot status --porcelain --untracked-files=all).Count -eq 0
 
 # Build the library test binary and select it from cargo's own artifact report.
 $cargoArguments = @('test', '--offline', '--lib', '--no-run', '--message-format=json')
@@ -122,10 +136,25 @@ $hostRoot = Join-Path $EvidenceRoot 'host'
 $endpointPath = Join-Path $hostRoot 'endpoint.json'
 $summary = [ordered]@{
     schema = 1; started_at_utc = [DateTime]::UtcNow.ToString('o'); mode = $mode
+    git_commit = $gitCommit; source_clean = $sourceClean
     installed_helper_sha256 = $installedHash; installed_version = $installedVersion
     development_helper_sha256 = $devHash; libtest = $libtest; test_binary = $testBinary
     test_arguments = @($TestArguments); features = $Features; release = [bool]$Release
-    exit_code = $null; results = @(); failures = @()
+    exit_code = $null; results = @(); failures = @(); runner_gate = $null
+}
+
+function Read-TestCounts([string]$Stdout) {
+    $lines = $Stdout -split "`r?`n"
+    $results = @($lines | Where-Object { $_ -like 'test result:*' })
+    $executed = 0
+    foreach ($result in $results) {
+        if ($result -match '(\d+) passed; (\d+) failed') { $executed += [int]$Matches[1] + [int]$Matches[2] }
+    }
+    [pscustomobject]@{
+        results = $results
+        failures = @($lines | Where-Object { $_ -match '^test (\S+) \.\.\. FAILED$' } | ForEach-Object { ($_ -split ' ')[1] })
+        executed = $executed
+    }
 }
 $testHost = Start-CapturedProcess $testBinary @('sandbox_broker::client::tests::launch_host', '--exact', '--ignored', '--nocapture') $repoRoot @{ MOYAI_SANDBOX_TEST_DIRECTORY = $hostRoot } @('MOYAI_SANDBOX_ENDPOINT')
 $exitCode = 1
@@ -143,16 +172,28 @@ try {
     $tests.process.WaitForExit()
     $exitCode = $tests.process.ExitCode
     Save-CapturedOutput $tests (Join-Path $EvidenceRoot 'libtest')
-    $lines = $tests.stdout.Result -split "`r?`n"
-    $summary.results = @($lines | Where-Object { $_ -like 'test result:*' })
-    $summary.failures = @($lines | Where-Object { $_ -match '^test (\S+) \.\.\. FAILED$' } | ForEach-Object { ($_ -split ' ')[1] })
-    $executed = 0
-    foreach ($result in $summary.results) {
-        if ($result -match '(\d+) passed; (\d+) failed') { $executed += [int]$Matches[1] + [int]$Matches[2] }
-    }
-    if ($exitCode -eq 0 -and $executed -eq 0) {
+    $counts = Read-TestCounts $tests.stdout.Result
+    $summary.results = $counts.results
+    $summary.failures = $counts.failures
+    if ($exitCode -eq 0 -and $counts.executed -eq 0) {
         Write-Warning '条件に一致する試験が1件もありませんでした。試験名の指定を確認してください。'
         $exitCode = 1
+    }
+    if ($RunnerGate) {
+        # The Runner tests start their fixture through the same library test binary and testhost.
+        $runnerArguments = @('test', '--offline', '--test', 'runner_host')
+        if ($Release) { $runnerArguments += '--release' }
+        if ($Features) { $runnerArguments += @('--features', $Features) }
+        $runnerArguments += @('--', '--ignored', '--test-threads=1')
+        Write-Output "Runnerの試験を実行しています: cargo $($runnerArguments -join ' ')"
+        $runner = Start-CapturedProcess 'cargo' $runnerArguments $repoRoot @{ MOYAI_SANDBOX_ENDPOINT = $endpoint; MOYAI_TEST_RUNNER_LIB_EXE = $testBinary }
+        $runner.process.WaitForExit()
+        Save-CapturedOutput $runner (Join-Path $EvidenceRoot 'runner-host')
+        $runnerCounts = Read-TestCounts $runner.stdout.Result
+        $runnerExit = $runner.process.ExitCode
+        if ($runnerExit -eq 0 -and $runnerCounts.executed -eq 0) { $runnerExit = 1 }
+        $summary.runner_gate = [ordered]@{ exit_code = $runnerExit; executed = $runnerCounts.executed; results = $runnerCounts.results; failures = $runnerCounts.failures }
+        if ($exitCode -eq 0 -and $runnerExit -ne 0) { $exitCode = $runnerExit }
     }
 } finally {
     [IO.File]::WriteAllText((Join-Path $hostRoot 'stop'), 'stop', [Text.UTF8Encoding]::new($false))
@@ -165,5 +206,9 @@ try {
 }
 foreach ($line in $summary.results) { Write-Output $line }
 foreach ($name in $summary.failures) { Write-Output "失敗: $name" }
+if ($summary.runner_gate) {
+    foreach ($line in $summary.runner_gate.results) { Write-Output "Runner: $line" }
+    foreach ($name in $summary.runner_gate.failures) { Write-Output "Runnerの失敗: $name" }
+}
 Write-Output "記録: $(Join-Path $EvidenceRoot 'summary.json')"
 exit $exitCode

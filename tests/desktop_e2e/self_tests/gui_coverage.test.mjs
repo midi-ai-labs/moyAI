@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
-import { auditGuiCoverage } from '../gui_coverage.mjs';
+import { readFile, readdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { auditGuiCoverage, auditRunbookLabels } from '../gui_coverage.mjs';
 import { SETTINGS_CONTROL_PLAN } from '../scenarios/settings_control_plan.mjs';
 import { scenarioIds } from '../scenario_registry.mjs';
 
@@ -26,6 +28,35 @@ test('coverage audit detects additions, removals, empty criteria and duplicate c
   assert.deepEqual(audit.unknown_actions, ['retired']);
   assert.deepEqual(audit.duplicate_cases, ['C01']);
   assert.deepEqual(audit.incomplete_cases, ['C01']);
+});
+
+// Screen text comes from the frontend and from Rust projections. Test files are
+// left out so a label kept alive only by an old assertion still counts as gone.
+async function productText() {
+  const repository = fileURLToPath(new URL('../../../', import.meta.url));
+  const files = [];
+  async function walk(directory, extensions) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) { if (!['node_modules', 'dist', 'test', 'tests'].includes(entry.name)) await walk(full, extensions); }
+      else if (extensions.some(extension => entry.name.endsWith(extension)) && !/tests?\.rs$/.test(entry.name)) files.push(full);
+    }
+  }
+  await walk(path.join(repository, 'ui/desktop-web/src'), ['.ts', '.html', '.json']);
+  await walk(path.join(repository, 'src'), ['.rs']);
+  return (await Promise.all(files.map(file => readFile(file, 'utf8')))).join('\n');
+}
+
+test('screen text quoted in GUI runbook cases is still shown by the product', async () => {
+  const audit = auditRunbookLabels(await readFile(new URL('../MANUAL_GUI_COVERAGE.md', import.meta.url), 'utf8'), await productText());
+  assert.deepEqual(audit.missing_labels, [], 'update the expected result to the current screen text');
+  assert.deepEqual(audit.retired_labels_present, [], 'a retired label is shown again');
+});
+
+test('label audit separates current, missing and retired screen text', () => {
+  const doc = '| S01 | `a` | idle | 「保存」を押す | 旧「配信」が出ない |\n| S02 | `b` | idle | 「削除」を押す | 「完了」 |\n本文の「対象外」';
+  assert.deepEqual(auditRunbookLabels(doc, 'button 保存 / 配信 / 完了'),
+    { missing_labels: ['S02: 削除'], retired_labels_present: ['S01: 配信'] });
 });
 
 test('runbook automation references identify current scenarios', async () => {
