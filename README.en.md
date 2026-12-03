@@ -16,7 +16,7 @@
 
 <p align="center"><img src="logo/moyai-screenshot-sample.jpg" alt="moyAI Desktop screenshot" width="920"></p>
 
-<p align="center">Desktop 3.0.3 startup screen.</p>
+<p align="center">Desktop 3.2.1 LYNX: a finished task and its change diff in a file tab of the right pane.</p>
 
 ## What Is moyAI?
 

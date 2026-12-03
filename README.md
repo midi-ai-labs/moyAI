@@ -16,7 +16,7 @@
 
 <p align="center"><img src="logo/moyai-screenshot-sample.jpg" alt="moyAI Desktop screenshot" width="920"></p>
 
-<p align="center">Desktop 3.0.3の起動画面</p>
+<p align="center">Desktop 3.2.1 LYNX：作業の結果と、右ペインのファイルタブで開いた変更差分</p>
 
 ## moyAI（もやい）とは
 
