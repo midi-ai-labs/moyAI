@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="README.md">日本語</a> ·
-  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.2.0">Download v3.2.0</a> ·
+  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.2.1">Download v3.2.1</a> ·
   <a href="https://github.com/midi-ai-labs/moyAI-Hub">moyAI Hub</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#license">License</a>
@@ -22,7 +22,7 @@
 
 moyAI is a Rust coding agent with Desktop, CLI and TUI interfaces. It connects to an external OpenAI-compatible LLM server, reads projects, edits files, runs commands and records conversations and results. It does not start, stop or download the LLM server or its models.
 
-**moyAI Desktop v3.2.0 LYNX** installs, upgrades and uninstalls with Windows Installer (MSI). It also adds file tabs and change diffs in the right pane, Mermaid diagrams in Markdown, and update preparation that waits for running work before exiting. The MSI requires WebView2. See the [3.2.0 release notes](docs/release/v3.2.0.md).
+**moyAI Desktop v3.2.1 LYNX** fixes how 3.2.0 shows conversation status, folders and other screen text. It installs, upgrades and uninstalls with Windows Installer (MSI). File tabs and change diffs in the right pane, Mermaid diagrams in Markdown, and update preparation that waits for running work before exiting were added in 3.2.0. The MSI requires WebView2. See the [3.2.1 release notes](docs/release/v3.2.1.md).
 
 ## Desktop and Hub
 
@@ -50,9 +50,9 @@ Security review uses original guidance informed by OWASP, a built-in Skill, and 
 
 ## Quick Start
 
-For the 3.2.0 Windows package:
+For the 3.2.1 Windows package:
 
-1. Open `moyAI-3.2.0-x64.msi` and follow the installer. Approve the administrator prompt when it appears. Select "moyAIを開く" on the final page to start **moyAI**; use the Start menu for later launches. For the ZIP package and details, see the [Windows setup guide](docs/user/windows-setup.md).
+1. Open `moyAI-3.2.1-x64.msi` and follow the installer. Approve the administrator prompt when it appears. Select "moyAIを開く" on the final page to start **moyAI**; use the Start menu for later launches. For the ZIP package and details, see the [Windows setup guide](docs/user/windows-setup.md).
 2. Choose your role in the first-use screen:
 
    | Purpose | Entry |
@@ -109,7 +109,7 @@ moyai desktop --dir /path/to/workspace
 moyai model availability --base-url http://omlx-host:8119/v1 --provider-profile openai_compatible
 ```
 
-The 3.2.0 binaries are in `%ProgramFiles%\moyAI\Desktop\app\bin\` (`app/bin/` in the extracted ZIP package). CLI, TUI and Desktop share the Rust core and user configuration. Use `moyai --help` and command-specific help for the current options.
+The 3.2.1 binaries are in `%ProgramFiles%\moyAI\Desktop\app\bin\` (`app/bin/` in the extracted ZIP package). CLI, TUI and Desktop share the Rust core and user configuration. Use `moyai --help` and command-specific help for the current options.
 
 On Windows, Run and TUI use the installed sandbox helper without startup UAC. Help, version and metadata-only commands do not start the helper.
 

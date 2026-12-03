@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "moyai"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "assert_cmd",
  "async-trait",

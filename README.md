@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="README.en.md">English</a> ·
-  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.2.0">ダウンロード v3.2.0</a> ·
+  <a href="https://github.com/midi-ai-labs/moyAI/releases/tag/v3.2.1">ダウンロード v3.2.1</a> ·
   <a href="https://github.com/midi-ai-labs/moyAI-Hub">moyAI Hub</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#license">ライセンス</a>
@@ -22,7 +22,7 @@
 
 moyAIは、Desktop・CLI・TUIから使えるRust製のコーディングエージェントです。外部のOpenAI互換LLMサーバーへ接続し、プロジェクトを調べ、ファイルを編集し、コマンドを実行します。会話と成果も保存します。LLMサーバーやモデルの起動・終了・ダウンロードは行いません。
 
-**moyAI Desktop v3.2.0 LYNX** は、Windows Installer（MSI）で導入・更新・削除できます。右ペインのファイルタブと変更差分、Markdown内のMermaid図の表示、仕事の完了を待って終了する「更新の準備」も追加しました。MSIにはWebView2が必要です。[3.2.0の変更点](docs/release/v3.2.0.md)を参照してください。
+**moyAI Desktop v3.2.1 LYNX** は、会話の状態やフォルダーの表示など、3.2.0の画面の表示を修正した版です。Windows Installer（MSI）で導入・更新・削除できます。右ペインのファイルタブと変更差分、Markdown内のMermaid図の表示、仕事の完了を待って終了する「更新の準備」は3.2.0で追加しました。MSIにはWebView2が必要です。[3.2.1の変更点](docs/release/v3.2.1.md)を参照してください。
 
 ## DesktopとHub
 
@@ -50,9 +50,9 @@ moyAIは、Desktop・CLI・TUIから使えるRust製のコーディングエー�
 
 ## Quick Start
 
-3.2.0のWindows配布物では、次の順に進みます。
+3.2.1のWindows配布物では、次の順に進みます。
 
-1. `moyAI-3.2.0-x64.msi` を開き、画面の案内に従ってインストールします。途中で管理者承認を求められます。完了画面の「moyAIを開く」を選ぶと **moyAI** が起動します。次回からはスタートメニューで開きます。ZIP版を使う場合や詳しい手順は、[Windows導入手順](docs/user/windows-setup.md)を参照してください。
+1. `moyAI-3.2.1-x64.msi` を開き、画面の案内に従ってインストールします。途中で管理者承認を求められます。完了画面の「moyAIを開く」を選ぶと **moyAI** が起動します。次回からはスタートメニューで開きます。ZIP版を使う場合や詳しい手順は、[Windows導入手順](docs/user/windows-setup.md)を参照してください。
 2. 初回画面で目的を選びます。
 
    | 目的 | 選ぶ項目 |
@@ -105,7 +105,7 @@ moyai desktop --dir /path/to/workspace
 moyai model availability --base-url http://omlx-host:8119/v1 --provider-profile openai_compatible
 ```
 
-3.2.0の実行ファイルは、導入先の `%ProgramFiles%\moyAI\Desktop\app\bin\`（ZIP版は展開先の `app/bin/`）にあります。CLI・TUI・DesktopはRustの共通実装と利用者設定を使います。引数の詳細は `moyai --help` と各コマンドのヘルプで確認してください。
+3.2.1の実行ファイルは、導入先の `%ProgramFiles%\moyAI\Desktop\app\bin\`（ZIP版は展開先の `app/bin/`）にあります。CLI・TUI・DesktopはRustの共通実装と利用者設定を使います。引数の詳細は `moyai --help` と各コマンドのヘルプで確認してください。
 
 WindowsのRunとTUIは、導入済みsandbox helperを使い、起動時のUACは不要です。help・versionや実行を始めないmetadata commandではsandbox helperを起動しません。
 
