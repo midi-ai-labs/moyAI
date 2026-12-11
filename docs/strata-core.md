@@ -4,6 +4,8 @@
 
 Windows用検査器には `Init`、`Std`、`Lean` を収録する。LakeやMathlibに依存するプロジェクトのビルドは対象外となる。
 
+既設のHiGHSコマンドと、ロックファイルに一致するPuLPが見つかった作業フォルダーでは、通常の環境情報にPuLPの公開APIの使い方も載る。実際に使えるアダプターは `pulp.listSolvers(onlyAvailable=True)` で確認できる。求解の実行は従来のシェル権限で行う。
+
 ```strata
 program Core;
 procedure Copy(input : bool, out result : bool)

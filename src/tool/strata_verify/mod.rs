@@ -185,7 +185,7 @@ impl Tool for StrataVerifyTool {
         ToolSpec {
             name: ToolName::StrataVerify,
             effect: ToolEffectPolicy::read(),
-            description: "Check Boolean rules by exhaustive Rust evaluation. The checker_summary names the engines that actually ran; Lean can be skipped or inconclusive. A witness is a model possibility. For particular records submit references and only known inputs in observations. Both truth values are tested over compatible completions. Undetermined records need source evidence. Use ASCII names and labels; end procedures with `};`. No integers, loops or calls.",
+            description: "Check Boolean rules by exhaustive Rust evaluation. The checker_summary names the engines that actually ran; Lean can be skipped or inconclusive. A witness is a model possibility. For particular records submit references and only known inputs in observations. Both truth values are tested over compatible completions. Undetermined records need source evidence. If no compatible case reaches an assertion, it gives no verdict on that record. Use ASCII names and labels; end procedures with `};`. No integers, loops or calls.",
             input_schema: json!({"type":"object","properties":{
                 "source":{"type":"string","description":"Complete program Core; source with structured Boolean procedures, contracts, assignments, if, havoc, assume/assert/cover.","examples":[CORE_EXAMPLE],"maxLength":syntax::MAX_BYTES},
                 "mode":{"type":"string","enum":["deductive","bugFinding","bugFindingAssumingCompleteSpec"],"description":"Severity policy; defaults to deductive."},

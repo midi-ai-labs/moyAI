@@ -12,13 +12,28 @@ use crate::workspace::{AccessKind, PathGuard, Workspace};
 pub struct ProjectTools {
     commands_on_shell_path: Vec<String>,
     locked_packages_with_local_metadata: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    python_cli_usage: Option<String>,
     named_lean_checker: Option<std::path::PathBuf>,
+}
+
+fn python_cli_usage(commands: &[String], packages: &[String]) -> Option<String> {
+    const USAGE: &str = "Check pulp.listSolvers(onlyAvailable=True) in the project interpreter. \
+        If it lists HiGHS_CMD, use pulp.HiGHS_CMD(msg=False) for the HiGHS executable. \
+        A successful solve confirms execution.";
+    let highs = commands.iter().any(|name| name == "highs");
+    let pulp = packages.iter().any(|entry| {
+        entry
+            .split_once(' ')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case("pulp"))
+    });
+    (highs && pulp).then(|| USAGE.to_owned())
 }
 
 impl ProjectTools {
     pub(super) fn discover(workspace: &Workspace, shell: &ShellConfig) -> Self {
         let environment = captured_process_environment(shell);
-        let commands_on_shell_path = ["uv", "python", "highs"]
+        let commands_on_shell_path: Vec<_> = ["uv", "python", "highs"]
             .into_iter()
             .filter(|name| {
                 ResolvedExecutable::discover_shell_from_captured_search_path(
@@ -30,9 +45,14 @@ impl ProjectTools {
             })
             .map(str::to_owned)
             .collect();
+        let locked_packages_with_local_metadata = local_packages(workspace);
         Self {
+            python_cli_usage: python_cli_usage(
+                &commands_on_shell_path,
+                &locked_packages_with_local_metadata,
+            ),
             commands_on_shell_path,
-            locked_packages_with_local_metadata: local_packages(workspace),
+            locked_packages_with_local_metadata,
             named_lean_checker: crate::runtime::lean::named_checker(),
         }
     }
@@ -95,4 +115,18 @@ fn local_packages(workspace: &Workspace) -> Vec<String> {
         }
     }
     installed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::python_cli_usage;
+
+    #[test]
+    fn cli_usage_requires_both_a_local_package_and_its_command() {
+        let highs = ["highs".to_owned()];
+        let pulp = ["PuLP 3.3.0".to_owned()];
+        assert!(python_cli_usage(&[], &pulp).is_none());
+        assert!(python_cli_usage(&highs, &["pulp_utils 1.0".to_owned()]).is_none());
+        assert!(python_cli_usage(&highs, &pulp).is_some());
+    }
 }

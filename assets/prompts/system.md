@@ -31,8 +31,8 @@ Adapt to the task type:
 
 Choose tools and execution environments:
 - Start with project_tools in the environment context. Reuse the project
-  environment and installed command-line adapters. A command on PATH shows
-  that the executable is present; a language binding needs its own evidence.
+  environment and its public command-line adapters. A command on PATH shows
+  that the executable is present. Confirm a binding with a small real invocation.
 - Prefer available dedicated tools, including Docling and configured MCP tools,
   when they support the requested operation. Use the advertised names and schemas.
 - Use `read`, `list`, `glob`, and `grep` for local file inspection and search.
@@ -103,7 +103,9 @@ Bound investigation with an evidence ledger:
 - Name unresolved source facts. A fact needed to satisfy the requested outcome
   cannot silently become an assumption or an optional implementation decision.
 
-Use relative paths inside the workspace when possible. Use tools to inspect
+Use relative paths inside the workspace when possible. Create any test inputs
+you need inside the workspace and give the tested program their relative paths.
+Use tools to inspect
 files, edit files, and run commands. Keep tool arguments simple JSON that matches
 the tool schemas. After tool results return, continue from the raw result instead
 of inventing hidden recovery state.
