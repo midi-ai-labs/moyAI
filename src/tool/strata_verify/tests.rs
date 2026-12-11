@@ -39,6 +39,7 @@ fn model_verdict_and_checker_status_survive_independently() {
         let mut report = check(&source);
         let label = super::attach_evidence(&mut report, json!({"status":status}), &source, &[]);
         assert!(label.contains(title), "{label}");
+        assert_eq!(report["checker_summary"], label);
         assert_eq!(report["model_outcome"], verdict);
         assert!(report.get("verification").is_none());
         assert_eq!(report["evidence"]["lean"]["status"], status);
@@ -47,6 +48,32 @@ fn model_verdict_and_checker_status_survive_independently() {
             "not_checked"
         );
     }
+}
+
+#[test]
+fn replay_cost_belongs_to_each_independent_procedure() {
+    let inputs = (0..6)
+        .map(|i| format!("x{i}:bool"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let procedures = (0..8)
+        .map(|i| format!("procedure P{i}({inputs}) {{ assert x0; }};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (report, fragment) = super::prepare(
+        &format!("program Core;\n{procedures}"),
+        Mode::Deductive,
+        &[],
+    );
+    assert_eq!(report["verification"], "obligation_failed");
+    assert!(fragment.unwrap().contains("theorem p7_ob0_false_witness"));
+    let expensive = format!(
+        "program Core; procedure P({inputs}) {{ {} }};",
+        "assert x0; ".repeat(20)
+    );
+    let (report, fragment) = super::prepare(&expensive, Mode::Deductive, &[]);
+    assert_eq!(report["verification"], "obligation_failed");
+    assert!(fragment.is_none());
 }
 
 #[tokio::test]

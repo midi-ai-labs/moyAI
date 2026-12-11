@@ -542,9 +542,10 @@ pub(super) fn verify(
             })?;
         compiled.push(Compiled::build(p, &mut original_counters, Some(record))?);
     }
-    let (mut work, mut checks) = (0, 0);
+    let (mut work, mut checks, mut replay_work) = (0, 0, 0);
     for c in &compiled {
-        work += c.work();
+        let procedure_work = c.work();
+        work += procedure_work;
         checks += c.checks.len();
         if work > MAX_WORK || checks > MAX_CHECKS {
             return Err(c.at.issue(
@@ -553,9 +554,10 @@ pub(super) fn verify(
                 "program exceeds the total work or 32-obligation budget",
             ));
         }
+        // Each theorem evaluates only its own procedure's instruction list.
+        replay_work += procedure_work * c.checks.len();
     }
-    // The Lean replay evaluates the whole instruction list for each obligation.
-    let mut replay = (checks > 0 && work * checks <= 60_000).then(String::new);
+    let mut replay = (checks > 0 && replay_work <= 60_000).then(String::new);
     let mut reports = Vec::with_capacity(compiled.len());
     for (i, c) in compiled.into_iter().enumerate() {
         if let Some(text) = &mut replay {

@@ -172,7 +172,9 @@ fn attach_evidence(
         "observation_sha256":lean::digest(&serde_json::to_string(observations).expect("serializable observations")),
         "record_input_correspondence":"caller_supplied_not_independently_verified",
         "rust_exhaustive":native,"lean":checked,"source_correspondence":"not_checked","implementation_execution":"not_checked"});
-    format!("{engine} ({verdict})")
+    let summary = format!("{engine} ({verdict})");
+    report["checker_summary"] = json!(summary);
+    summary
 }
 
 pub(crate) struct StrataVerifyTool;
@@ -183,7 +185,7 @@ impl Tool for StrataVerifyTool {
         ToolSpec {
             name: ToolName::StrataVerify,
             effect: ToolEffectPolicy::read(),
-            description: "Check Boolean rules with Lean and Rust. A model witness is a possibility. To assess particular records, submit their references and only their known inputs in observations. The checker tests both truth values over all compatible completions. An undetermined record needs source evidence. Use ASCII names and labels; end procedures with `};`. No integers, loops or calls.",
+            description: "Check Boolean rules by exhaustive Rust evaluation. The checker_summary names the engines that actually ran; Lean can be skipped or inconclusive. A witness is a model possibility. For particular records submit references and only known inputs in observations. Both truth values are tested over compatible completions. Undetermined records need source evidence. Use ASCII names and labels; end procedures with `};`. No integers, loops or calls.",
             input_schema: json!({"type":"object","properties":{
                 "source":{"type":"string","description":"Complete program Core; source with structured Boolean procedures, contracts, assignments, if, havoc, assume/assert/cover.","examples":[CORE_EXAMPLE],"maxLength":syntax::MAX_BYTES},
                 "mode":{"type":"string","enum":["deductive","bugFinding","bugFindingAssumingCompleteSpec"],"description":"Severity policy; defaults to deductive."},

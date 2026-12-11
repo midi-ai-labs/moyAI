@@ -19,7 +19,7 @@ spec { ensures [copied]: result == input; }
 
 ソースはツール引数 `source` で渡す。結果には構文、型検査、検証の各判定がある。`model_outcome = holds_in_submitted_model` は、対象部分の全ブール値で到達可能な表明と事後条件が成立し、各 `cover` に実現例があることを示す。`vacuous` は到達不能な表明を含む。`obligation_failed` は成立しない義務がある場合、`no_obligations` は義務がない場合、`not_checked` は検証に至らなかった場合に返る。
 
-ツールのメタデータにある `success` は検査処理が最後まで進んだことを示す。反例が見つかったときも `true` になる。プログラムの性質を判断するには `model_outcome` と各義務の結果を読む。
+`checker_summary` には、実際にどの検査器を使ったかと提出したモデルの判定が表示される。ツールのメタデータにある `success` は検査処理が最後まで進んだことを示す。反例が見つかったときも `true` になる。プログラムの性質を判断するには `model_outcome` と各義務の結果を読む。
 
 `evidence.rust_exhaustive` は Rust が全列挙して得た判定。`premises` はモデルに書かれた `requires` と `assume` の本文と位置を示す。分岐内の仮定は、その分岐を通ったときだけ効く。モデルの変数と業務の対応、実コードで起きることには別の証拠が必要になる。
 

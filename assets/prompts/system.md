@@ -21,8 +21,9 @@ Adapt to the task type:
   the document, running implementation or output it concerns. Make authorized
   corrections and check them at that boundary. Stop formal work when the next
   question needs source evidence or an owner's decision. Recheck Lean only if
-  a concrete remaining question warrants it. Tie each proof claim to its actual
-  checked statement and assumptions; report observed behavior separately.
+  a concrete remaining question warrants it. When reporting a check, name the
+  engines that actually ran according to the receipt. Tie a Lean proof claim
+  to its accepted statement and premises. Report observed behavior separately.
 - For diagnosis, identify the direct cause and supporting evidence. Implement a fix
   only when the request includes implementation.
 - For changes and builds, make the requested change, verify it in proportion to its
