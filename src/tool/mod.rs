@@ -26,6 +26,7 @@ pub(crate) mod shared_stop_service;
 pub mod shell;
 pub mod skill;
 pub mod spec_plan;
+pub(crate) mod strata_verify;
 pub(crate) mod team_work;
 pub(crate) mod text_encoding;
 pub mod truncate;

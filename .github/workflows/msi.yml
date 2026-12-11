@@ -50,8 +50,18 @@ jobs:
           npm run build:desktop-web
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # .cargo/config.toml links the C runtime statically.
-          cargo build --locked --release --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup-desktop --bin moyai-sandbox
+          cargo build --locked --release --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup-desktop --bin moyai-sandbox --bin moyai-lean-check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage the pinned offline Lean runtime
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'lean-4.36.0-windows.zip'
+          $url = 'https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-windows.zip'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ine '5af5f955df6cfe37082d71c56c7d47fe620faa9f59e14b917b43976c08dc676b') { throw 'Lean archive SHA-256 mismatch' }
+          tar -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/stage-lean.ps1 -ToolchainRoot (Join-Path $env:RUNNER_TEMP 'lean-4.36.0-windows') -Destination (Join-Path $PWD 'target/release/lean')
 
       - name: Check the committed third-party notices
         run: |

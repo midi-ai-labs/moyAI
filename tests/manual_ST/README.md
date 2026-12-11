@@ -26,6 +26,8 @@ Program Filesへ製品別に導入したDesktop/HubのCase5は、runnerの `--pa
 - `case5_2`: long-context調査・設計・実装のStage 1〜3、app再起動後の回帰修正を行うStage 4、同じownerのSide Chatから長い履歴を問い合わせるStage 5。通し試験では復元を伴うStage 4・5を通常ケースの完了後へ分け、省略も可能にする
 - `case6`: read-only Windows system diagnostics の optional exploratory smoke
 - `case7`: Docling を使う structured-document batch smoke
+- [Case 8 月次配送計画](case8/spec.md)。通常期のツールを作成し、同じ会話で繁忙期の条件を追加する。数式や期待値は依頼に含めない。
+- [引き継ぎ資料の精査](fre-review/spec.md)。形式検証の統合を確認するとき、入力資料だけを渡して、違反が確定する記録と確認が必要な記録を区別できるか調べる。
 
 通しのManual STを行う場合は `case1 -> case2 -> case3 -> case4 -> case5 -> case5_2（Stage 1〜3）-> case6 -> case7` の順に実施し、完了後に任意のCase5_2復元試験（再起動、Stage 4・5）を行う。Case3には同じ通し試験でレビューしたCase1成果物を渡す。通常ケース間ではDesktopを再起動しない。
 

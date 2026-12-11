@@ -41,6 +41,7 @@ moyAIは、Desktop・CLI・TUIから使えるRust製のコーディングエー�
 - 「承認を求める」「代理で承認」「フルアクセス」の操作権限。前二つにはWindowsの作業フォルダー保護が適用されます。
 - 子エージェントとの分担、進捗計画、長い会話の圧縮、Markdownへの会話保存。
 - プロジェクト内の指示・Skills、外部HTTP MCPツール、文書処理用Doclingとの接続。
+- 仕様を精査するとき、moyAIは必要に応じてLeanを使います。モデルの反例、資料だけでは決められない条件、実装での確認結果を区別できます。[形式検証の範囲](docs/strata-core.md)
 - Hubで許可した複数PCを使うプロジェクト。左のプロジェクト一覧に `Hub` 印で表示し、いつもの入力欄から依頼します。AIはプロジェクト内で許可された実行PCを選択できます。
 - Desktop画面と独立して仕事を実行するWindows Runner。共有の会話・入力・公開した成果はHubへ保存します。
 
@@ -164,7 +165,8 @@ Windows Installerの導入用パッケージは、WiX v7（.NET SDK 8以降と `
 ```powershell
 npm ci
 npm run build:desktop-web
-cargo build --locked --release --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup-desktop --bin moyai-sandbox
+cargo build --locked --release --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup-desktop --bin moyai-sandbox --bin moyai-lean-check
+.\scripts\stage-lean.ps1 -Destination .\target\release\lean
 dotnet build installer/moyAI.wixproj -c Release -t:Rebuild
 ```
 

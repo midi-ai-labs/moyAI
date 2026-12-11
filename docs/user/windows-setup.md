@@ -232,8 +232,16 @@ $releaseVersion = (Get-Content .\package.json -Raw -Encoding UTF8 | ConvertFrom-
 
 既設の社内ランタイムを前提にする場合は、明示的に `-RuntimeMode Installed` を使います。これはランタイムがない新PCで動くという証拠にはなりません。どちらも開発用Rust・Nodeを利用先へ要求しません。
 
+形式検証用のLean 4.36.0は、どちらのZIP方式でもMSIでも `app/bin/lean` に入ります。利用先でelanを設定する手順はありません。ビルド担当者は公式Windows x64版を用意します。ZIPでは `-LeanToolchainPath`、MSIでは `scripts/stage-lean.ps1 -ToolchainRoot <展開先> -Destination .\target\release\lean` で指定できます。ステージングとMSIビルドでは、実行ファイル、ライブラリ、付属ライセンスの内容を固定版と照合します。[検査結果の読み方](../strata-core.md)
+
 Desktopの配布スクリプトはDesktop専用のZIPを作り、Hub本体・Hub用Setup・Hub用cleanupを含めません。HubはmoyAI-Hubリポジトリーの `scripts/package-release.py` で別に作成します。DesktopのHub接続機能と、旧同梱版の導入記録を読む互換性は保持します。両製品の組合せ試験では、独立した配布物の実行ファイルを指定してください。
 
 GUI suiteの結果はZIP内の `docs/release/gui-release-suite.json` にコピーします。live LLMを使うManual STは任意です。実施した場合は `-ManualGuiStResultsPath` で結果文書を渡すと、ZIP内の `docs/release/manual-gui-st-results.md` に添付します。公開用の入力には、秘密情報・本人の履歴・内部IPを含まない専用の結果文書を使ってください。ZIP外のmanifestにある `artifacts` と各記録の `results_file` はmanifestからの相対参照です。`package_copy` は展開した製品rootからの相対参照です。
 
 未公開の診断packageのみ `-SkipReleaseGate` で試験の確認を省略できます。同梱資材の存在・x64形式・checksumの検査はfresh PCの実行証拠ではありません。実ランタイムを用いた新PC導入、実Desktop、別配布のHub、最初の仕事、更新後の保持を別途確認します。package manifestの `fresh_pc_verified` は、このスクリプトだけでは常に `false` です。
+
+### Leanの配布元と再配布用の資材
+
+同梱版の原本は [Lean 4.36.0 Windows x64](https://github.com/leanprover/lean4/releases/tag/v4.36.0)、対応するLeanソースは [611c117b](https://github.com/leanprover/lean4/tree/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9) にある。検査用に抽出したファイルの内容は変更していない。インストール後も `app/bin/lean/LICENSE` と `LICENSES` を読める。moyAIとLeanの間は別プロセスの呼び出しである。
+
+社外向けの媒体を作るときは、配布するLeanバイナリに含まれるGMP 6.3.0について、対応するソースと、受領者がライブラリを変更して再リンクできる資材・条件を用意する。内部試験のMSIには動作用のファイルと上流のライセンス本文を収録した。ライセンス本文を収録したことだけで、社外再配布の条件がそろったとは判断しない。[公式の同梱ライセンス](https://github.com/leanprover/lean4/blob/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9/LICENSES)・[GNU LGPL v3 第4節](https://www.gnu.org/licenses/lgpl-3.0.html#section4)

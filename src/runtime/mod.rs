@@ -4,6 +4,7 @@ pub mod cancel;
 pub mod clock;
 mod compaction_diagnostics;
 pub mod event_bus;
+pub mod lean;
 mod local_task_executor;
 pub(crate) mod resource_admission;
 #[cfg(windows)]

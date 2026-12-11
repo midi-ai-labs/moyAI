@@ -10,6 +10,7 @@
   [string]$RuntimeMode = 'Bundled',
   [string]$WebView2FixedRuntimePath = '',
   [string]$VcRuntimePath = '',
+  [string]$LeanToolchainPath = (Join-Path $env:USERPROFILE '.elan\toolchains\leanprover--lean4---v4.36.0'),
   [switch]$SkipReleaseGate,
   [switch]$SkipBuild,
   [switch]$AllowDirtySource
@@ -90,7 +91,7 @@ function Assert-ReleaseNotesIdentity([string]$Content, [string]$Version, [string
 
 # Runs the release GUI suite against the Desktop binary this package ships. The
 # suite runs the real window, so no other moyAI Desktop may be running.
-function Invoke-ReleaseGuiSuite([string]$RepoRoot, [string]$DesktopExe, [string]$ArtifactParent) {
+function Invoke-ReleaseGuiSuite([string]$RepoRoot, [string]$DesktopExe, [string]$ArtifactParent, [string]$LeanToolchainPath) {
   New-Item -ItemType Directory -Force -Path $ArtifactParent | Out-Null
   # Desktop starts only when the helper beside it has the installed service's bytes. A
   # local build differs from the installed MSI build, so the suite runs the same Desktop
@@ -103,13 +104,15 @@ function Invoke-ReleaseGuiSuite([string]$RepoRoot, [string]$DesktopExe, [string]
       (Get-FileHash -LiteralPath $installedHelper -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $builtHelper -Algorithm SHA256).Hash) {
     $layout = Join-Path $ArtifactParent 'installed-helper-layout'
     New-Item -ItemType Directory -Force -Path $layout | Out-Null
-    foreach ($name in @('moyai-desktop.exe', 'moyai.exe', 'moyai-runner.exe', 'moyai-cleanup-desktop.exe')) {
+    foreach ($name in @('moyai-desktop.exe', 'moyai.exe', 'moyai-runner.exe', 'moyai-cleanup-desktop.exe', 'moyai-lean-check.exe')) {
       Copy-RequiredFile (Join-Path (Split-Path -Parent $DesktopExe) $name) (Join-Path $layout $name)
     }
     Copy-RequiredFile $installedHelper (Join-Path $layout 'moyai-sandbox.exe')
     $suiteExe = Join-Path $layout 'moyai-desktop.exe'
     Write-Warning "The built sandbox helper differs from the installed service. The release GUI suite runs the shipped Desktop beside a copy of the installed helper: $layout"
   }
+  $suiteLean = Join-Path (Split-Path -Parent $suiteExe) 'lean'
+  & (Join-Path $RepoRoot 'scripts\stage-lean.ps1') -ToolchainRoot $LeanToolchainPath -Destination $suiteLean
   & node (Join-Path $RepoRoot "tests\desktop_e2e\run_suite.mjs") --suite release --binary $suiteExe --artifact-parent $ArtifactParent | Out-Host
   $suiteExit = $LASTEXITCODE
   $roots = @(Get-ChildItem -LiteralPath $ArtifactParent -Directory -Filter "suite-*")
@@ -291,7 +294,7 @@ try {
     # home folder to "~" so the published binaries do not carry the Windows user name.
     # Cargo appends this array to the rustflags in .cargo/config.toml.
     $homePathRemap = "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~']"
-    cargo build --release --config $homePathRemap --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup --bin moyai-cleanup-desktop --bin moyai-sandbox
+    cargo build --locked --release --config $homePathRemap --bin moyai --bin moyai-desktop --bin moyai-runner --bin moyai-cleanup --bin moyai-cleanup-desktop --bin moyai-sandbox --bin moyai-lean-check
     if ($LASTEXITCODE -ne 0) {
       throw "Rust release build failed with exit code $LASTEXITCODE"
     }
@@ -365,7 +368,7 @@ try {
   if (-not $SkipReleaseGate) {
     $guiParent = Assert-ReleaseOutputPath $OutputRoot (Join-Path $OutputRoot "$releaseName.gui") "release GUI suite evidence"
     Remove-ReleaseOutputDirectory $OutputRoot $guiParent "release GUI suite evidence"
-    $guiSuite = Invoke-ReleaseGuiSuite $repoRoot $desktopExe $guiParent
+    $guiSuite = Invoke-ReleaseGuiSuite $repoRoot $desktopExe $guiParent $LeanToolchainPath
   }
 
   Remove-ReleaseOutputDirectory $OutputRoot $releaseRoot "release directory"
@@ -375,6 +378,8 @@ try {
   New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
 
   Copy-RequiredFile $cliExe (Join-Path $releaseRoot "app\bin\moyai.exe")
+  Copy-RequiredFile (Join-Path $repoRoot 'target\release\moyai-lean-check.exe') (Join-Path $releaseRoot 'app\bin\moyai-lean-check.exe')
+  & (Join-Path $repoRoot 'scripts\stage-lean.ps1') -ToolchainRoot $LeanToolchainPath -Destination (Join-Path $releaseRoot 'app\bin\lean')
   Copy-RequiredFile $desktopExe (Join-Path $releaseRoot "app\bin\moyai-desktop.exe")
   Copy-RequiredFile $runnerExe (Join-Path $releaseRoot "app\bin\moyai-runner.exe")
   Copy-RequiredFile $sandboxExe (Join-Path $releaseRoot "app\bin\moyai-sandbox.exe")
@@ -404,6 +409,7 @@ try {
   Copy-RequiredFile (Join-Path $repoRoot "README.ja.md") (Join-Path $releaseRoot "README.ja.md")
   Copy-RequiredFile (Join-Path $repoRoot "LICENSE") (Join-Path $releaseRoot "LICENSE")
   Copy-RequiredFile (Join-Path $repoRoot "config.example.toml") (Join-Path $releaseRoot "config.example.toml")
+  Copy-RequiredFile (Join-Path $repoRoot 'docs\strata-core.md') (Join-Path $releaseRoot 'docs\strata-core.md')
   Copy-MoyaiReleaseGuides $repoRoot $releaseRoot '' '' $commit
   foreach ($runnerGuide in @('runner-local.md', 'runner-shared.md', 'shared-work-desktop.md', 'desktop-first-use.md', 'hub-device-network-guide.md', 'hub-integration.md', 'mcp-history-guide.md', 'managed-shell-guide.md')) {
     Copy-RequiredFile (Join-Path $repoRoot "docs\$runnerGuide") (Join-Path $releaseRoot "docs\$runnerGuide")
@@ -433,6 +439,7 @@ try {
     components = [ordered]@{ Desktop = [ordered]@{ version = $Version } }
     machine_sandbox = [ordered]@{ service='MoyAISandbox'; setup='scripts/Setup-Sandbox.ps1' }
     runtime = [ordered]@{
+      lean = '4.36.0'
       webview2 = if ($RuntimeMode -eq 'Bundled') { 'bundled-fixed' } else { 'system-installed' }
       visual_cpp = if ($RuntimeMode -eq 'Bundled') { 'app-local' } else { 'system-installed' }
     }

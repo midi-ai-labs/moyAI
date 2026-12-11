@@ -28,6 +28,53 @@ use crate::tool::context::ToolServices;
 use crate::tool::truncate::ToolTruncator;
 use crate::workspace::WorkspaceDiscovery;
 
+#[tokio::test]
+async fn strata_verify_round_trips_through_the_builtin_agent_tool() {
+    let arguments = serde_json::json!({"source":"program Core; procedure Check(x : bool) { assert [flag]: x; };"});
+    let run = run_scripted(
+        ResolvedConfig::default(),
+        vec![
+            ScriptedResponse {
+                events: vec![
+                    LlmEvent::ToolCallStart {
+                        call_id: "verify".into(),
+                        tool_name: "strata_verify".into(),
+                    },
+                    LlmEvent::ToolCallArgsDelta {
+                        call_id: "verify".into(),
+                        delta: arguments.to_string(),
+                    },
+                ],
+                finish_reason: FinishReason::ToolCall,
+            },
+            ScriptedResponse {
+                events: vec![LlmEvent::TextDelta("Checked.".into())],
+                finish_reason: FinishReason::Stop,
+            },
+        ],
+    )
+    .await
+    .expect("agent run");
+    run.summary.expect("completed");
+    assert!(
+        request_tool_names(&run.requests[0])
+            .iter()
+            .any(|name| name == "strata_verify")
+    );
+    let result = run.requests[1]
+        .messages
+        .iter()
+        .find_map(|msg| match msg {
+            ModelMessage::Tool {
+                tool_name, result, ..
+            } if tool_name == "strata_verify" => Some(result),
+            _ => None,
+        })
+        .expect("native verification returned to the provider");
+    assert!(result.contains("obligation_failed") && result.contains("falsifying_choice_values"));
+    assert!(run.confirmations.is_empty());
+}
+
 #[test]
 fn merged_tool_metadata_preserves_an_explicit_handler_outcome() {
     for (tool_metadata, expected) in [

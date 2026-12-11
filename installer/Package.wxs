@@ -46,7 +46,9 @@
       <Directory Id="MoyaiFolder" Name="moyAI">
         <Directory Id="INSTALLFOLDER" Name="Desktop">
           <Directory Id="AppFolder" Name="app">
-            <Directory Id="BinFolder" Name="bin" />
+            <Directory Id="BinFolder" Name="bin">
+              <Directory Id="LeanFolder" Name="lean" />
+            </Directory>
             <Directory Id="MaintenanceFolder" Name="maintenance" />
           </Directory>
         </Directory>
@@ -84,6 +86,10 @@
     </ComponentGroup>
 
     <ComponentGroup Id="DesktopFiles">
+      <Files Include="$(var.LeanPayloadDir)\**" Directory="LeanFolder" />
+      <Component Id="NamedLeanChecker" Directory="BinFolder" Bitness="always64">
+        <File Id="LeanCheckerExe" Source="$(var.DesktopBinDir)\moyai-lean-check.exe" KeyPath="yes" />
+      </Component>
       <Component Id="DesktopExecutable" Directory="BinFolder" Bitness="always64">
         <File Id="DesktopExe" Source="$(var.DesktopBinDir)\moyai-desktop.exe" KeyPath="yes">
           <Shortcut Id="DesktopShortcut"

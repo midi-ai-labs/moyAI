@@ -34,7 +34,7 @@ export function createManualTextCase({ id, options, specPath, stages, outputs, p
         const initial = (await observeProviderTurnSurface(driver)).projection;
         if (initial.provider_effective_profile !== "openai_compatible" || initial.provider_effective_base_url !== options.providerBaseUrl
           || initial.provider_effective_model_id !== options.model || initial.provider_effective_api_key_env !== options.apiKeyEnv
-          || Number(initial.provider_effective_context_window) !== 131072) throw new DesktopE2eError("product", `${stem}-provider-config`, "effective provider differs from explicit manual inputs", {});
+          || Number(initial.provider_effective_context_window) !== (options.contextWindow ?? 131072)) throw new DesktopE2eError("product", `${stem}-provider-config`, "effective provider differs from explicit manual inputs", {});
         await beforeStages({ context, driver, sink, options, owner, stem });
         state.live = new ManualLiveSession({ context, driver, sink, options, owner, stem, capturePaths: outputs });
         await state.live.open();

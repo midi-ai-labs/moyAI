@@ -31,6 +31,10 @@ required-features = ["tauri-desktop"]
 name = "moyai-cleanup-desktop"
 path = "src/bin/moyai-cleanup-desktop.rs"
 
+[[bin]]
+name = "moyai-lean-check"
+path = "src/bin/lean_check/main.rs"
+
 [dependencies]
 async-trait = "0.1.89"
 axum = { version = "0.8.6", features = ["multipart"] }
