@@ -43,6 +43,17 @@ fn model_verdict_and_checker_status_survive_independently() {
         assert_eq!(report["model_outcome"], verdict);
         assert!(report.get("verification").is_none());
         assert_eq!(report["evidence"]["lean"]["status"], status);
+        let evidence = super::core_evidence(&report, Default::default()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&evidence).unwrap()["rust_exhaustive"],
+            report["evidence"]["rust_exhaustive"]
+        );
+        if status == "not_established" {
+            assert_eq!(
+                evidence.rust_exhaustive,
+                Some(crate::tool::verification::RustOutcome::Verified)
+            );
+        }
         assert_eq!(
             report["evidence"]["implementation_execution"],
             "not_checked"

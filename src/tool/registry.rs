@@ -210,7 +210,7 @@ impl ToolRegistry {
             "compact_context".to_string(),
             Arc::new(crate::tool::compact_context::CompactContextTool),
         );
-        insert_strata_verify(&mut tools);
+        insert_verification_tools(&mut tools);
         insert_goal_tools(&mut tools);
         Self {
             tools,
@@ -428,7 +428,7 @@ fn synchronize_team_tools(
 }
 
 fn insert_core_agent_tools(tools: &mut HashMap<String, Arc<dyn Tool>>) {
-    insert_strata_verify(tools);
+    insert_verification_tools(tools);
     insert_goal_tools(tools);
     tools.insert("skill".to_string(), Arc::new(crate::tool::skill::SkillTool));
     insert_security_review_tool(tools);
@@ -465,7 +465,11 @@ fn insert_core_agent_tools(tools: &mut HashMap<String, Arc<dyn Tool>>) {
     );
 }
 
-fn insert_strata_verify(tools: &mut HashMap<String, Arc<dyn Tool>>) {
+fn insert_verification_tools(tools: &mut HashMap<String, Arc<dyn Tool>>) {
+    tools.insert(
+        "lean_check".into(),
+        Arc::new(crate::tool::shell::LeanCheckTool),
+    );
     tools.insert(
         "strata_verify".into(),
         Arc::new(crate::tool::strata_verify::StrataVerifyTool),
@@ -679,6 +683,7 @@ mod tests {
                 "glob",
                 "grep",
                 "inspect_directory",
+                "lean_check",
                 "list",
                 "read",
                 "read_history",

@@ -31,6 +31,7 @@ pub(crate) mod team_work;
 pub(crate) mod text_encoding;
 pub mod truncate;
 pub mod update_plan;
+pub(crate) mod verification;
 pub mod wait_remote_tasks;
 pub mod write;
 pub(crate) mod write_support;

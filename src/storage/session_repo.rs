@@ -14,6 +14,7 @@ mod thread_goals;
 mod tool_calls;
 mod turn_steers;
 mod turn_terminal;
+mod verification;
 #[cfg(test)]
 use agent_lifecycle::insert_deferred_agent_completion_in_transaction;
 use agent_lifecycle::{

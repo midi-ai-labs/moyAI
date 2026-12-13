@@ -77,6 +77,8 @@ fn check(args: &Args) -> Result<(bool, Value), Box<dyn std::error::Error>> {
     }
     report["compiler"] = json!(version.trim());
     fs::write(dir.join("FreSubject.lean"), &text)?;
+    report["compiler_input"] =
+        json!({"file":"FreSubject.lean","content":"verbatim_source_snapshot"});
     let (ok, diagnostic) = invoke(
         exe,
         dir,

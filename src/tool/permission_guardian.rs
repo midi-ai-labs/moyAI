@@ -26,6 +26,11 @@ pub(crate) struct PermissionRetryEffectKeys {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PermissionGuardianEvidence {
     PermissionRequest,
+    LeanCheck {
+        cwd: Utf8PathBuf,
+        executable: Utf8PathBuf,
+        arguments: Vec<String>,
+    },
     ShellExecution {
         shell_family: ShellFamily,
         cwd: Utf8PathBuf,

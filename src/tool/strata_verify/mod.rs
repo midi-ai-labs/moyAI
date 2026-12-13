@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::context::ToolContext;
 use super::registry::Tool;
+use super::verification::{Evidence, Finding, Interpretation, RecordResult, Subject};
 use super::{ToolEffectPolicy, ToolName, ToolResult, ToolSpec};
 use crate::error::ToolError;
 use semantics::{Mode, Observation, ProcedureReport, Severity};
@@ -24,6 +25,8 @@ struct Arguments {
     mode: Mode,
     #[serde(default)]
     observations: Vec<Observation>,
+    #[serde(default)]
+    interpretation: Interpretation,
 }
 
 const CORE_EXAMPLE: &str =
@@ -172,12 +175,68 @@ fn attach_evidence(
         "observation_sha256":lean::digest(&serde_json::to_string(observations).expect("serializable observations")),
         "record_input_correspondence":"caller_supplied_not_independently_verified",
         "rust_exhaustive":native,"lean":checked,"source_correspondence":"not_checked","implementation_execution":"not_checked"});
-    let summary = format!("{engine} ({verdict})");
+    let summary = format!("{engine} ({verdict})・原資料と実装の対応は未検査");
     report["checker_summary"] = json!(summary);
     summary
 }
 
 pub(crate) struct StrataVerifyTool;
+
+fn core_evidence(report: &Value, interpretation: Interpretation) -> Result<Evidence, ToolError> {
+    let original = &report["evidence"];
+    let mut e = Evidence::new(
+        Subject::SubmittedCoreModel,
+        serde_json::from_value(original["source_sha256"].clone())?,
+        serde_json::from_value(original["lean"].clone())?,
+        interpretation,
+    );
+    e.rust_exhaustive = serde_json::from_value(original["rust_exhaustive"].clone())?;
+    e.observation_sha256 = serde_json::from_value(original["observation_sha256"].clone())?;
+    e.record_input_correspondence =
+        serde_json::from_value(original["record_input_correspondence"].clone())?;
+    for p in report["procedures"].as_array().into_iter().flatten() {
+        // These are declared premises in the procedure. A conditional assume
+        // does not become an unconditional fact about every execution.
+        let premises: Vec<_> = p["premises"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| {
+                format!(
+                    "{} L{}: {}",
+                    x["kind"].as_str().unwrap_or_default(),
+                    x["at"]["line"],
+                    x["clause"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        for check in p["obligations"].as_array().into_iter().flatten() {
+            e.findings.push(Finding {
+                name: format!(
+                    "{}.{} {}",
+                    p["name"].as_str().unwrap_or_default(),
+                    check["kind"].as_str().unwrap_or_default(),
+                    check["label"].as_str().unwrap_or_default()
+                ),
+                statement: serde_json::from_value(check["clause"].clone())?,
+                status: serde_json::from_value(check["outcome"].clone())?,
+                premises: premises.clone(),
+                axioms: vec![],
+            });
+        }
+    }
+    for r in report["record_checks"].as_array().into_iter().flatten() {
+        for check in r["obligations"].as_array().into_iter().flatten() {
+            e.records.push(RecordResult {
+                procedure: serde_json::from_value(r["procedure"].clone())?,
+                reference: serde_json::from_value(r["reference"].clone())?,
+                label: serde_json::from_value(check["label"].clone())?,
+                status: serde_json::from_value(check["status"].clone())?,
+            });
+        }
+    }
+    Ok(e)
+}
 
 #[async_trait(?Send)]
 impl Tool for StrataVerifyTool {
@@ -188,6 +247,7 @@ impl Tool for StrataVerifyTool {
             description: "Check Boolean rules by exhaustive Rust evaluation. The checker_summary names the engines that actually ran; Lean can be skipped or inconclusive. A witness is a model possibility. For particular records submit references and only known inputs in observations. Both truth values are tested over compatible completions. Undetermined records need source evidence. If no compatible case reaches an assertion, it gives no verdict on that record. Use ASCII names and labels; end procedures with `};`. No integers, loops or calls.",
             input_schema: json!({"type":"object","properties":{
                 "source":{"type":"string","description":"Complete program Core; source with structured Boolean procedures, contracts, assignments, if, havoc, assume/assert/cover.","examples":[CORE_EXAMPLE],"maxLength":syntax::MAX_BYTES},
+                "interpretation": Interpretation::schema(),
                 "mode":{"type":"string","enum":["deductive","bugFinding","bugFindingAssumingCompleteSpec"],"description":"Severity policy; defaults to deductive."},
                 "observations":{"type":"array","maxItems":semantics::MAX_RECORDS,"description":"Supply these when discussing individual records. Each reference names its source. Omitted or null inputs remain unknown.","items":{
                     "type":"object","required":["reference","procedure","inputs"],"additionalProperties":false,
@@ -197,9 +257,10 @@ impl Tool for StrataVerifyTool {
                 "required":["source"],"additionalProperties":false}),
         }
     }
-    async fn execute(&self, raw: Value, _ctx: ToolContext<'_>) -> Result<ToolResult, ToolError> {
+    async fn execute(&self, raw: Value, ctx: ToolContext<'_>) -> Result<ToolResult, ToolError> {
         let a: Arguments = serde_json::from_value(raw)
             .map_err(|e| ToolError::Message(format!("invalid strata_verify arguments: {e}")))?;
+        a.interpretation.validate()?;
         let (mut report, replay) = prepare(&a.source, a.mode, &a.observations);
         let native = report["verification"].clone();
         let checked = match &replay {
@@ -211,12 +272,19 @@ impl Tool for StrataVerifyTool {
             }
         };
         let title = attach_evidence(&mut report, checked, &a.source, &a.observations);
+        let mut evidence = core_evidence(&report, a.interpretation)?;
+        evidence.bind_reads(&ctx)?;
+        report["evidence"] = json!(evidence);
+        // Detailed results below already carry the original clauses and witnesses.
+        let public = report["evidence"].as_object_mut().expect("evidence object");
+        public.remove("findings");
+        public.remove("records");
         let decision = &report["model_outcome"];
         Ok(ToolResult {
             title,
             output_text: report.to_string(),
             metadata: json!({"success":decision!="not_checked" && decision!="inconclusive",
-                "model_outcome":decision,"fragment":"core_bool_loop_free","evidence":report["evidence"],
+                "model_outcome":decision,"fragment":"core_bool_loop_free","evidence":evidence,
                 "lean_replay_fragment":replay}),
             truncated_output_path: None,
             recorded_changes: Vec::new(),

@@ -17,7 +17,7 @@ fn run(file: &Path, names: &[&str]) -> (bool, Value) {
 fn only_named_local_theorems_and_their_actual_assumptions_are_reported() {
     let case = tempfile::tempdir().unwrap();
     let file = case.path().join("My review.lean");
-    fs::write(&file, "namespace Study\naxiom premise : False\ntheorem needsIt : False := premise\ntheorem ok (a : Nat) : a = a := rfl\ntheorem pending : True := by sorry\ndef value := 1\nend Study\n").unwrap();
+    fs::write(&file, "namespace Study\naxiom premise : False\ntheorem needsIt : False := premise\ntheorem ok (a : Nat) (_h : a > 0) : a = a := rfl\ntheorem pending : True := by sorry\ndef value := 1\nend Study\n").unwrap();
     let names = [
         "Study.ok",
         "Study.needsIt",
@@ -52,6 +52,8 @@ fn only_named_local_theorems_and_their_actual_assumptions_are_reported() {
         ]
     );
     assert!(rows[0]["statement"].as_str().unwrap().contains("∀"));
+    assert_eq!(rows[0]["premises"], serde_json::json!(["a > 0"]));
+    assert_eq!(rows[0]["axioms"], serde_json::json!([]));
     assert_eq!(rows[1]["axioms"][0], "Study.premise");
     assert_eq!(result["implementation"], "not_checked");
     let (ok, only_valid) = run(&file, &["Study.ok"]);

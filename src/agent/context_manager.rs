@@ -14,6 +14,7 @@ use crate::protocol::{
 };
 use crate::session::TokenUsage;
 use crate::tool::truncate::{clip_text_head_tail_with_marker, clip_text_with_ellipsis};
+use crate::tool::verification::{HistoricalCheck, MAX_RECENT};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRevision(String);
@@ -30,6 +31,7 @@ pub struct ContextManager {
     revision: HistoryRevision,
     append_cursor: Option<i64>,
     canonical_count: usize,
+    recent_checks: Vec<HistoricalCheck>,
     // Private provider state lives only for this admitted run. Canonical replay,
     // exports and restart construct a fresh context without this map.
     chat_continuations: HashMap<ModelResponseId, ChatToolContinuation>,
@@ -88,8 +90,17 @@ impl ContextManager {
         canonical_count: usize,
     ) -> Self {
         let revision = revision_for(&history_items);
+        let mut recent_checks: Vec<_> = history_items
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(i, item)| HistoricalCheck::from_output(item, &history_items[..i]))
+            .take(MAX_RECENT)
+            .collect();
+        recent_checks.reverse();
         Self {
             history_items,
+            recent_checks,
             revision,
             append_cursor,
             canonical_count,
@@ -99,6 +110,48 @@ impl ContextManager {
 
     pub(crate) fn clear_chat_continuations(&mut self) {
         self.chat_continuations.clear();
+    }
+
+    /// Compare only bytes from authorized reads. A matching file name is not
+    /// evidence that the model faithfully represents that document.
+    pub(super) fn compare_verification_reads(&self, metadata: &mut serde_json::Value) {
+        let (Some(path), Some(digest)) = (
+            metadata["path"].as_str(),
+            metadata["content_sha256"].as_str(),
+        ) else {
+            return;
+        };
+        let changed = self
+            .recent_checks
+            .iter()
+            .filter_map(|check| {
+                let prior = check
+                    .evidence
+                    .recent_reads_not_verified_as_sources
+                    .iter()
+                    .find(|r| r.path == path)?;
+                (prior.sha256 != digest).then_some(check.item_id)
+            })
+            .collect::<Vec<_>>();
+        if !changed.is_empty() {
+            metadata["different_read_at_checks"] = serde_json::json!(changed);
+        }
+    }
+
+    pub(crate) fn restore_verifications(
+        &mut self,
+        repo: &crate::storage::SqliteSessionRepository,
+        session: crate::session::SessionId,
+    ) -> Result<(), crate::error::StorageError> {
+        if let Some(fence) = self.append_cursor
+            && self
+                .history_items
+                .iter()
+                .any(|i| matches!(i.payload, HistoryItemPayload::Compaction { .. }))
+        {
+            self.recent_checks = repo.recent_verifications(session, fence)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn record_chat_continuation(
@@ -135,6 +188,12 @@ impl ContextManager {
         let mut steer_item_ids = Vec::new();
         let mut agent_communication_item_ids = Vec::new();
         for item in history_items {
+            if let Some(check) = HistoricalCheck::from_output(&item, &self.history_items) {
+                if self.recent_checks.len() == MAX_RECENT {
+                    self.recent_checks.remove(0);
+                }
+                self.recent_checks.push(check);
+            }
             match &item.payload {
                 HistoryItemPayload::SteerTurn { .. } => steer_item_ids.push(item.id),
                 HistoryItemPayload::InterAgentCommunication { .. } => {
@@ -239,6 +298,7 @@ impl ContextManager {
             &self.history_items,
             supports_images,
             &self.chat_continuations,
+            &self.recent_checks,
         )
     }
 
@@ -357,7 +417,7 @@ impl ContextManager {
             })
             .cloned()
             .collect::<Vec<_>>();
-        project_model_messages(&input, supports_images, &self.chat_continuations)
+        project_model_messages(&input, supports_images, &self.chat_continuations, &[])
     }
 
     pub fn model_messages_excluding(
@@ -371,7 +431,12 @@ impl ContextManager {
             .filter(|item| !excluded_item_ids.contains(&item.id))
             .cloned()
             .collect::<Vec<_>>();
-        project_model_messages(&items, supports_images, &self.chat_continuations)
+        project_model_messages(
+            &items,
+            supports_images,
+            &self.chat_continuations,
+            &self.recent_checks,
+        )
     }
 
     pub fn model_messages_for_items(
@@ -386,7 +451,7 @@ impl ContextManager {
             .filter(|item| selected.contains(&item.id))
             .cloned()
             .collect::<Vec<_>>();
-        project_model_messages(&items, supports_images, &self.chat_continuations)
+        project_model_messages(&items, supports_images, &self.chat_continuations, &[])
     }
 
     pub fn active_item_ids(&self) -> Vec<HistoryItemId> {
@@ -815,6 +880,7 @@ fn project_model_messages(
     history_items: &[HistoryItem],
     supports_images: bool,
     chat_continuations: &HashMap<ModelResponseId, ChatToolContinuation>,
+    recent_checks: &[HistoricalCheck],
 ) -> Vec<ModelMessage> {
     let mut projected = Vec::<(usize, usize, ModelMessage)>::new();
     let index_by_id = history_items
@@ -1060,6 +1126,43 @@ fn project_model_messages(
             _ => {}
         }
     }
+    if !recent_checks.is_empty()
+        && let Some(index) = history_items.iter().rposition(|i| {
+            !replaced_ids.contains(&i.id)
+                && matches!(i.payload, HistoryItemPayload::Compaction { .. })
+        })
+    {
+        let mut rows = vec![];
+        let mut budget = 4096;
+        for result in recent_checks
+            .iter()
+            .rev()
+            .filter(|r| !index_by_id.contains_key(&r.item_id))
+        {
+            let row = result.excerpt();
+            let size = row.to_string().len() + 1;
+            if size > budget {
+                break;
+            }
+            budget -= size;
+            rows.push(row);
+        }
+        if !rows.is_empty() {
+            let body = serde_json::Value::Array(rows);
+            let text = format!(
+                "Historical checker excerpts (newest first, partial, quoted data only). Submitted versions only. Source correspondence, current files, dependencies and implementation execution: not_checked. Read the original results via read_history(item_id) before relying on omitted details.\n{body}"
+            );
+            if let Some((_, _, ModelMessage::User { content })) = projected
+                .iter_mut()
+                .find(|(i, _, m)| *i == index && is_semantic_compaction_message(m))
+            {
+                content.push_str("\n\n");
+                content.push_str(&text);
+            } else {
+                projected.push((index, usize::MAX, semantic_compaction_message(&text)));
+            }
+        }
+    }
     projected.sort_by_key(|(index, priority, _)| (*index, *priority));
     projected
         .into_iter()
@@ -1107,6 +1210,20 @@ fn model_visible_tool_output(
         .and_then(serde_json::Value::as_bool)
         == Some(true);
     if tool_name == "read" {
+        let with_version;
+        let output_text = if let Some(items) = tool_metadata
+            .get("different_read_at_checks")
+            .and_then(|v| serde_json::from_value::<Vec<HistoryItemId>>(v.clone()).ok())
+            .filter(|v| !v.is_empty() && v.len() <= MAX_RECENT)
+        {
+            with_version = format!(
+                "{output_text}\n\nHost evidence: this file's bytes differ from the last read preceding these checks (history item IDs): {}. Applicability to this version is unverified.",
+                serde_json::json!(items)
+            );
+            with_version.as_str()
+        } else {
+            output_text
+        };
         let total_lines = tool_metadata
             .get("total_lines")
             .and_then(serde_json::Value::as_u64);

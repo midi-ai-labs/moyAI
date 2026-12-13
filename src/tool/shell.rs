@@ -27,6 +27,9 @@ use crate::tool::truncate::{BoundedPipeOutput, clip_text_with_ellipsis};
 use crate::tool::{PermissionRisk, ToolName, ToolResult, ToolSpec};
 use crate::workspace::{AccessKind, GuardedPath, PathGuard};
 
+mod lean_check;
+pub(crate) use lean_check::LeanCheckTool;
+
 #[derive(Debug, Deserialize)]
 pub struct ShellInput {
     pub command: String,
@@ -556,6 +559,35 @@ async fn execute_shell_command_observed(
     programs: Vec<ResolvedExecutable>,
     started: Option<crate::tool::sandbox_process::ProcessStarted>,
 ) -> Result<CommandOutput, ToolError> {
+    execute_process_observed(
+        shell,
+        workdir,
+        shell_arguments(family, command_text),
+        timeout_ms,
+        max_output_bytes,
+        cancel,
+        sandbox_plan,
+        environment,
+        programs,
+        started,
+    )
+    .await
+}
+
+// Direct checker invocation and the shell share the same process boundary.
+#[allow(clippy::too_many_arguments)]
+async fn execute_process_observed(
+    shell: &crate::config::ShellConfig,
+    workdir: &Utf8Path,
+    arguments: Vec<String>,
+    timeout_ms: Option<u64>,
+    max_output_bytes: usize,
+    cancel: CancellationToken,
+    sandbox_plan: &ProcessSandboxPlan,
+    environment: std::collections::HashMap<String, String>,
+    programs: Vec<ResolvedExecutable>,
+    started: Option<crate::tool::sandbox_process::ProcessStarted>,
+) -> Result<CommandOutput, ToolError> {
     if cancel.is_cancelled() {
         return Ok(CommandOutput {
             stdout: String::new(),
@@ -571,8 +603,6 @@ async fn execute_shell_command_observed(
             stderr_omitted_bytes: None,
         });
     }
-    let arguments = shell_arguments(family, command_text);
-
     if let ProcessSandboxPlan::NoProcess = sandbox_plan {
         return Err(ToolError::SandboxExecution(
             crate::tool::sandbox_process::SandboxExecutionError::InvalidProfile(

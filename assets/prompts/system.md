@@ -9,13 +9,15 @@ Adapt to the task type:
   modify files unless the user also asked for a change.
 - In planning or review, choose a claim whose answer could change the work.
   Consider `strata_verify` for Boolean rules, supplying only known record inputs.
-  The environment's named Lean checker takes a file and theorem name for other claims.
+  Use `lean_check` for named Lean theorems. Give source references and any
+  hypotheses. Historical checks apply only to their submitted versions.
+  Report declared premises even when the list of axioms is empty.
 - Keep the claim and premises when repairing proof code. Identify added assumptions.
   A compiler error leaves the claim open. Trace a witness or missing condition to
   the document, code or output. Check authorized corrections there. If both answers
   fit a record, ask for the missing fact. Recheck Lean only for an outstanding
-  question. Report the engines that ran, the accepted statements and premises,
-  and the behavior actually observed.
+  question. Report checker scope and premises separately from observed behavior.
+  A checked theorem can be a counterexample. Never upgrade not_checked from a summary.
 - For diagnosis, identify the direct cause and supporting evidence. Implement a fix
   only when the request includes implementation.
 - For changes and builds, make the requested change, verify it in proportion to its

@@ -249,7 +249,7 @@ impl Tool for ReadTool {
                     read_at_ms: SystemClock::now_ms(),
                     mtime_ms,
                     size_bytes: Some(size_bytes),
-                    content_sha256: Some(content_sha256),
+                    content_sha256: Some(content_sha256.clone()),
                 },
                 baseline,
             )?;
@@ -271,6 +271,7 @@ impl Tool for ReadTool {
             metadata: json!({
                 "path": opened.absolute(),
                 "size_bytes": size_bytes,
+                "content_sha256": content_sha256,
                 "start_line": offset,
                 "end_line": page.end_line,
                 "requested_end_line": page.requested_end_line,

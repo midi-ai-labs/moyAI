@@ -475,6 +475,9 @@ impl AgentLoop {
     ) -> Result<shared::AgentRunOutcome, AgentError> {
         ensure_admission_active(&self.store, &request).await?;
         request.context.clear_chat_continuations();
+        request
+            .context
+            .restore_verifications(&self.store.session_repo(), request.session.session.id)?;
         let tool_services =
             self.tool_services_for_turn(&request.turn.resolved_config().runtime_config().mcp)?;
         let repo = self.store.session_repo();
@@ -2097,7 +2100,12 @@ impl AgentLoop {
             .unwrap_or(metadata);
         ensure_admission_active(&self.store, request).await?;
         match execution_result {
-            Ok(result) => {
+            Ok(mut result) => {
+                if tool_name == crate::tool::ToolName::Read {
+                    request
+                        .context
+                        .compare_verification_reads(&mut result.metadata);
+                }
                 let result_text = tool_result_text(&result);
                 let change_count = result.recorded_changes.len();
                 let metadata = merge_tool_metadata(metadata, &result);
