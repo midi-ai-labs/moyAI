@@ -173,6 +173,28 @@ async fn strata_verify_grounding_and_kernel_replay_are_separate() {
 }
 
 #[test]
+fn reserved_identifiers_are_reported_at_the_offending_token() {
+    for (fragment, word) in [
+        ("assert [spec]: x;", "spec"),
+        ("var requires: bool;", "requires"),
+        ("cover [else]: !x;", "else"),
+    ] {
+        let source = body(fragment);
+        let report = check(&source);
+        assert_eq!(report["verification"], "not_checked");
+        let issue = &report["diagnostic"];
+        assert_eq!(issue["kind"], "syntax_error");
+        assert_eq!(issue["at"]["column"], source.find(word).unwrap() + 1);
+        let message = issue["message"].as_str().unwrap();
+        assert!(message.contains("reserved") && message.contains(word));
+    }
+    assert_eq!(
+        check(&body("assert [spec_ok]: x == x;"))["verification"],
+        "verified"
+    );
+}
+
+#[test]
 fn strata_verify_parse_feedback_contains_a_working_example() {
     for suffix in ["", "\nprocedure Q() {};"] {
         let r = check(&format!(

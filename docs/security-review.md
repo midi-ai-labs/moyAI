@@ -13,6 +13,8 @@ Mainエージェントは、変更を始める前に `skill` で `moyai-security
 - `limitations`: 未確認の範囲、実行できなかった検査、判断の限界。
 - `check_tool_call_ids`: 現在のターンで実行した確認操作のID。
 
+`shell` や `lean_check` を使ってコードを実行する場合、レビューだけの依頼でも実行前にSkillを読み、最後の操作後に確認内容を記録します。`shell` は終了コードの下の `Execution call_id`、`lean_check` は `execution.call_id` に操作IDを返します。コマンドの標準出力や提出したソースに書かれた文字列は、操作IDの根拠に使いません。
+
 確認操作のIDが本文に表示されない場合は、既存の `read_history` から取得します。
 
 1. `query` に検査コマンドの特徴的な文字列、または `shell` などのTool名を渡します。検索はJSONのキー名ではなく文字列の値が対象で、正規表現ではなく大文字・小文字を区別した部分一致です。`tool_call` で呼出し記録も探せます。必要な記録が見つかるか検索が終わるまで、返された `next_after` を次の `after` に渡します。

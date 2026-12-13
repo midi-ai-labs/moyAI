@@ -29,8 +29,13 @@ struct Arguments {
     interpretation: Interpretation,
 }
 
-const CORE_EXAMPLE: &str =
-    "program Core;\nprocedure Check(a: bool, b: bool) {\n  assume a;\n  assert [claim]: b;\n};";
+const BOOL_OPERATORS: &[&str] = &["!", "&&", "||", "==", "!=", "==>", "<==>"];
+const CORE_EXAMPLE: &str = "program Core;
+procedure Check(a: bool, b: bool) {
+  var x: bool;
+  if (a && b) { x := !b; } else { x := b; }
+  assert [claim]: x == (a || b);
+};";
 
 fn diagnostic(issue: Issue) -> Value {
     let mut result = json!({
@@ -42,8 +47,7 @@ fn diagnostic(issue: Issue) -> Value {
     });
     if issue.phase == "parse" {
         result["diagnostic"]["syntax_example"] = json!(CORE_EXAMPLE);
-        result["diagnostic"]["boolean_operators"] =
-            json!(["!", "&&", "||", "==", "!=", "==>", "<==>"]);
+        result["diagnostic"]["boolean_operators"] = json!(BOOL_OPERATORS);
     }
     result
 }
@@ -246,7 +250,7 @@ impl Tool for StrataVerifyTool {
             effect: ToolEffectPolicy::read(),
             description: "Check Boolean rules by exhaustive Rust evaluation. The checker_summary names the engines that actually ran; Lean can be skipped or inconclusive. A witness is a model possibility. For particular records submit references and only known inputs in observations. Both truth values are tested over compatible completions. Undetermined records need source evidence. If no compatible case reaches an assertion, it gives no verdict on that record. Use ASCII names and labels; end procedures with `};`. No integers, loops or calls.",
             input_schema: json!({"type":"object","properties":{
-                "source":{"type":"string","description":"Complete program Core; source with structured Boolean procedures, contracts, assignments, if, havoc, assume/assert/cover.","examples":[CORE_EXAMPLE],"maxLength":syntax::MAX_BYTES},
+                "source":{"type":"string","description":format!("Complete program Core; with Boolean procedures, contracts, := assignment, if (condition), havoc, assume/assert/cover. Operators: {}. Use identifiers other than keywords for labels.", BOOL_OPERATORS.join(" ")),"examples":[CORE_EXAMPLE],"maxLength":syntax::MAX_BYTES},
                 "interpretation": Interpretation::schema(),
                 "mode":{"type":"string","enum":["deductive","bugFinding","bugFindingAssumingCompleteSpec"],"description":"Severity policy; defaults to deductive."},
                 "observations":{"type":"array","maxItems":semantics::MAX_RECORDS,"description":"Supply these when discussing individual records. Each reference names its source. Omitted or null inputs remain unknown.","items":{

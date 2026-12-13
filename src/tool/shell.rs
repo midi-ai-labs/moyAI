@@ -141,6 +141,7 @@ impl Tool for ShellTool {
         .await?;
         effect_admission.finish_started_effect()?;
         let sections = shell_output_sections(
+            ctx.tool_call_id,
             &input.command,
             &output.stdout,
             &output.stderr,
@@ -356,6 +357,7 @@ fn shell_requested_elevation(input: &ShellInput) -> Result<bool, ToolError> {
 }
 
 fn shell_output_sections(
+    call_id: crate::session::ToolCallId,
     command: &str,
     stdout: &str,
     stderr: &str,
@@ -365,7 +367,7 @@ fn shell_output_sections(
 ) -> [String; 3] {
     [
         format!(
-            "Command: {}\n\nExit code: {}{}",
+            "Command: {}\n\nExit code: {}{}\nExecution call_id: {call_id}",
             command.trim(),
             exit_code
                 .map(|value| value.to_string())
@@ -2999,7 +3001,9 @@ mod tests {
 
     #[test]
     fn shell_output_is_factual_without_retry_coaching() {
+        let call_id = ToolCallId::new();
         let output = super::shell_output_sections(
+            call_id,
             "Get-Process",
             "powershell 123",
             "error",
@@ -3009,6 +3013,7 @@ mod tests {
         )
         .join("\n\n");
         assert!(output.contains("Exit code: 1"));
+        assert!(output.contains(&format!("Execution call_id: {call_id}\n\nStdout:")));
         assert!(output.contains("Stdout:\npowershell 123"));
         assert!(!output.contains("Recovery:"));
         assert!(!output.contains("retry"));

@@ -28,7 +28,7 @@ impl Tool for LeanCheckTool {
         ToolSpec {
             name: ToolName::LeanCheck,
             effect: crate::tool::ToolEffectPolicy::destructive(),
-            description: "Check local theorems in a workspace .lean file. Executes source code with shell permissions, a potentially state-changing operation for security_review. Returns types, premises and axioms per name. Compiler errors leave claims open. Document and implementation correspondence remain unchecked.",
+            description: "Check named theorems in a workspace .lean file. Runs code with shell permissions. Load moyai-security-review before execution and record security_review afterwards. execution.call_id identifies this operation, not a safety verdict. Only claims with status checked are accepted under their declared premises. Compiler errors leave claims open. Document and implementation correspondence remain unchecked.",
             input_schema: json!({"type":"object","additionalProperties":false,"required":["file","names"],
                 "properties":{"file":{"type":"string"},"names":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,
                     "items":{"type":"string","description":"Fully qualified theorem name."}},
@@ -224,6 +224,52 @@ fn decode(out: &CommandOutput, file: &Utf8Path, names: &[String]) -> Option<Valu
     Some(r)
 }
 
+fn named_summary(status: LeanStatus, findings: &[Finding]) -> (String, Vec<&str>) {
+    if status == LeanStatus::NotRun {
+        return ("Lean 検査器を利用できないため未実行".into(), vec![]);
+    }
+    if !matches!(status, LeanStatus::Checked | LeanStatus::SeeClaims) {
+        return ("Lean の定理は判定保留・実装との対応は未検査".into(), vec![]);
+    }
+    let mut accepted = 0;
+    let mut conditional = Vec::new();
+    let mut axioms = 0;
+    let mut placeholders = 0;
+    let mut other = 0;
+    for finding in findings {
+        match finding.status {
+            FindingStatus::Checked => {
+                accepted += 1;
+                if !finding.premises.is_empty() {
+                    conditional.push(finding.name.as_str());
+                }
+            }
+            FindingStatus::AdditionalAxioms => axioms += 1,
+            FindingStatus::Placeholder => placeholders += 1,
+            _ => other += 1,
+        }
+    }
+    let mut title = format!(
+        "Lean 定理 {accepted}/{} 件受理（うち前提あり {} 件）",
+        findings.len(),
+        conditional.len()
+    );
+    if accepted < findings.len() {
+        let reasons = [
+            ("追加公理に依存", axioms),
+            ("証明省略", placeholders),
+            ("その他", other),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(label, n)| format!("{label} {n} 件"))
+        .collect::<Vec<_>>();
+        title.push_str(&format!("・未受理（{}）", reasons.join("、")));
+    }
+    title.push_str("・実装との対応は未検査");
+    (title, conditional)
+}
+
 fn result(
     ctx: &ToolContext<'_>,
     input: Input,
@@ -271,26 +317,11 @@ fn result(
         .as_object_mut()
         .unwrap()
         .remove("findings");
-    let count = e
-        .findings
-        .iter()
-        .filter(|c| c.status == FindingStatus::Checked)
-        .count();
-    let conditional: Vec<_> = e
-        .findings
-        .iter()
-        .filter(|c| c.status == FindingStatus::Checked && !c.premises.is_empty())
-        .map(|c| &c.name)
-        .collect();
-    let title = match e.lean.status {
-        LeanStatus::Checked | LeanStatus::SeeClaims => format!(
-            "Lean 定理 {count}/{} 件受理（うち前提あり {} 件）・実装との対応は未検査",
-            input.names.len(),
-            conditional.len()
-        ),
-        LeanStatus::NotRun => "Lean 検査器を利用できないため未実行".into(),
-        _ => "Lean の定理は判定保留・実装との対応は未検査".into(),
-    };
+    let (title, conditional) = named_summary(e.lean.status, &e.findings);
+    // Bind the operation reference to the host call, never to data printed by Lean.
+    let started = output.is_some_and(|o| o.effect_started);
+    report["execution"] =
+        json!({"call_id":ctx.tool_call_id,"process_started":started,"sandbox":sandbox});
     report["checker_summary"] = json!(title);
     report["accepted_with_declared_premises"] = json!(conditional);
     report["checker_exit_code"] = json!(output.and_then(|o| o.exit_code));
@@ -301,7 +332,7 @@ fn result(
         title,
         output_text: report.to_string(),
         metadata: json!({"evidence":e,"success":success,"sandbox":sandbox,
-            "effect_started":output.is_some_and(|o|o.effect_started),
+            "effect_started":started,
             "timeout":output.is_some_and(|o|o.timed_out),"cancelled":output.is_some_and(|o|o.cancelled),
             "cleanup_failed":output.is_some_and(|o|o.cleanup_failed),
             "exit_code":output.and_then(|o|o.exit_code)}),
@@ -403,6 +434,38 @@ mod tests {
                 .is_none(),
                 "{field}"
             );
+        }
+    }
+
+    #[test]
+    fn named_verification_counts_only_checked_declarations_as_accepted() {
+        let finding = |name: &str, status, premises: &[&str]| Finding {
+            name: name.into(),
+            statement: "P".into(),
+            status,
+            premises: premises.iter().map(|s| s.to_string()).collect(),
+            axioms: vec![],
+        };
+        let rows = [
+            finding("conditional", FindingStatus::Checked, &["Q"]),
+            finding("complete", FindingStatus::Checked, &[]),
+            finding("assumed", FindingStatus::AdditionalAxioms, &["Q"]),
+            finding("open", FindingStatus::Placeholder, &[]),
+            finding("absent", FindingStatus::Missing, &[]),
+        ];
+        let (title, conditional) = named_summary(LeanStatus::SeeClaims, &rows);
+        assert_eq!(conditional, ["conditional"]);
+        assert!(title.contains("2/5 件受理"));
+        assert!(title.contains("追加公理に依存 1 件"));
+        assert!(title.contains("証明省略 1 件"));
+        assert!(title.contains("その他 1 件"));
+        let (all, _) = named_summary(LeanStatus::Checked, &rows[..2]);
+        assert!(all.contains("2/2 件受理"));
+        assert!(!all.contains("未受理"));
+        for status in [LeanStatus::NotRun, LeanStatus::NotChecked] {
+            let (open, conditional) = named_summary(status, &[]);
+            assert!(!open.contains("受理"));
+            assert!(conditional.is_empty());
         }
     }
 

@@ -220,32 +220,37 @@ impl<'a> Parser<'a> {
             .as_bytes()
             .first()
             .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
-        if !legal_first
-            || matches!(
-                t.text,
-                "true"
-                    | "false"
-                    | "procedure"
-                    | "spec"
-                    | "requires"
-                    | "ensures"
-                    | "assert"
-                    | "assume"
-                    | "cover"
-                    | "if"
-                    | "else"
-                    | "var"
-                    | "havoc"
-                    | "old"
-                    | "out"
-                    | "inout"
-                    | "bool"
-                    | "program"
-            )
-        {
+        if !legal_first {
             return Err(t
                 .at
                 .issue("parse", "syntax_error", "expected an identifier"));
+        }
+        if matches!(
+            t.text,
+            "true"
+                | "false"
+                | "procedure"
+                | "spec"
+                | "requires"
+                | "ensures"
+                | "assert"
+                | "assume"
+                | "cover"
+                | "if"
+                | "else"
+                | "var"
+                | "havoc"
+                | "old"
+                | "out"
+                | "inout"
+                | "bool"
+                | "program"
+        ) {
+            return Err(t.at.issue(
+                "parse",
+                "syntax_error",
+                format!("reserved word '{}' cannot be used as an identifier", t.text),
+            ));
         }
         self.index += 1;
         Ok(Name {

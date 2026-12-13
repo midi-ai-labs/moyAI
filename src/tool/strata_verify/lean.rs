@@ -92,7 +92,7 @@ pub(super) async fn check(runtime: Option<&Path>, fragment: &str) -> Value {
                     })
                     .collect();
                 json!({"status":"checked","engine":"lean_kernel","version":version,"revision":revision,"certificate_sha256":hash,"declarations":declarations,
-                       "subject":"reachability of both truth values and replay of the witnesses in the lowered Boolean model"})
+                       "subject":"For each checked clause in the lowered Boolean model, possible(..., value) = true means the clause can have that truth value, and = false rules it out. Witnesses replay clause outcomes. An equality alone does not establish which values its operands can take."})
             } else {
                 let diagnostic = format!("{}{}", stdout, String::from_utf8_lossy(&out.stderr));
                 json!({"status":"not_established","reason":"certificate_not_accepted","exit":out.status.code(),
