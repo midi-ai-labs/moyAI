@@ -3,6 +3,7 @@ pub mod compact_context;
 pub mod context;
 pub mod contract;
 pub mod current_time;
+pub(crate) mod delivery;
 pub mod docling_convert;
 pub(crate) mod executable;
 pub mod goal;

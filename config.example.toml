@@ -52,6 +52,10 @@ context_window = 131072
 # connect_timeout_ms = 10000
 # max_retries = 2
 
+# Optional local projects for offline delivery verification. See docs/delivery-verification.md.
+# [session]
+# delivery_verification_roots = ['C:\Projects\Delivery']
+
 [permissions]
 # default = ask for approval, auto_review = let the AI guardian decide,
 # full_access = do not create permission prompts.

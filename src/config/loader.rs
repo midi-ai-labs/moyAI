@@ -395,6 +395,8 @@ fn default_config_patch(config: &ResolvedConfig) -> PartialResolvedConfig {
         }),
         session: Some(PartialSessionConfig {
             overflow_margin_tokens: Some(config.session.overflow_margin_tokens),
+            delivery_verification_roots: (!config.session.delivery_verification_roots.is_empty())
+                .then(|| config.session.delivery_verification_roots.clone()),
         }),
         multi_agent: Some(PartialMultiAgentConfig {
             enabled: Some(config.multi_agent.enabled),
@@ -840,6 +842,27 @@ fn apply_request_timeout_env_overrides(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_review_preserves_global_project_scope() {
+        let source = Utf8Path::new("review.toml");
+        let resolve =
+            |text: &str| ConfigLoader::resolve_global_config_text_without_environment(source, text);
+        let plain = resolve("").unwrap();
+        assert!(plain.session.delivery_verification_roots.is_empty());
+        assert!(resolve("[session]\ndelivery_verification_roots = ['../shared']").is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let text = format!(
+            "[session]\ndelivery_verification_roots = [{}]",
+            serde_json::to_string(temp.path()).unwrap()
+        );
+        let cfg = resolve(&text).unwrap();
+        let saved = toml::to_string(&default_config_patch(&cfg)).unwrap();
+        assert_eq!(
+            resolve(&saved).unwrap().session.delivery_verification_roots,
+            cfg.session.delivery_verification_roots
+        );
+    }
 
     #[test]
     fn compaction_budget_toml_round_trip_and_legacy_omission() {

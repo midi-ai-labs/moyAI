@@ -5,6 +5,10 @@ use crate::hub::HubRequestPurpose;
 use crate::hub::client::PreparedRequest;
 use crate::llm::{ChatRequest, LlmClient, LlmEventSink, LlmResponseSummary};
 
+#[cfg(test)]
+#[path = "../../tests/fre_eval/hub.rs"]
+mod fre_eval;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HubRouteMode {

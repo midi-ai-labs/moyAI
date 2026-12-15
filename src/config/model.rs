@@ -561,6 +561,8 @@ impl std::fmt::Debug for PartialApproveConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionConfig {
     pub overflow_margin_tokens: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_verification_roots: Vec<Utf8PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -792,6 +794,16 @@ impl ResolvedConfig {
             return Err(format!(
                 "config field `model.request_timeout_ms` must be between 1 and {MAX_MODEL_REQUEST_TIMEOUT_MS} milliseconds inclusive"
             ));
+        }
+        if self
+            .session
+            .delivery_verification_roots
+            .iter()
+            .any(|root| !root.is_absolute())
+        {
+            return Err(
+                "session.delivery_verification_roots requires absolute project paths".into(),
+            );
         }
         if self.model.context_window == 0 {
             return Err(
@@ -1176,6 +1188,7 @@ impl Default for ResolvedConfig {
             approve: None,
             session: SessionConfig {
                 overflow_margin_tokens: 1_024,
+                delivery_verification_roots: Vec::new(),
             },
             multi_agent: MultiAgentConfig {
                 enabled: true,
@@ -1501,6 +1514,7 @@ impl std::fmt::Debug for PartialSideChatConfig {
 #[serde(deny_unknown_fields)]
 pub struct PartialSessionConfig {
     pub overflow_margin_tokens: Option<usize>,
+    pub delivery_verification_roots: Option<Vec<Utf8PathBuf>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

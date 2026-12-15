@@ -147,6 +147,19 @@ impl ToolRegistry {
         self.tools.retain(|name, _| predicate(name));
     }
 
+    pub(crate) fn delivery_review(&mut self, can_edit: bool) {
+        self.retain_tools(|name| {
+            matches!(
+                name,
+                "list" | "glob" | "grep" | "read" | "read_history" | "compact_context"
+            ) || (can_edit && matches!(name, "write" | "apply_patch"))
+        });
+        self.tools.insert(
+            "verify_delivery".into(),
+            Arc::new(crate::tool::delivery::VerifyDelivery),
+        );
+    }
+
     pub(crate) fn remove_legacy_local_team_tools(&mut self) {
         for name in LEGACY_LOCAL_TEAM_TOOLS {
             self.tools.remove(*name);

@@ -562,8 +562,6 @@ impl AgentLoop {
                     &request.session.workspace,
                     skills,
                 )?;
-                let tool_plan =
-                    crate::tool::spec_plan::ToolSpecPlan::build(&step, &step_registry);
                 let access_mode = crate::tool::context::current_permission_access_mode(
                     &self.store,
                     request.session.session.id,
@@ -584,6 +582,13 @@ impl AgentLoop {
                     .input_modalities
                     .contains(&crate::llm::model_policy::InputModality::Image);
                 let messages = request.context.model_messages(supports_images);
+                if self.shared_run.is_none()
+                    && crate::tool::delivery::enabled(step_config, &request.session.workspace)
+                {
+                    step_registry.delivery_review(crate::tool::delivery::after_review(&messages));
+                }
+                let tool_plan =
+                    crate::tool::spec_plan::ToolSpecPlan::build(&step, &step_registry);
 
                 if let Some(agent) = request.agent_context.as_ref() {
                     agent.set_activity(format!("Preparing model request {}", tally.model_request_count + 1));
@@ -1212,9 +1217,19 @@ impl AgentLoop {
             .agent_context
             .as_ref()
             .is_some_and(crate::app::AgentRunContext::is_sub_agent);
-        let system_prompt =
+        let mut system_prompt =
             self.prompt_builder
                 .build(&step.world_state, &step.skills, &request.turn);
+        if tool_plan
+            .model_visible_specs()
+            .iter()
+            .any(|spec| spec.name == "verify_delivery")
+        {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(include_str!(
+                "../../assets/prompts/delivery_verification.md"
+            ));
+        }
         let mut request_messages = self
             .prompt_builder
             .multi_agent_context_messages(&request.turn, is_sub_agent);

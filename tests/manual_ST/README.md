@@ -4,6 +4,8 @@
 
 ## Authority
 
+配送規則の開発版を検証する場合は [Case 8-2](case8_2/spec.md) と[検証範囲](../../docs/delivery-verification.md)を参照。
+
 - 現在の作業ルール: user requestと、現在workspaceに適用される `AGENTS.md`。このorchestration checkoutでは親rootのものを使うが、standalone cloneやrelease packageに親fileを要求しない
 - 必要な smoke: user request、変更面、user-visible risk。`Kanban.md` は優先度・進捗の補助情報だけとする
 - 共通 actual E2E lifecycle / driver / evidence contract: `../desktop_e2e/README.md`
