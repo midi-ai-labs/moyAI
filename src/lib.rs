@@ -11,6 +11,7 @@ pub mod device_network;
 pub mod docling;
 pub mod edit;
 pub mod error;
+pub mod fre;
 pub mod harness;
 pub mod hub;
 pub mod installer_close;

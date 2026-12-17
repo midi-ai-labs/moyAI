@@ -2,6 +2,7 @@ use super::*;
 
 include!("model_compaction_tests.rs");
 include!("security_review_tests.rs");
+mod fre;
 
 mod remote_wait;
 

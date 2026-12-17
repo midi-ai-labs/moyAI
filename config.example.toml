@@ -61,6 +61,10 @@ access_mode = "default"
 [workspace]
 # protected_paths, when set, must contain absolute paths.
 
+[session]
+# Check requirements in local conversations. Does not grant edit or shell permissions.
+fre_enabled = false
+
 [multi_agent]
 enabled = true
 mode = "explicit_request_only"

@@ -69,6 +69,7 @@ pub enum ConfigField {
     FileGuardLargeFileWarningBytes,
     FileGuardBlockedReadExtensions,
     FileGuardStructuredDocumentExtensions,
+    FreEnabled,
     DoclingEnabled,
     DoclingBaseUrl,
     DoclingTimeoutMs,
@@ -163,7 +164,7 @@ impl ConfigFieldDescriptor {
 }
 
 impl ConfigField {
-    pub const ALL: [ConfigField; 63] = [
+    pub const ALL: [ConfigField; 64] = [
         ConfigField::BaseUrl,
         ConfigField::Model,
         ConfigField::SystemPrompt,
@@ -220,6 +221,7 @@ impl ConfigField {
         ConfigField::FileGuardLargeFileWarningBytes,
         ConfigField::FileGuardBlockedReadExtensions,
         ConfigField::FileGuardStructuredDocumentExtensions,
+        ConfigField::FreEnabled,
         ConfigField::DoclingEnabled,
         ConfigField::DoclingBaseUrl,
         ConfigField::DoclingTimeoutMs,
@@ -334,6 +336,7 @@ impl ConfigField {
             ConfigField::FileGuardStructuredDocumentExtensions => {
                 "file_guard.structured_document_extensions"
             }
+            ConfigField::FreEnabled => "session.fre_enabled",
             ConfigField::DoclingEnabled => "docling.enabled",
             ConfigField::DoclingBaseUrl => "docling.base_url",
             ConfigField::DoclingTimeoutMs => "docling.timeout_ms",
@@ -410,6 +413,7 @@ impl ConfigField {
             ConfigField::FileGuardStructuredDocumentExtensions => {
                 Some("MOYAI_STRUCTURED_DOCUMENT_EXTENSIONS")
             }
+            ConfigField::FreEnabled => None,
             ConfigField::DoclingEnabled => Some("MOYAI_DOCLING_ENABLED"),
             ConfigField::DoclingBaseUrl => Some("MOYAI_DOCLING_BASE_URL"),
             ConfigField::DoclingTimeoutMs => Some("MOYAI_DOCLING_TIMEOUT_MS"),
@@ -436,6 +440,7 @@ impl ConfigField {
 
     pub fn display_label(self) -> &'static str {
         match self {
+            ConfigField::FreEnabled => "Verify requirements (FRE)",
             ConfigField::SystemPrompt => "Main system prompt (optional)",
             ConfigField::ProviderProfile => "Connection type",
             ConfigField::ApiKeyEnv => "API key environment variable (optional)",
@@ -538,6 +543,7 @@ impl ConfigField {
             | ConfigField::ParallelToolCalls
             | ConfigField::ShellHideWindows
             | ConfigField::InspectionIncludeHiddenByDefault
+            | ConfigField::FreEnabled
             | ConfigField::DoclingEnabled
             | ConfigField::McpEnabled => (ConfigFieldValueType::Boolean, None, None, NONE),
             ConfigField::Temperature
@@ -754,6 +760,7 @@ impl ConfigField {
             ConfigField::FileGuardStructuredDocumentExtensions => {
                 config.file_guard.structured_document_extensions.join(", ")
             }
+            ConfigField::FreEnabled => config.session.fre_enabled.to_string(),
             ConfigField::DoclingEnabled => config.docling.enabled.to_string(),
             ConfigField::DoclingBaseUrl => config.docling.base_url.clone(),
             ConfigField::DoclingTimeoutMs => config.docling.timeout_ms.to_string(),
@@ -1084,6 +1091,9 @@ pub(crate) fn parse_config_field_patch(
             ConfigField::FileGuardStructuredDocumentExtensions => {
                 file_guard.structured_document_extensions = Some(parse_extension_csv(text))
             }
+            ConfigField::FreEnabled => {
+                patch.session.get_or_insert_default().fre_enabled = parse_bool(text)?
+            }
             ConfigField::DoclingEnabled => docling.enabled = parse_bool(text)?,
             ConfigField::DoclingBaseUrl => docling.base_url = parse_string(text),
             ConfigField::DoclingTimeoutMs => {
@@ -1257,7 +1267,7 @@ mod tests {
 
     #[test]
     fn descriptor_inventory_has_one_stable_entry_per_field() {
-        assert_eq!(ConfigField::ALL.len(), 63);
+        assert_eq!(ConfigField::ALL.len(), 64);
         let mut keys = HashSet::new();
         for field in ConfigField::ALL {
             let descriptor = field.descriptor();
@@ -1978,6 +1988,29 @@ mod tests {
         )
         .expect_err("unknown stable keys must remain invalid");
         assert_eq!(unknown, "unknown config field key: model.unknown");
+    }
+
+    #[test]
+    fn fre_is_opt_in_and_preserves_other_session_settings() {
+        let mut base = ResolvedConfig::default();
+        assert!(!base.session.fre_enabled);
+        base.session.overflow_margin_tokens = 777;
+        for value in ["true", "false"] {
+            base = build_resolved_config_from_key_values(
+                &base,
+                vec![("session.fre_enabled".into(), value.into())],
+            )
+            .unwrap();
+            assert_eq!(base.session.fre_enabled, value == "true");
+            assert_eq!(base.session.overflow_margin_tokens, 777);
+        }
+        assert!(
+            build_resolved_config_from_key_values(
+                &base,
+                vec![("session.fre_enabled".into(), "maybe".into())]
+            )
+            .is_err()
+        );
     }
 
     #[test]

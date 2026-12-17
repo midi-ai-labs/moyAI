@@ -394,6 +394,7 @@ fn default_config_patch(config: &ResolvedConfig) -> PartialResolvedConfig {
             max_retries: Some(approve.max_retries),
         }),
         session: Some(PartialSessionConfig {
+            fre_enabled: Some(config.session.fre_enabled),
             overflow_margin_tokens: Some(config.session.overflow_margin_tokens),
         }),
         multi_agent: Some(PartialMultiAgentConfig {

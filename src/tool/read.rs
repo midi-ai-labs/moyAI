@@ -249,7 +249,7 @@ impl Tool for ReadTool {
                     read_at_ms: SystemClock::now_ms(),
                     mtime_ms,
                     size_bytes: Some(size_bytes),
-                    content_sha256: Some(content_sha256),
+                    content_sha256: Some(content_sha256.clone()),
                 },
                 baseline,
             )?;
@@ -265,7 +265,7 @@ impl Tool for ReadTool {
             opened.relative_to_root(),
             ctx.workspace(),
         )?;
-        Ok(ToolResult {
+        let mut result = ToolResult {
             title: format!("Read {}", opened.absolute()),
             output_text: page.output_text,
             metadata: json!({
@@ -286,7 +286,14 @@ impl Tool for ReadTool {
             recorded_changes: Vec::new(),
             change_summaries: Vec::new(),
             _internal_file_lease: None,
-        })
+        };
+        if ctx.config().session.fre_enabled
+            && ctx.edit_baseline_owner().is_some()
+            && opened.inside_workspace()
+        {
+            result.metadata["content_sha256"] = json!(content_sha256);
+        }
+        Ok(result)
     }
 }
 

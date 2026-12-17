@@ -125,6 +125,7 @@ const TYPED_CONFIG_KEYS: readonly string[] = Object.freeze([
   "multi_agent.max_concurrent_agents",
   "multi_agent.max_concurrent_model_requests",
   "shell.hide_windows",
+  "session.fre_enabled",
   "inspection.default_max_depth",
   "inspection.default_max_entries_per_dir",
   "inspection.max_extensions_reported",
@@ -2407,7 +2408,16 @@ function renderConfigOverlay(
             <section id="settings-tools" class="settings-section" aria-labelledby="settings-tools-title" aria-describedby="settings-tools-help">
               <div>
                 <h3 id="settings-tools-title">ツール</h3>
-                <p id="settings-tools-help">コマンド実行、文書変換、外部ツールの接続を設定します。</p>
+                <p id="settings-tools-help">検証、コマンド実行、文書変換、外部ツールの接続を設定します。</p>
+              </div>
+              <div class="settings-subsection">
+                <div class="settings-section-head compact">
+                  <div>
+                    <h4>要件の検証（FRE）</h4>
+                    <p>ローカルの会話で要件を照合し、確認できた範囲と未検証の項目を報告します。追加のモデル処理が発生します。編集や実行の権限は変わりません。</p>
+                  </div>
+                  ${renderConfigToggleField(state, "session.fre_enabled", "FREを使う")}
+                </div>
               </div>
               <div class="settings-subsection">
                 <div class="settings-section-head compact">

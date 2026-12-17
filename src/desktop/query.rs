@@ -376,6 +376,7 @@ struct TurnTranscriptGroup {
     tool_rows: Vec<(crate::session::ToolCallId, String)>,
     file_change_items: Vec<crate::protocol::TurnItem>,
     system_rows: Vec<DesktopTranscriptRow>,
+    after_answer: Vec<DesktopTranscriptRow>,
     agent_rows: Vec<DesktopTranscriptRow>,
     terminal_outcome: Option<crate::protocol::TurnTerminalOutcome>,
 }
@@ -488,6 +489,7 @@ pub(super) fn transcript_rows_from_turn_items_with_context_and_elapsed_and_roots
                 current.user_history_item_id = item.source_item_id;
             }
             crate::protocol::TurnItemPayload::AgentMessage { text } => {
+                current.system_rows.append(&mut current.after_answer);
                 current.assistant_bodies.push(text.clone());
                 current.assistant_history_item_ids.push(item.source_item_id);
             }
@@ -573,7 +575,14 @@ pub(super) fn transcript_rows_from_turn_items_with_context_and_elapsed_and_roots
                 ));
             }
             crate::protocol::TurnItemPayload::DurableFeedback { feedback } => {
-                current.system_rows.push(desktop_transcript_row(
+                // Keep a host's completion findings visible after the answer
+                // they qualify. Earlier notices stay with the work summary.
+                let notices = if current.assistant_bodies.is_empty() {
+                    &mut current.system_rows
+                } else {
+                    &mut current.after_answer
+                };
+                notices.push(desktop_transcript_row(
                     if feedback.severity == crate::session::DurableFeedbackSeverity::Error {
                         DesktopTranscriptRowKind::Error
                     } else {
@@ -743,6 +752,7 @@ fn flush_turn_transcript_group(
         row.stable_history_identity = source_item_id.map(|item_id| item_id.to_string());
         rows.push(row);
     }
+    rows.append(&mut group.after_answer);
     if !file_changes.is_empty() {
         let first_source_item_id = group
             .file_change_items
@@ -2507,6 +2517,46 @@ mod tests {
             completed_summary.stable_history_identity.as_deref(),
             Some(format!("turn:{turn_id}:work-summary").as_str()),
         );
+    }
+
+    #[test]
+    fn completion_feedback_follows_the_answer_it_qualifies() {
+        let session = session_record(ProjectId::new(), "post-answer notices");
+        let turn_id = crate::protocol::TurnId::new();
+        let event = |sequence_no, payload| TurnItem {
+            id: crate::protocol::TurnItemId::new(),
+            session_id: session.id,
+            turn_id,
+            source_item_id: Some(crate::protocol::HistoryItemId::new()),
+            sequence_no,
+            payload,
+        };
+        let notice = |s: &str| TurnItemPayload::DurableFeedback {
+            feedback: crate::session::DurableRuntimeFeedback::new(
+                crate::session::DurableFeedbackSeverity::Info,
+                crate::session::DurableFeedbackCategory::Runtime,
+                s,
+            ),
+        };
+        let items = vec![
+            event(1, notice("registration")),
+            event(
+                2,
+                TurnItemPayload::AgentMessage {
+                    text: "answer".into(),
+                },
+            ),
+            event(3, notice("findings")),
+            event(
+                4,
+                TurnItemPayload::Terminal {
+                    outcome: crate::protocol::TurnTerminalOutcome::Completed,
+                },
+            ),
+        ];
+        let rows = transcript_rows_from_turn_items_with_context(&session, &items);
+        let at = |body: &str| rows.iter().position(|r| r.body == body).unwrap();
+        assert!(at("registration") < at("answer") && at("answer") < at("findings"));
     }
 
     #[test]

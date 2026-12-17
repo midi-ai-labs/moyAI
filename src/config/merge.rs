@@ -206,6 +206,9 @@ fn apply_side_chat(target: &mut crate::config::SideChatConfig, patch: PartialSid
 }
 
 fn apply_session(target: &mut crate::config::SessionConfig, patch: PartialSessionConfig) {
+    if let Some(value) = patch.fre_enabled {
+        target.fre_enabled = value;
+    }
     if let Some(value) = patch.overflow_margin_tokens {
         target.overflow_margin_tokens = value;
     }

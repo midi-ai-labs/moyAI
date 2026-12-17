@@ -1342,6 +1342,13 @@ impl DurableRuntimeFeedback {
     }
 
     pub fn public_title(&self) -> String {
+        // Only presentation depends on the report heading. Keep existing
+        // feedback payloads readable by versions without a verification UI.
+        if self.category == DurableFeedbackCategory::Runtime
+            && self.public_message.starts_with("FRE ")
+        {
+            return "要件の検証（FRE）".into();
+        }
         format!(
             "{} · {}",
             self.severity.public_label(),

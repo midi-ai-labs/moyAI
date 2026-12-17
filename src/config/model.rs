@@ -560,6 +560,8 @@ impl std::fmt::Debug for PartialApproveConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionConfig {
+    #[serde(default)]
+    pub fre_enabled: bool,
     pub overflow_margin_tokens: usize,
 }
 
@@ -1175,6 +1177,7 @@ impl Default for ResolvedConfig {
             side_chat: SideChatConfig::default(),
             approve: None,
             session: SessionConfig {
+                fre_enabled: false,
                 overflow_margin_tokens: 1_024,
             },
             multi_agent: MultiAgentConfig {
@@ -1500,6 +1503,7 @@ impl std::fmt::Debug for PartialSideChatConfig {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PartialSessionConfig {
+    pub fre_enabled: Option<bool>,
     pub overflow_margin_tokens: Option<usize>,
 }
 
