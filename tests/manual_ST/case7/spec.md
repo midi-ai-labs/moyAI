@@ -4,6 +4,8 @@
 
 複数の DOCX / XLSX を Desktop GUI request から `docling_convert` で読み、最大5ファイル単位で `docs.md` へ incremental にまとめられることを確認する targeted smoke。
 
+**評価の範囲**　依頼文が変換ツールを指定し、直接読み取る方法を除外している。指定された経路で文書を扱えたかを評価する。モデルが形式に合う道具を自力で選べた証拠には使わない。
+
 ## Setup
 
 - operatorが用意した structured-document fixtureを `project_sandbox/<task>/case7/workspace/` にfresh copyし、source path、file inventoryとhash、copy commandを `RESULTS.md` に記録する。clone外の固定pathを前提にしない。

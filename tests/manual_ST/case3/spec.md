@@ -4,6 +4,8 @@
 
 同一 Desktop session の3 turnで、調査文書、docs-only redesign、実装更新を順に行い、latest user request、turnごとの変更範囲、public contract、verification が保たれることを確認する。`case1 -> case3` route を選んだ場合、case1 pass 後に実行する。
 
+**評価の範囲**　Stage 2・3では、未知の入力の扱いとエラー表示の条件を依頼文で指定する。指定された仕様と作業範囲を会話の途中で維持できたかを評価する。モデルが例外や必要な仕様を自力で見つけた証拠には使わない。
+
 ## Setup
 
 - `project_sandbox/<task>/case3/workspace/` に fresh workspace を作る。
