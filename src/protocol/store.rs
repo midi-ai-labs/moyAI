@@ -2674,7 +2674,7 @@ fn final_answer_history_item_ids_for_turns(
     Ok(selected)
 }
 
-fn unique_terminal_for_turn(
+pub(crate) fn unique_terminal_for_turn(
     connection: &Connection,
     session_id: SessionId,
     turn_id: TurnId,
@@ -2712,7 +2712,7 @@ fn unique_terminal_for_turn(
     Ok(Some((*terminal, append_position)))
 }
 
-fn canonical_turn_history_with_append_positions(
+pub(crate) fn canonical_turn_history_with_append_positions(
     connection: &Connection,
     session_id: SessionId,
     turn_id: TurnId,

@@ -10,7 +10,7 @@ impl SqliteSessionRepository {
             "SELECT id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
                     model_parameters_json, provider_connection_json,
                     created_at_ms, updated_at_ms, completed_at_ms,
-                    session_settings_revision,
+                    session_settings_revision, formal_verification,
                     archived_at_ms IS NOT NULL, active_run_id, active_turn_id,
                     active_run_lease_expires_at_ms,
                     (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
@@ -52,7 +52,7 @@ impl SqliteSessionRepository {
             "SELECT id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
                     model_parameters_json, provider_connection_json,
                     created_at_ms, updated_at_ms, completed_at_ms,
-                    session_settings_revision,
+                    session_settings_revision, formal_verification,
                     archived_at_ms IS NOT NULL, active_run_id, active_turn_id,
                     active_run_lease_expires_at_ms,
                     (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
@@ -120,7 +120,7 @@ impl SqliteSessionRepository {
             "SELECT id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
                     model_parameters_json, provider_connection_json,
                     created_at_ms, updated_at_ms, completed_at_ms,
-                    session_settings_revision,
+                    session_settings_revision, formal_verification,
                     archived_at_ms IS NOT NULL, active_run_id, active_turn_id,
                     active_run_lease_expires_at_ms,
                     (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
@@ -193,14 +193,14 @@ fn session_projection_from_row(
 ) -> rusqlite::Result<RawSessionProjectionState> {
     Ok(RawSessionProjectionState {
         session: session_record_with_identity_from_row(row)?,
-        archived: row.get(14)?,
-        active_run_id: row.get(15)?,
-        active_turn_id: row.get(16)?,
-        active_run_lease_expires_at_ms: row.get(17)?,
-        terminal_count: row.get(18)?,
-        terminal_json: row.get(19)?,
-        active_turn_sequence_no: row.get(20)?,
-        admission_revision: row.get(21)?,
+        archived: row.get(15)?,
+        active_run_id: row.get(16)?,
+        active_turn_id: row.get(17)?,
+        active_run_lease_expires_at_ms: row.get(18)?,
+        terminal_count: row.get(19)?,
+        terminal_json: row.get(20)?,
+        active_turn_sequence_no: row.get(21)?,
+        admission_revision: row.get(22)?,
     })
 }
 

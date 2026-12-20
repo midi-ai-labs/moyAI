@@ -972,7 +972,11 @@ async fn shared_archive_v68_forward_migration_preserves_v67_paused_execution() {
     db.execute_batch(&update_sql[update_start..update_end])
         .unwrap();
     db.execute_batch(
-        "DROP TABLE shared_history_files; DELETE FROM moyai_schema_migrations WHERE version IN (68,69,70);",
+        "DROP TABLE verification_evidence;
+         DROP TRIGGER sessions_keep_formal_verification;
+         ALTER TABLE sessions DROP COLUMN formal_verification;
+         DROP TABLE shared_history_files;
+         DELETE FROM moyai_schema_migrations WHERE version IN (68,69,70,71);",
     )
     .unwrap();
     assert_eq!(
@@ -1003,7 +1007,15 @@ async fn shared_archive_v68_forward_migration_preserves_v67_paused_execution() {
         .export_shared_archive("parent-job", reopened.paths())
         .unwrap()
         .unwrap();
-    assert_eq!(saved["schema_version"], 70);
+    assert_eq!(saved["schema_version"], 71);
+    assert!(
+        !reopened
+            .session_repo()
+            .get_session(yielded.session_id)
+            .await
+            .unwrap()
+            .formal_verification
+    );
     let db = rusqlite::Connection::open(&reopened.paths().database_path).unwrap();
     assert_eq!(
         db.query_row(

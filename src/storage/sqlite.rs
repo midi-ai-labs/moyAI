@@ -1985,7 +1985,10 @@ mod tests {
                 "PRAGMA wal_autocheckpoint=0;
             CREATE TABLE backup_fixture (message TEXT);
             INSERT INTO backup_fixture VALUES ('committed WAL row');
-            DELETE FROM moyai_schema_migrations WHERE version=70;",
+            DROP TABLE verification_evidence;
+            DROP TRIGGER sessions_keep_formal_verification;
+            ALTER TABLE sessions DROP COLUMN formal_verification;
+            DELETE FROM moyai_schema_migrations WHERE version=71;",
             )
             .unwrap();
         // An unwritable backup destination must leave the source at the old version.
@@ -1999,7 +2002,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(version(&writer), 69);
+        assert_eq!(version(&writer), 70);
         fs::remove_file(&backups).unwrap();
         fs::create_dir(&backups).unwrap();
         for name in ["v55.sqlite3", "v63.sqlite3", "v65.sqlite3", "notes.txt"] {
@@ -2011,11 +2014,11 @@ mod tests {
             assert!(backups.join(name).is_file());
         }
         let backup = Connection::open_with_flags(
-            backups.join("v69.sqlite3"),
+            backups.join("v70.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        assert_eq!(version(&backup), 69);
+        assert_eq!(version(&backup), 70);
         assert_eq!(
             backup
                 .query_row("SELECT message FROM backup_fixture", [], |r| r
@@ -2023,7 +2026,7 @@ mod tests {
                 .unwrap(),
             "committed WAL row"
         );
-        assert_eq!(version(&writer), 70);
+        assert_eq!(version(&writer), 71);
     }
 
     #[test]

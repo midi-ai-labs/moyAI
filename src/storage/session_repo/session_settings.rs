@@ -1,6 +1,72 @@
 use super::*;
 
 impl SqliteSessionRepository {
+    pub(crate) fn create_root_with_verification(
+        &self,
+        draft: NewSession,
+        enabled: bool,
+    ) -> Result<SessionRecord, StorageError> {
+        let draft = normalize_new_session_draft(draft)?;
+        let id = SessionId::new();
+        let mut connection = self.connection.lock().expect("sqlite mutex poisoned");
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut session =
+            insert_session_in_transaction(&transaction, id, &draft, SystemClock.now_ms())?;
+        if enabled {
+            transaction.execute(
+                "UPDATE sessions SET formal_verification=1 WHERE id=?1",
+                [id.to_string()],
+            )?;
+            session = session_record_from_connection(&transaction, id)?;
+        }
+        transaction.commit()?;
+        Ok(session)
+    }
+
+    /// Activation and turn admission use the same writer. Changes to unrelated
+    /// provider or permission settings invalidate a stale confirmation.
+    pub(crate) fn set_formal_verification(
+        &self,
+        id: SessionId,
+        expected_revision: u64,
+        enabled: bool,
+    ) -> Result<SessionRecord, StorageError> {
+        let mut connection = self.connection.lock().expect("sqlite mutex poisoned");
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session = session_record_from_connection(&tx, id)?;
+        if !enabled && session.formal_verification {
+            return Err(StorageError::Message(
+                "この会話ではOFFにできません。OFFで作業するときは、新しい会話を始めてください。"
+                    .into(),
+            ));
+        }
+        if session.session_settings_revision != expected_revision
+            || !enabled
+            || session.formal_verification
+        {
+            return Err(StorageError::Message(
+                "会話の設定が変わりました。再度確認してください。".into(),
+            ));
+        }
+        let changed = tx.execute(
+            "UPDATE sessions SET formal_verification=1, session_settings_revision=session_settings_revision+1
+             WHERE id=?1 AND session_settings_revision=?2 AND session_settings_revision<9223372036854775807
+             AND formal_verification=0
+             AND NOT EXISTS(SELECT 1 FROM session_spawn_edges WHERE child_session_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM remote_agent_jobs WHERE session_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM side_chat_bindings WHERE conversation_session_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM shared_run_checkpoints WHERE session_id=?1)",
+            params![id.to_string(),expected_revision])?;
+        if changed != 1 {
+            return Err(StorageError::Message(
+                "この会話では形式検証モードを変更できません。".into(),
+            ));
+        }
+        let updated = session_record_from_connection(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
     pub async fn compare_and_set_root_session_access_mode(
         &self,
         session_id: SessionId,

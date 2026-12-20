@@ -36,10 +36,11 @@ pub use store::{
     ProtocolPageRequest, SqliteProtocolEventStore,
 };
 pub(crate) use store::{
-    canonical_protocol_snapshot_from_connection, fork_agent_context_in_transaction_for_spawn,
-    fork_canonical_items_in_transaction, fork_shared_history_in_transaction,
-    insert_mailbox_append_order_in_transaction, insert_session_owned_event_bundle_in_transaction,
-    latest_protocol_turn_ids_in_transaction,
+    canonical_protocol_snapshot_from_connection, canonical_turn_history_with_append_positions,
+    fork_agent_context_in_transaction_for_spawn, fork_canonical_items_in_transaction,
+    fork_shared_history_in_transaction, insert_mailbox_append_order_in_transaction,
+    insert_session_owned_event_bundle_in_transaction, latest_protocol_turn_ids_in_transaction,
+    unique_terminal_for_turn,
 };
 
 macro_rules! protocol_id {
@@ -491,11 +492,13 @@ pub enum RuntimeEventMsg {
     },
     ApprovalRequested {
         call_id: ToolCallId,
+        #[serde(deserialize_with = "recorded_tool")]
         tool: ToolName,
         summary: String,
     },
     ApprovalResolved {
         call_id: ToolCallId,
+        #[serde(deserialize_with = "recorded_tool")]
         tool: ToolName,
         decision: PermissionDecision,
     },
@@ -821,6 +824,7 @@ pub enum TurnItemPayload {
     },
     ToolStatus {
         call_id: ToolCallId,
+        #[serde(deserialize_with = "recorded_tool")]
         tool: ToolName,
         status: ToolLifecycleStatus,
         title: String,
@@ -948,9 +952,22 @@ pub fn turn_item_internal_projection_roles_are_not_primary_display_fixture_passe
             .all(|payload| !payload.is_internal_projection_only())
 }
 
+// Pre-rename event records carry a typed name. Keep the original tool call
+// text intact and never reinterpret a retired name as an executable tool.
+fn recorded_tool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ToolName, D::Error> {
+    use serde::de::IntoDeserializer;
+
+    let name = String::deserialize(input)?;
+    if name == "verify" {
+        return Ok(ToolName::Invalid);
+    }
+    ToolName::deserialize(name.into_deserializer())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolLifecycleEnvelope {
     pub call_id: ToolCallId,
+    #[serde(deserialize_with = "recorded_tool")]
     pub tool: ToolName,
     pub status: ToolLifecycleStatus,
     pub title: String,

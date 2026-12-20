@@ -167,9 +167,11 @@ const PROVIDER_CONNECTION_PROFILES_VERSION: i64 = 60;
 const SIDE_CHAT_SYSTEM_PROMPT_VERSION: i64 = 61;
 const SIDE_CHAT_API_KEY_REFERENCES_VERSION: i64 = 69;
 const CLM_CHECKPOINT_VERSION: i64 = 70;
+const V71_FORMAL_VERIFICATION: &str = include_str!("../../migrations/V71__formal_verification.sql");
+const FORMAL_VERIFICATION_VERSION: i64 = 71;
 /// The last version `run_to_current` applies. Advance it together with that endpoint so
 /// startup keeps taking a backup before every later upgrade.
-const CURRENT_SCHEMA_VERSION: i64 = CLM_CHECKPOINT_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = FORMAL_VERIFICATION_VERSION;
 const CODEX_COMPACTION_CHECKPOINT_NAME: &str = "codex_compaction_checkpoint";
 const RECURSIVE_SESSION_SPAWN_EDGES_NAME: &str = "recursive_session_spawn_edges";
 const AGENT_OWNER_RESUME_REQUESTS_NAME: &str = "agent_owner_resume_requests";
@@ -645,12 +647,44 @@ pub(crate) fn run_to_current(connection: &Connection) -> Result<(), StorageError
             run_shared_run_checkpoints(connection)?;
             run_shared_history_files(connection)?;
             run_side_chat_api_key_references(connection)?;
-            return run_clm_checkpoint(connection);
+            run_clm_checkpoint(connection)?;
+            return run_formal_verification(connection);
         }
     }
     Err(StorageError::Message(format!(
         "storage migration did not reach current endpoint V{CURRENT_SCHEMA_VERSION}"
     )))
+}
+
+fn run_formal_verification(connection: &Connection) -> Result<(), StorageError> {
+    let tx = connection.unchecked_transaction()?;
+    if !schema_migration_applied(&tx, FORMAL_VERIFICATION_VERSION)? {
+        tx.execute_batch(V71_FORMAL_VERIFICATION)?;
+    }
+    if !schema_migration_has_exact_name(&tx, FORMAL_VERIFICATION_VERSION, "formal_verification")?
+        || !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions')
+               WHERE name='formal_verification' AND type='INTEGER' AND [notnull]=1 AND dflt_value='0')
+             AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='sessions' AND type='table'
+               AND sql LIKE '%CHECK (formal_verification IN (0, 1))%')",
+            [], |row| row.get::<_, bool>(0))?
+    {
+        return Err(StorageError::Message("invalid formal verification storage".into()));
+    }
+    for name in ["verification_evidence", "sessions_keep_formal_verification"] {
+        let sql: String = tx.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name=?1",
+            [name],
+            |row| row.get(0),
+        )?;
+        if sql.is_empty() || !V71_FORMAL_VERIFICATION.contains(&sql) {
+            return Err(StorageError::Message(format!(
+                "invalid verification schema for {name}"
+            )));
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn run_clm_checkpoint(connection: &Connection) -> Result<(), StorageError> {

@@ -710,6 +710,7 @@ fn renderer_fixture_session_record(title: &str) -> SessionRecord {
         access_mode: crate::config::AccessMode::Default,
         model_parameters: crate::session::SessionModelParameters::default(),
         provider_connection: None,
+        formal_verification: false,
         session_settings_revision: 0,
     }
 }

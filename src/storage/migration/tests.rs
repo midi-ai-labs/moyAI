@@ -8836,6 +8836,54 @@ fn v69_fresh_schema_rejects_marker_and_ownership_trigger_tampering() {
 }
 
 #[test]
+fn v71_preserves_old_sessions_and_rolls_back_bad_upgrades() {
+    let db = Connection::open_in_memory().unwrap();
+    run_to_current(&db).unwrap();
+    db.execute_batch(
+        "DROP TABLE verification_evidence;
+        DROP TRIGGER sessions_keep_formal_verification;
+        ALTER TABLE sessions DROP COLUMN formal_verification;
+        DELETE FROM moyai_schema_migrations WHERE version=71;",
+    )
+    .unwrap();
+    insert_v46_compaction_parent(&db);
+    db.execute_batch(
+        "CREATE TRIGGER deny_upgrade BEFORE INSERT ON moyai_schema_migrations
+        WHEN NEW.version=71 BEGIN SELECT RAISE(ABORT,'blocked'); END;",
+    )
+    .unwrap();
+    assert!(run_to_current(&db).is_err());
+    assert!(!schema_migration_applied(&db, 71).unwrap());
+    assert!(
+        db.prepare("SELECT formal_verification FROM sessions")
+            .is_err()
+    );
+    db.execute_batch("DROP TRIGGER deny_upgrade").unwrap();
+    run_to_current(&db).unwrap();
+    assert_eq!(
+        db.query_row("SELECT formal_verification FROM sessions", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    db.execute("UPDATE sessions SET formal_verification=1", [])
+        .unwrap();
+    assert!(
+        db.execute("UPDATE sessions SET formal_verification=0", [])
+            .is_err()
+    );
+    run_to_current(&db).unwrap();
+    assert!(
+        db.query_row("SELECT formal_verification FROM sessions", [], |r| r
+            .get::<_, bool>(0))
+            .unwrap()
+    );
+    db.execute_batch("DROP TRIGGER sessions_keep_formal_verification")
+        .unwrap();
+    assert!(run_to_current(&db).is_err());
+}
+
+#[test]
 fn v70_checkpoint_marker_is_forward_only_and_idempotent() {
     let connection = Connection::open_in_memory().unwrap();
     run_to_current(&connection).unwrap();
