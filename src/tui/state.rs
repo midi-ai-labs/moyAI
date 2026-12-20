@@ -1385,6 +1385,7 @@ pub(crate) const fn tool_action_label(tool: ToolName) -> &'static str {
         ToolName::Grep => "ファイル内の検索",
         ToolName::Read => "ファイルの確認",
         ToolName::ReadHistory => "会話履歴の確認",
+        ToolName::FormalCheck => "形式検証・相談",
         ToolName::ApplyPatch | ToolName::Write => "ファイルの更新",
         ToolName::Shell => "コマンド",
         ToolName::ShellStart => "継続コマンドの開始",

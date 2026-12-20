@@ -4,6 +4,7 @@ include!("model_compaction_tests.rs");
 include!("security_review_tests.rs");
 
 mod remote_wait;
+mod verification;
 
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
@@ -1684,6 +1685,7 @@ async fn shared_project_compaction_fixture(root: bool) {
         true,
         None,
         Some(shared),
+        None,
     )
     .await
     .expect("shared run compacts through the ordinary agent loop");
@@ -5355,6 +5357,7 @@ async fn auto_review_first_step_fixture(shared: Option<shared::SharedRunContext>
         false,
         None,
         shared,
+        None,
     )
     .await
     .expect("run");
@@ -6071,6 +6074,7 @@ async fn mcp_runtime_config_fixture(bootstrap_enabled: bool, shared: bool) {
         false,
         Some(bootstrap),
         shared.then(|| shared_project_test_context("")),
+        None,
     )
     .await
     .unwrap();
@@ -8957,6 +8961,7 @@ async fn run_scripted_with_api_key_resolver(
         false,
         None,
         None,
+        None,
     )
     .await
 }
@@ -9048,6 +9053,7 @@ async fn run_scripted_with_control_tool_and_protocol_recording(
         true,
         None,
         None,
+        None,
     )
     .await
 }
@@ -9133,6 +9139,7 @@ async fn run_scripted_internal_with_prior_user(
         false,
         None,
         None,
+        None,
     )
     .await
 }
@@ -9153,10 +9160,15 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
     record_protocol_events: bool,
     bootstrap_mcp: Option<crate::config::McpConfig>,
     shared_run: Option<shared::SharedRunContext>,
+    verification_case: Option<(&str, bool, &[(&str, &str)], Option<&ScriptedRun>)>,
 ) -> Result<ScriptedRun, AgentError> {
+    let (instruction, verify, files, resume) =
+        verification_case.unwrap_or(("write hello.txt", false, &[], None));
     let run_control_observer = run_control.clone();
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = Utf8PathBuf::from_path_buf(temp.keep()).expect("utf8 temp");
+    let root = resume.map(|run| run.root.clone()).unwrap_or_else(|| {
+        let temp = tempfile::tempdir().expect("tempdir");
+        Utf8PathBuf::from_path_buf(temp.keep()).expect("utf8 temp")
+    });
     let storage_paths = StoragePaths {
         data_dir: root.join(".moyai-data"),
         database_path: root.join(".moyai-data/moyai.sqlite3"),
@@ -9171,11 +9183,18 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
         .upsert_project(workspace.project_id, &workspace.root, "test", "none")
         .await
         .expect("project");
+    for (name, body) in files {
+        std::fs::write(root.join(name), body).unwrap();
+    }
+    let evidence_access =
+        verification_case.map(|_| store.session_repo().observe_verification_evidence());
     let session_service = crate::session::SessionService::new(store.clone());
     let session = session_service
-        .start_or_resume(
+        .start_with_verification(
             SessionStartRequest {
-                selector: SessionSelector::New,
+                selector: resume.map_or(SessionSelector::New, |run| {
+                    SessionSelector::ById(run.session_id)
+                }),
                 title: Some("test".to_string()),
                 cwd: root.clone(),
                 model: "scripted".to_string(),
@@ -9186,10 +9205,21 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
                 ),
             },
             workspace.clone(),
+            verify,
         )
         .await
         .expect("session");
     let session_id = session.session.id;
+    if let Some(access) = &evidence_access {
+        // SQLite prepares a reverse foreign-key check on INSERT INTO sessions.
+        // Only the reference column is involved, never an evidence payload.
+        let mut creation = access.lock().unwrap();
+        assert!(
+            creation.iter().all(|a| a == "read session_id"),
+            "{creation:?}"
+        );
+        creation.clear();
+    }
     if success_commit_interrupt == Some(TurnInterruptionCause::AgentInterrupted) {
         let owner = session_service
             .start_or_resume(
@@ -9243,9 +9273,9 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
     let user_turn = UserTurn {
         turn_id,
         items: vec![UserInputItem::Text {
-            text: "write hello.txt".to_string(),
+            text: instruction.to_string(),
         }],
-        prompt_dispatch: Some(PromptDispatchPart::raw("write hello.txt")),
+        prompt_dispatch: Some(PromptDispatchPart::raw(instruction)),
         editor_context: None,
     };
     let user_protocol_sequence_no = if let Some(prior_user_text) = prior_user_text {
@@ -9293,7 +9323,7 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
                         let is_initial_user = match &item.payload {
                             HistoryItemPayload::UserTurn { content, .. } => matches!(
                                 content.as_slice(),
-                                [ContentPart::Text { text }] if text == "write hello.txt"
+                                [ContentPart::Text { text }] if text == instruction
                             ),
                             _ => false,
                         };
@@ -9431,6 +9461,15 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
         execute_scripted_agent(&agent, run_request, &mut prompt, &mut sink).await
     };
 
+    if let Some(access) = evidence_access {
+        let turn = access.lock().unwrap();
+        if verify {
+            assert!(turn.iter().any(|a| a == "read payload"), "{turn:?}");
+            assert!(turn.iter().any(|a| a == "insert"), "{turn:?}");
+        } else {
+            assert!(turn.is_empty(), "{turn:?}");
+        }
+    }
     Ok(ScriptedRun {
         summary,
         run_control: run_control_observer,

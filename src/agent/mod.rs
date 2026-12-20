@@ -8,6 +8,7 @@ mod model_compaction;
 mod security_review;
 mod turn_settlement;
 mod turn_tally;
+mod verification;
 use turn_tally::TurnTally;
 pub mod shared;
 pub mod step_context;
@@ -38,7 +39,8 @@ use crate::llm::{
     ModelMessage, ModelProfile, ModelToolCall, ToolSchema,
 };
 #[cfg(test)]
-use crate::protocol::{ContentPart, HistoryItem, HistoryItemPayload};
+use crate::protocol::HistoryItem;
+use crate::protocol::{ContentPart, HistoryItemPayload};
 use crate::protocol::{HistoryItemId, ModelResponseId, ProtocolEventStore, TurnId};
 use crate::runtime::{
     CompactionCheckpointBudget, CompactionDiagnostic, CompactionDiagnosticOutcome,
@@ -496,6 +498,7 @@ impl AgentLoop {
             .map(|checkpoint| checkpoint.progress)
             .unwrap_or_default();
         let started_at = Instant::now();
+        let mut verification = verification::Run::for_turn(self, &request);
         let mut tally = TurnTally::from_progress(progress);
         let goal_snapshot = request.turn.goal().cloned();
         let active_goal_id_for_turn = goal_snapshot
@@ -517,6 +520,9 @@ impl AgentLoop {
         let outcome: Result<shared::AgentRunOutcome, AgentError> = async {
             'model_round: loop {
                 if request.run_control.is_cancelled() {
+                    if let Some(run) = &mut verification {
+                        run.incomplete(self, &request, sink);
+                    }
                     return self
                         .finish_for_cause(
                             &request,
@@ -547,6 +553,11 @@ impl AgentLoop {
                 }
                 let step_config = request.turn.resolved_config().runtime_config();
                 let mut step_registry = self.registry.with_config_overlays(step_config);
+                if let Some(run) = &mut verification {
+                    run.ingest(&request);
+                    run.invalidate_previous(self, &request, sink)?;
+                    step_registry.with_turn_tool(run.tool());
+                }
                 if self.shared_run.is_some() {
                     step_registry.remove_legacy_local_team_tools();
                     step_registry.retain_tools(|name| !matches!(name,
@@ -589,8 +600,11 @@ impl AgentLoop {
                     agent.set_activity(format!("Preparing model request {}", tally.model_request_count + 1));
                 }
 
-                let prepared_request =
+                let mut prepared_request =
                     self.chat_request(&request, &step, &messages, &tool_plan, goal_snapshot.as_ref())?;
+                if let Some(run) = &verification {
+                    run.prepare(&mut prepared_request.chat_request);
+                }
                 let overflow_margin_tokens = request
                     .turn
                     .resolved_config()
@@ -775,9 +789,13 @@ impl AgentLoop {
                         sent_request.clone(),
                         model_response_id,
                         sink,
+                        false,
                     )
                     .await?
                 else {
+                    if let Some(run) = &mut verification {
+                        run.incomplete(self, &request, sink);
+                    }
                     return self
                         .finish_for_cause(
                             &request,
@@ -825,6 +843,9 @@ impl AgentLoop {
                 }
 
                 if response.finish_reason == FinishReason::Cancelled {
+                    if let Some(run) = &mut verification {
+                        run.incomplete(self, &request, sink);
+                    }
                     return self
                         .finish_for_cause(
                             &request,
@@ -836,6 +857,9 @@ impl AgentLoop {
                         .await;
                 }
                 if request.run_control.is_cancelled() {
+                    if let Some(run) = &mut verification {
+                        run.incomplete(self, &request, sink);
+                    }
                     return self
                         .finish_for_cause(
                             &request,
@@ -967,7 +991,15 @@ impl AgentLoop {
                     {
                         continue;
                     }
-                    return self
+                    if let Some(run) = &mut verification {
+                        if Box::pin(run.finish(self, &request, &mut tally, sink, &collector.text,model_response_id))
+                            .await?
+                            || request.run_control.is_cancelled()
+                        {
+                            continue 'model_round;
+                        }
+                    }
+                    let mut settled=self
                         .commit_success_terminal(
                             &request,
                             &tally,
@@ -976,7 +1008,15 @@ impl AgentLoop {
                             mailbox_delivery_phase == MailboxDeliveryPhase::CurrentTurnAll,
                             sink,
                         )
-                        .await;
+                        .await?;
+                    if let Some(run)=&verification
+                        && run.awaiting_answer()
+                        && let shared::AgentRunOutcome::Completed(summary)=&mut settled
+                        && summary.final_response_id()==Some(model_response_id)
+                    {
+                        summary.wait_for_user();
+                    }
+                    return Ok(settled);
                 }
 
                 mailbox_delivery_phase = mailbox_delivery_phase.after_model_tool_call();
@@ -1007,8 +1047,12 @@ impl AgentLoop {
                     }
                 }
                 let mut model_compaction_summary = None;
+                let single_call = prepared_tool_calls.len()==1;
                 for call in prepared_tool_calls {
                     if request.run_control.is_cancelled() {
+                        if let Some(run) = &mut verification {
+                            run.incomplete(self, &request, sink);
+                        }
                         return self
                             .finish_for_cause(
                                 &request,
@@ -1027,14 +1071,18 @@ impl AgentLoop {
                     *tally.tool_calls_by_name
                         .entry(call.call.tool_name.clone())
                         .or_default() += 1;
+                    if let Some(run) = &mut verification {
+                        run.before(&request.session.workspace, &call);
+                    }
                     let tool_output = self
                         .handle_tool_call(
                             tool_plan.router(),
                             &tool_services,
                             &request,
                             call.clone(),
-                            &mut tally.model_request_count,
-                            &mut tally.cumulative_token_usage,
+                            verification.as_deref_mut(),
+                            single_call,
+                            &mut tally,
                             prompt,
                             sink,
                         )
@@ -1070,6 +1118,9 @@ impl AgentLoop {
                             change_count: interrupted_change_count,
                         } => {
                             tally.change_count += interrupted_change_count;
+                            if let Some(run) = &mut verification {
+                                run.incomplete(self, &request, sink);
+                            }
                             return self
                                 .finish_for_cause(
                                     &request,
@@ -1115,6 +1166,9 @@ impl AgentLoop {
         match outcome {
             Ok(summary) => Ok(summary),
             Err(error) => {
+                if let Some(run) = &mut verification {
+                    run.incomplete(self, &request, sink);
+                }
                 self.settle_run_error(
                     &request,
                     error,
@@ -1134,6 +1188,7 @@ impl AgentLoop {
         mut chat_request: ChatRequest,
         response_id: ModelResponseId,
         sink: &mut dyn RunEventSink,
+        internal: bool,
     ) -> Result<
         Option<(
             Result<LlmResponseSummary, crate::error::LlmError>,
@@ -1166,6 +1221,7 @@ impl AgentLoop {
         self.attach_provider_api_key(request, &mut chat_request)?;
 
         let mut collector = StreamingResponseCollector::new(response_id, sink);
+        collector.internal = internal;
         collector.late_diagnostics = chat_request.pending_system_prompt_tokens.map(|_| {
             (
                 request.session.session.id,
@@ -1961,8 +2017,9 @@ impl AgentLoop {
         tool_services: &ToolServices,
         request: &AgentRunRequest,
         call: PreparedModelToolCall,
-        model_request_count: &mut usize,
-        cumulative_token_usage: &mut crate::session::CumulativeTokenUsage,
+        verification: Option<&mut verification::Run>,
+        single_call: bool,
+        tally: &mut TurnTally,
         prompt: &mut dyn ConfirmationPrompt,
         sink: &mut dyn RunEventSink,
     ) -> Result<ToolDispatchOutcome, AgentError> {
@@ -1977,8 +2034,9 @@ impl AgentLoop {
         // Classification is host-owned. Invalid calls below never execute.
         let mut metadata = serde_json::json!({"security_effect": "read"});
 
-        if let Some(error_text) = validation_error {
-            let result_text = format!("invalid arguments for `{}`: {error_text}", call.tool_name);
+        if let Some(result_text) = validation_error
+            .map(|error_text| format!("invalid arguments for `{}`: {error_text}", call.tool_name))
+        {
             let Some(settlement) = request.run_control.begin_tool_settlement() else {
                 return self
                     .settle_pending_tool_for_run_cause(
@@ -2023,8 +2081,8 @@ impl AgentLoop {
             agent_loop: self,
             request,
             committed_tool_request: &call,
-            model_request_count,
-            cumulative_token_usage,
+            model_request_count: &mut tally.model_request_count,
+            cumulative_token_usage: &mut tally.cumulative_token_usage,
             sink,
             pending_retry_lease: None,
             review_retry_lease: None,
@@ -2097,7 +2155,23 @@ impl AgentLoop {
             .unwrap_or(metadata);
         ensure_admission_active(&self.store, request).await?;
         match execution_result {
-            Ok(result) => {
+            Ok(mut result) => {
+                if let Some(run) = verification {
+                    if tool_name == crate::tool::ToolName::FormalCheck {
+                        Box::pin(run.execute(
+                            self,
+                            request,
+                            tally,
+                            sink,
+                            tool_call_id,
+                            single_call,
+                            &mut result,
+                        ))
+                        .await?;
+                        ensure_admission_active(&self.store, request).await?;
+                    }
+                    run.observe(&request.session.workspace, tool_name, &result);
+                }
                 let result_text = tool_result_text(&result);
                 let change_count = result.recorded_changes.len();
                 let metadata = merge_tool_metadata(metadata, &result);
@@ -3829,6 +3903,7 @@ impl LlmEventSink for ResponseCollector {
 }
 
 struct StreamingResponseCollector<'a> {
+    internal: bool,
     inner: ResponseCollector,
     response_id: ModelResponseId,
     sink: &'a mut dyn RunEventSink,
@@ -3892,6 +3967,7 @@ impl LlmEventSink for CompactionResponseCollector<'_> {
 impl<'a> StreamingResponseCollector<'a> {
     fn new(response_id: ModelResponseId, sink: &'a mut dyn RunEventSink) -> Self {
         Self {
+            internal: false,
             inner: ResponseCollector::default(),
             response_id,
             sink,
@@ -3919,6 +3995,9 @@ impl LlmEventSink for StreamingResponseCollector<'_> {
     }
 
     fn push(&mut self, event: LlmEvent) -> Result<(), crate::error::LlmError> {
+        if self.internal {
+            return self.inner.push(event);
+        }
         match &event {
             LlmEvent::TextDelta(delta) => self
                 .sink
@@ -4230,7 +4309,6 @@ fn messages_from_history(history_items: &[HistoryItem]) -> Vec<ModelMessage> {
     context_manager::ContextManager::rehydrate(history_items.to_vec()).model_messages(true)
 }
 
-#[cfg(test)]
 fn content_text(content: &[ContentPart]) -> String {
     content
         .iter()
