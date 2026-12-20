@@ -1383,6 +1383,13 @@ export function renderComposer(
       <div class="composer-actions">
         <button class="add-button icon-only" data-action="toggle-attachment-tray" title="画像添付" aria-label="画像添付" ${state.image_input_enabled ? "" : "disabled"}>${icon("plus")}</button>
         <button class="icon-only" data-action="show-command-palette" title="検索 / コマンド" aria-label="検索 / コマンド">${icon("more")}</button>
+        ${state.hub_project_open ? "" : state.formal_verification == null
+          ? '<span class="verification-unavailable" role="status">形式検証モード 確認中</span>'
+          : `<button data-action="formal-verification" class="verification-switch" role="switch" aria-checked="${state.formal_verification}" aria-label="形式検証モード"
+              title="${state.formal_verification ? "OFFで作業するには新しいチャットを始めます" : state.busy ? "次の依頼から形式検証モードをONにする" : "形式検証モードをONにする"}"
+              ${state.navigation_loading || (state.busy && !state.draft_target.sessionId) ? "disabled" : ""}>
+              <span>形式検証モード</span><span aria-hidden="true" class="verification-track"></span><strong>${state.formal_verification ? "ON" : "OFF"}</strong>
+            </button>`}
         <button class="composer-text-action" data-action="enhance-prompt" title="${enhanceTitle}" aria-labelledby="enhance-prompt-label" ${state.enhance_enabled ? "" : "disabled"}>${icon("sparkles")}<span id="enhance-prompt-label">依頼を整える</span></button>
         <button class="send composer-text-action" data-action="send" title="${sendTitle}" aria-label="${sendTitle}" ${state.can_submit && !receiverBlocked ? "" : "disabled"}><span>送信</span>${icon("send")}</button>
       </div>

@@ -150,6 +150,12 @@ impl DesktopController {
             |route| Arc::new(self.app.run_service.with_hub_turn(route.clone())),
         );
         let run_service =
+            if request.session_id.is_none() && self.state.composer.verify_new_conversation {
+                Arc::new(run_service.with_new_conversation_verification())
+            } else {
+                run_service
+            };
+        let run_service =
             if self.state.composer.retained_images.is_empty() {
                 run_service
             } else {

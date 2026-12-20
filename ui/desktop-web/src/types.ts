@@ -421,6 +421,7 @@ export interface DesktopWebState {
   access_label: string;
   access_target: AccessModeMutationTarget;
   session_settings: SessionSettingsProjection;
+  formal_verification?: boolean | null;
   config_draft_capabilities: ConfigDraftCapabilitiesProjection;
   current_session_label: string;
   selected_session_title: string;

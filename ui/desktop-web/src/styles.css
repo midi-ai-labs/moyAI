@@ -2394,6 +2394,61 @@ select:focus-visible,
   font-size: 12px;
 }
 
+.composer-actions .verification-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.verification-track {
+  display: flex;
+  align-items: center;
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--quiet);
+}
+
+.verification-track::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--bg);
+}
+
+.verification-switch strong {
+  min-width: 3ch;
+  text-align: left;
+}
+
+.verification-switch[aria-checked="true"] .verification-track {
+  justify-content: flex-end;
+  background: var(--accent);
+}
+
+.composer-actions .verification-switch[aria-checked="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+}
+
+.verification-unavailable {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (forced-colors: active) {
+  .verification-track { border: 1px solid ButtonText; }
+  .verification-track::before { background: ButtonText; }
+}
+
 .composer-actions button.icon-only {
   padding: 0;
 }

@@ -642,7 +642,10 @@ function representativeSurfaces(): RenderedSurface[] {
     } }) },
     { name: "thread", html: renderThreadContent(base, local) },
     { name: "pending-turn-input", html: renderPendingTurnInputs(base.pending_turn_inputs) },
-    { name: "composer", html: renderComposer(base, local) },
+    { name: "composer", html: renderComposer({ ...base, formal_verification: false }, local) },
+    { name: "verification", html: renderLocalConfirmation({
+      kind: "verification", expectedTarget: base.draft_target, revision: null, locked: false, running: false,
+    }) },
     { name: "plan", html: renderPlanProjection(base) },
     { name: "artifact-output", html: renderArtifactPane(base, local) },
     { name: "file-view", html: renderArtifactPane(base, defaultRenderLocal({ artifactPane: {
@@ -1834,6 +1837,26 @@ test("update preparation actions open and close with the preparation and stop at
   const exitMarkup = renderDesktopMarkup(exiting, { backgroundInert: false, taskActivityDelay: "0ms" });
   assert.match(exitMarkup, /desktop-exit-notice/);
   assert.doesNotMatch(exitMarkup, /desktop-update-notice/);
+});
+
+test("verification preserves the active turn and a locked chat only offers close", () => {
+  const state = representativeState({ formal_verification: true });
+  const shown = renderComposer(state, defaultRenderLocal());
+  assert.match(shown, /role="switch" aria-checked="true"[\s\S]*?>ON</);
+  const off = renderComposer({ ...state, formal_verification: false }, defaultRenderLocal());
+  assert.match(off, /role="switch" aria-checked="false"[\s\S]*?>OFF</);
+  const unknown = renderComposer({ ...state, formal_verification: null }, defaultRenderLocal());
+  assert.match(unknown, /形式検証モード 確認中/);
+  assert.doesNotMatch(unknown, /data-action="formal-verification"/);
+  const target = {kind: "verification", expectedTarget: state.draft_target, revision: "1", running: true} as const;
+  const confirm = renderLocalConfirmation({ ...target, locked: false });
+  assert.match(confirm, /Z3やLean/);
+  assert.match(confirm, /次の依頼から/);
+  assert.deepEqual(actionIds(confirm).sort(), ["cancel-local-confirm", "enable-verification"]);
+  const locked = renderLocalConfirmation({ ...target, locked: true });
+  assert.match(locked, /この会話ではOFFにできません/);
+  assert.deepEqual(actionIds(locked), ["cancel-local-confirm"]);
+  assert.doesNotMatch(renderComposer({...state, hub_project_open: true}, defaultRenderLocal()), /data-action="formal-verification"/);
 });
 
 test("every registry action is render-reachable or has one explicit host contract", () => {

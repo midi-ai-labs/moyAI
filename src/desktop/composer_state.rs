@@ -10,6 +10,7 @@ pub struct DesktopComposerState {
     owner_workspace_path: String,
     owner_session_id: Option<SessionId>,
     owner_generation: u64,
+    pub(crate) verify_new_conversation: bool,
 }
 
 impl DesktopComposerState {
@@ -41,6 +42,7 @@ impl DesktopComposerState {
     }
 
     pub fn adopt_owner(&mut self, workspace_path: &str, session_id: Option<SessionId>) {
+        self.verify_new_conversation = false;
         self.owner_workspace_path = workspace_path.to_string();
         self.owner_session_id = session_id;
     }
@@ -61,6 +63,7 @@ impl DesktopComposerState {
     }
 
     fn advance_owner_generation(&mut self) {
+        self.verify_new_conversation = false;
         self.owner_generation = self.owner_generation.saturating_add(1);
     }
 }

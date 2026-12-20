@@ -705,6 +705,7 @@ pub struct DesktopWebState {
     pub access_label: String,
     pub access_target: DesktopAccessModeMutationTargetProjection,
     pub session_settings: DesktopSessionSettingsProjection,
+    pub formal_verification: Option<bool>,
     pub config_draft_capabilities: DesktopConfigDraftCapabilitiesProjection,
     pub current_session_label: String,
     pub selected_session_title: String,
@@ -1282,6 +1283,18 @@ pub(crate) fn desktop_web_state_with_permission(
         background_mutation_pending: state.background_mutation_pending(),
         overlay: overlay_key(state.view.overlay).to_string(),
         hub_project_open: state.view.hub_project_open,
+        formal_verification: if state.view.hub_project_open {
+            None
+        } else {
+            match state.app_state.current_session_id {
+                Some(id) => state
+                    .open_session
+                    .as_ref()
+                    .filter(|s| s.session_id() == id)
+                    .map(|s| s.session().formal_verification),
+                None => Some(state.composer.verify_new_conversation),
+            }
+        },
         about: about_projection(),
         side_chat,
         project_rows: state.snapshot.project_rows.clone(),
