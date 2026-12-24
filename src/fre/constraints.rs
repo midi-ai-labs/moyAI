@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
+use super::smt::{self, Expr, Kind, Types};
 use super::{Failure, Verifiers};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 pub type Witness = BTreeMap<String, i64>;
 
@@ -51,20 +52,6 @@ impl Comparison {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub(crate) enum Expr {
-    Integer(i64),
-    Name(String),
-    Apply { op: String, args: Vec<Expr> },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sort {
-    Int,
-    Bool,
-}
-
 fn literal(n: i64) -> String {
     if n < 0 {
         format!("(- {})", n.unsigned_abs())
@@ -73,163 +60,67 @@ fn literal(n: i64) -> String {
     }
 }
 
-impl Expr {
-    fn emit(&self, names: &[String], expected: Sort) -> Result<String, Failure> {
-        use Sort::{Bool, Int};
-        let (sort, term) = match self {
-            Self::Integer(n) => (Int, literal(*n)),
-            Self::Name(s) => {
-                let i = names
-                    .iter()
-                    .position(|n| n == s)
-                    .ok_or_else(|| Failure::Invalid(format!("undeclared variable: {s}")))?;
-                // Source names never become solver commands or identifiers.
-                (Int, format!("v{i}"))
-            }
-            Self::Apply { op, args } if op == "ite" && args.len() == 3 => (
-                expected,
-                format!(
-                    "(ite {} {} {})",
-                    args[0].emit(names, Bool)?,
-                    args[1].emit(names, expected)?,
-                    args[2].emit(names, expected)?
-                ),
-            ),
-            Self::Apply { op, args } => {
-                let (symbol, input, output, arity) = match op.as_str() {
-                    "lt" => ("<", Int, Bool, 2),
-                    "le" => ("<=", Int, Bool, 2),
-                    "gt" => (">", Int, Bool, 2),
-                    "ge" => (">=", Int, Bool, 2),
-                    "eq" => ("=", Int, Bool, 2),
-                    "sub" => ("-", Int, Int, 2),
-                    "sum" => ("+", Int, Int, 0),
-                    "count" => ("+", Bool, Int, 0),
-                    "and" => ("and", Bool, Bool, 0),
-                    "or" => ("or", Bool, Bool, 0),
-                    "not" => ("not", Bool, Bool, 1),
-                    "implies" => ("=>", Bool, Bool, 2),
-                    _ => {
-                        return Err(Failure::Unsupported(
-                            "operator outside the supported fragment",
-                        ));
-                    }
-                };
-                if args.is_empty() || (arity != 0 && args.len() != arity) {
-                    return Err(Failure::Invalid(format!("incorrect arity: {op}")));
-                }
-                let mut terms = Vec::new();
-                for arg in args {
-                    let term = arg.emit(names, input)?;
-                    terms.push(if op == "count" {
-                        format!("(ite {term} 1 0)")
-                    } else {
-                        term
-                    });
-                }
-                let value = if arity == 0 && terms.len() == 1 {
-                    terms.remove(0)
-                } else {
-                    format!("({symbol} {})", terms.join(" "))
-                };
-                (output, value)
-            }
-        };
-        if sort != expected {
-            return Err(Failure::Invalid(
-                "expected a different expression type".into(),
-            ));
-        }
-        Ok(term)
-    }
-
-    // Independently replay witnesses with integer arithmetic. With at most 32 KiB
-    // of input and only addition/subtraction, i128 covers sums of i64 leaves.
-    fn eval(&self, model: &Witness) -> i128 {
-        match self {
-            Self::Integer(n) => i128::from(*n),
-            Self::Name(name) => i128::from(model[name]),
-            Self::Apply { op, args } => {
-                let mut values = args.iter().map(|a| a.eval(model));
-                let mut next = || values.next().expect("arity checked before solving");
-                match op.as_str() {
-                    "ite" => {
-                        if next() == 1 {
-                            args[1].eval(model)
-                        } else {
-                            args[2].eval(model)
-                        }
-                    }
-                    "sum" | "count" => values.sum(),
-                    "sub" => next() - next(),
-                    "lt" => (next() < next()).into(),
-                    "le" => (next() <= next()).into(),
-                    "gt" => (next() > next()).into(),
-                    "ge" => (next() >= next()).into(),
-                    "eq" => (next() == next()).into(),
-                    "and" => values.all(|x| x == 1).into(),
-                    "or" => values.any(|x| x == 1).into(),
-                    "not" => (next() == 0).into(),
-                    "implies" => (next() == 0 || next() == 1).into(),
-                    _ => unreachable!("operator checked before solving"),
-                }
-            }
-        }
-    }
-}
-
 const REGIONS: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
 
 pub(super) async fn compare(
     v: &Verifiers,
-    names: Vec<String>,
+    types: &Types,
     assumptions: Vec<Expr>,
     left: Expr,
     right: Expr,
 ) -> Result<Comparison, Failure> {
-    if names.is_empty() || names.len() > 64 {
-        return Err(Failure::Invalid("expected 1..64 variables".into()));
+    if types.len() > 64 || types.keys().any(|n| !smt::identifier(n)) {
+        return Err(Failure::Invalid(
+            "variables に使えるのは英字などの文字か _ で始まる変数名で、64個までです".into(),
+        ));
     }
-    let mut script = String::from("(set-option :timeout 1500)\n(set-logic QF_LIA)\n");
-    for (i, name) in names.iter().enumerate() {
-        if name.is_empty()
-            || name.len() > 128
-            || names[..i].contains(name)
-            || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
-        {
-            return Err(Failure::Invalid("invalid or duplicate variable".into()));
-        }
-        writeln!(script, "(declare-const v{i} Int)").unwrap();
+    let names = types.keys().cloned().collect::<Vec<_>>();
+    let mut base = String::from("(set-option :timeout 1500)\n(set-logic QF_NIA)\n");
+    base.push_str("(define-fun max ((a Int)(b Int)) Int (ite (> a b) a b))\n(define-fun min ((a Int)(b Int)) Int (ite (< a b) a b))\n");
+    for (i, (name, sort)) in types.iter().enumerate() {
+        writeln!(
+            base,
+            "(declare-const |{name}| {sort:?})\n(define-fun @v{i} () {sort:?} |{name}|)"
+        )
+        .unwrap();
     }
-    // Bound every integer even if neither proposal mentions its domain.
-    for i in 0..names.len() {
-        writeln!(script, "(assert (<= (- {0}) v{1} {0}))", super::LIMIT, i).unwrap();
-    }
-    for term in &assumptions {
-        writeln!(script, "(assert {})", term.emit(&names, Sort::Bool)?).unwrap();
-    }
+    // One line per field. No user-supplied symbol can name an internal definition.
+    let mut fields = vec!["left.expr".to_string(), "right.expr".to_string()];
+    let first = base.lines().count() + 1;
+    let mut script = base.clone();
     writeln!(
         script,
-        "(define-fun a () Bool {})",
-        left.emit(&names, Sort::Bool)?
+        "(define-fun @left () Bool {})\n(define-fun @right () Bool {})",
+        left.text, right.text
     )
     .unwrap();
-    writeln!(
-        script,
-        "(define-fun b () Bool {})",
-        right.emit(&names, Sort::Bool)?
-    )
-    .unwrap();
-    // Batch the four decisions. Only request values for satisfiable regions:
-    // get-value after unsat is a protocol error. At most two local processes.
-    let queries = REGIONS
-        .map(|(a, b)| format!("(push 1)\n(assert (and (= a {a}) (= b {b})))\n(check-sat)\n"));
+    for (i, term) in assumptions.iter().enumerate() {
+        fields.push(format!("assumptions[{i}].expr"));
+        writeln!(script, "(assert {})", term.text).unwrap();
+    }
+    // Request values only for satisfiable regions.
+    let queries = REGIONS.map(|(a, b)| {
+        format!("(push 1)\n(assert (and (= @left {a}) (= @right {b})))\n(check-sat)\n")
+    });
     let mut scan = script.clone();
     for query in &queries {
         scan.push_str(query);
         scan.push_str("(pop 1)\n");
     }
-    let scan_output = v.z3(&scan).await?;
+    let scan_output = v.z3(&scan).await.map_err(|e| {
+        if let Failure::Invalid(detail) = &e {
+            let line = detail
+                .strip_prefix("line ")
+                .and_then(|s| s.split_whitespace().next())
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(first));
+            let field = line
+                .and_then(|i| fields.get(i))
+                .map_or("variables", String::as_str);
+            return Failure::Invalid(format!("{field}　Z3　{detail}"));
+        }
+        e
+    })?;
     let mut statuses = scan_output.lines();
     let mut requested = Vec::new();
     let mut unknown = false;
@@ -240,14 +131,14 @@ pub(super) async fn compare(
                 unknown = true;
                 continue;
             }
-            "timeout" => return Err(Failure::Unknown("Z3 timed out")),
+            "timeout" => return Err(Failure::Undecided),
             "sat" => {}
             _ => return Err(Failure::Backend("invalid Z3 status".into())),
         }
         requested.push(index);
         script.push_str(&query);
         for i in 0..names.len() {
-            writeln!(script, "(get-value (v{i}))").unwrap();
+            writeln!(script, "(get-value (@v{i}))").unwrap();
         }
         script.push_str("(pop 1)\n");
     }
@@ -263,16 +154,35 @@ pub(super) async fn compare(
     }
     let output = v.z3(&script).await?;
     let witnesses = parse_models(&output, &names, requested.len())?;
+    // Fresh solver, no premises asserted. With all inputs fixed the negation
+    // must be impossible, including for partial operations such as div by zero.
+    let mut replay = base;
+    let n = requested.len();
     for (index, witness) in requested.into_iter().zip(witnesses) {
         let (a, b) = REGIONS[index];
-        if assumptions.iter().any(|e| e.eval(&witness) != 1)
-            || (left.eval(&witness) == 1, right.eval(&witness) == 1) != (a, b)
-        {
-            return Err(Failure::Backend(
-                "witness does not satisfy the input expressions".into(),
-            ));
+        replay.push_str("(push 1)\n");
+        for (name, value) in &witness {
+            let value = match types[name] {
+                Kind::Int => literal(*value),
+                Kind::Bool => (*value == 1).to_string(),
+            };
+            writeln!(replay, "(assert (= |{name}| {value}))").unwrap();
         }
+        write!(
+            replay,
+            "(assert (not (and (= {} {a}) (= {} {b})",
+            left.text, right.text
+        )
+        .unwrap();
+        for term in &assumptions {
+            write!(replay, " {}", term.text).unwrap();
+        }
+        replay.push_str(")))\n(check-sat)\n(pop 1)\n");
         models[index] = Some(witness);
+    }
+    let checked = v.z3(&replay).await?;
+    if checked.lines().count() != n || !checked.lines().all(|s| s == "unsat") {
+        return Err(Failure::Undecided);
     }
     Ok(Comparison::from_regions(models))
 }
@@ -297,16 +207,20 @@ fn parse_model(lines: &mut std::str::Lines<'_>, names: &[String]) -> Result<Witn
     let bad = || Failure::Backend("invalid or incomplete Z3 model".into());
     match lines.next() {
         Some("sat") => {}
-        Some("unknown" | "timeout") => return Err(Failure::Unknown("no Z3 model")),
+        Some("unknown" | "timeout") => return Err(Failure::Undecided),
         _ => return Err(bad()),
     }
     let mut witness = Witness::new();
     for (i, name) in names.iter().enumerate() {
         let s = lines
             .next()
-            .and_then(|line| line.strip_prefix(&format!("((v{i} ")))
+            .and_then(|line| line.strip_prefix(&format!("((@v{i} ")))
             .and_then(|s| s.strip_suffix("))"))
             .ok_or_else(bad)?;
+        if matches!(s, "true" | "false") {
+            witness.insert(name.clone(), i64::from(s == "true"));
+            continue;
+        }
         let value = if let Some(n) = s.strip_prefix("(- ").and_then(|n| n.strip_suffix(')')) {
             format!("-{n}")
         } else {
@@ -318,9 +232,6 @@ fn parse_model(lines: &mut std::str::Lines<'_>, names: &[String]) -> Result<Witn
             }
             _ => bad(),
         })?;
-        if n.unsigned_abs() > super::LIMIT as u64 {
-            return Err(Failure::Unknown("Z3 witness outside the declared domain"));
-        }
         if literal(n) != s {
             return Err(bad());
         }
@@ -358,7 +269,7 @@ mod tests {
         assert!(response.contains("timeout"), "{response}");
         assert!(matches!(
             parse_models(&response, &names, 1),
-            Err(Failure::Unknown(_))
+            Err(Failure::Undecided | Failure::Unknown(_))
         ));
     }
 
@@ -368,15 +279,15 @@ mod tests {
         for s in [
             "timeout",
             "unknown",
-            "sat\n((v0 1000001))",
-            "sat\n((v0 (- 1000001)))",
+            "sat\n((@v0 9223372036854775809))",
+            "sat\n((@v0 (- 9223372036854775809)))",
         ] {
             assert!(matches!(
                 parse_models(s, &names, 1),
-                Err(Failure::Unknown(_))
+                Err(Failure::Undecided | Failure::Unknown(_))
             ));
         }
-        for s in ["", "sat", "sat\n((v9 0))", "sat\n((v0 0))\nsat"] {
+        for s in ["", "sat", "sat\n((@v9 0))", "sat\n((@v0 0))\nsat"] {
             assert!(parse_models(s, &names, 1).is_err());
         }
     }

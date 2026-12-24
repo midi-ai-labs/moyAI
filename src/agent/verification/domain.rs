@@ -1,7 +1,7 @@
 //! A model supplies data, never commands. Each proposition has its own
 //! references so a relationship cannot be established by two unrelated runs.
 use super::*;
-use crate::fre::{Comparison, Decision, Expr, Failure, Witness};
+use crate::fre::{Comparison, Decision, Failure, Witness};
 use crate::fre::{
     procedure::{self, Procedure},
     smt::{self, Kind, Types},
@@ -82,7 +82,7 @@ impl Outcome {
                 };
                 format!("{text}。{}", inputs.description())
             }
-            Self::Procedure(f) if f.proved =>
+            Self::Procedure(f) if f.proved && f.unused_invariants==0 =>
                 "この開始条件で、記述した手順が安全に実行でき、終了すれば終了条件が成り立ちます。必ず終了するとは限りません。".into(),
             _ => self.describe(method,inputs),
         }
@@ -122,7 +122,7 @@ impl Outcome {
             Self::Incompatible => "同時には満たせません".into(),
             Self::EmptyPremise => "前提を満たす場合がなく、結論は未確認です".into(),
             Self::Trivial => "結論が前提に依存しないため、対応は未確認です".into(),
-            Self::Undecided => "判定不能のため未確認です".into(),
+            Self::Undecided => "判定が決まらなかったため、未確認です".into(),
         };
         let verdict = format!("{verdict}。{}", inputs.description());
         if matches!(
@@ -139,10 +139,6 @@ impl Outcome {
     }
 }
 
-fn assumed(p: &Expr, q: &Expr) -> bool {
-    p == q || matches!(p,Expr::Apply{op,args} if op=="and" && args.iter().any(|a|assumed(a,q)))
-}
-
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub(super) struct Inputs {
     types: Types,
@@ -150,19 +146,6 @@ pub(super) struct Inputs {
     right: BTreeSet<String>,
 }
 
-fn names(e: &Expr, out: &mut BTreeSet<String>) {
-    match e {
-        Expr::Name(n) => {
-            out.insert(n.clone());
-        }
-        Expr::Apply { args, .. } => {
-            for a in args {
-                names(a, out)
-            }
-        }
-        _ => (),
-    }
-}
 impl Inputs {
     fn independent(&self) -> bool {
         !self.left.is_empty() && !self.right.is_empty() && self.left.is_disjoint(&self.right)
@@ -172,8 +155,8 @@ impl Inputs {
         let integer = self.types.values().any(|k| *k == Kind::Int);
         match (boolean, integer) {
             (true, false) => "式の変数は真偽（1と0）のみです",
-            (false, true) => "式の整数変数の範囲は−100万から100万です",
-            (true, true) => "式で真偽は1と0、整数変数は−100万から100万です",
+            (false, true) => "式の整数変数に一律の範囲制限はありません",
+            (true, true) => "真偽は1と0で示し、整数変数に一律の範囲制限はありません",
             _ => "式に変数はありません",
         }
     }
@@ -218,33 +201,23 @@ impl Check {
         }
         let types = &mut inputs.types;
         types.clone_from(&self.variables);
-        let left = smt::term(&self.left.expr, types)?;
-        let right = smt::term(&self.right.expr, types)?;
-        names(&left, &mut inputs.left);
-        names(&right, &mut inputs.right);
-        let mut bounds: Vec<_> = self
+        let left = smt::term(&self.left.expr, types, "left.expr")?;
+        let right = smt::term(&self.right.expr, types, "right.expr")?;
+        inputs.left.clone_from(&left.names);
+        inputs.right.clone_from(&right.names);
+        let bounds: Vec<_> = self
             .assumptions
             .iter()
-            .map(|a| smt::term(&a.expr, types))
+            .enumerate()
+            .map(|(i, a)| smt::term(&a.expr, types, &format!("assumptions[{i}].expr")))
             .collect::<Result<_, _>>()?;
         if left == right
             || self.method == Method::Implies
-                && (assumed(&left, &right) || bounds.iter().any(|a| assumed(a, &right)))
+                && (left.assumes(&right) || bounds.iter().any(|a| a.assumes(&right)))
         {
             return Err(Failure::Invalid("同じ主張を前提にしています".into()));
         }
-        for (n, _) in types.iter().filter(|(_, kind)| **kind == Kind::Bool) {
-            bounds.push(Expr::apply(
-                "ge",
-                vec![Expr::Name(n.clone()), Expr::Integer(0)],
-            ));
-            bounds.push(Expr::apply(
-                "le",
-                vec![Expr::Name(n.clone()), Expr::Integer(1)],
-            ));
-        }
-        let names = types.keys().cloned().collect();
-        match v.compare(names, bounds, left, right).await {
+        match v.compare(types, bounds, left, right).await {
             Ok(regions) => Ok((self.method.interpret(regions), inputs)),
             Err(Failure::Undecided) => Ok((Outcome::Undecided, inputs)),
             Err(other) => Err(other),
@@ -303,18 +276,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_type_range_commands_and_assumed_conclusions_do_not_execute() {
+    async fn commands_and_assumed_conclusions_do_not_execute() {
         let v = Verifiers::installed(Default::default()).unwrap();
         for (left, right) in [
             ("(and a b)", "b"),
-            ("a", "(< a 1)"),
-            ("(<= n 1000001)", "p"),
+            ("(and a (and b (> n 2)))", "(> n 2)"),
             ("(exit x)", "p"),
             ("(not a)", "(not a)"),
-            ("(<= n false)", "p"),
             ("(< n 7) (exit)", "p"),
             ("(! x :named a)", "p"),
-            ("(not p q)", "p"),
         ] {
             assert!(
                 form(Method::Implies, left, right)
@@ -345,7 +315,7 @@ mod tests {
         let bounds = form(Method::Implies, "(< size 10)", "(< size 20)");
         let (verified, numeric) = bounds.evaluate(&v).await.unwrap();
         let numeric_report = verified.describe(bounds.method, &numeric);
-        assert!(numeric_report.contains("100万"));
+        assert!(numeric_report.contains("範囲制限はありません"));
         assert!(!numeric_report.contains("真偽"));
         assert!(report.contains("独立に扱いました"));
         for (right, independent) in [("(not c)", true), ("(not a)", false)] {
@@ -396,5 +366,40 @@ mod tests {
                 .0,
             Outcome::Incompatible
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally staged Z3 executable"]
+    async fn z3_reads_nonlinear_and_large_terms_and_reports_the_offending_field() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        let (result, _) = form(Method::Implies, "(= n 2457300)", "(= (* n n) 0)")
+            .evaluate(&v)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result,Outcome::Impossible(ref w) if w["n"]==2457300),
+            "{result:?}"
+        );
+        let (result, _) = form(Method::Implies, "(= (* n n) 9)", "(distinct n 0)")
+            .evaluate(&v)
+            .await
+            .unwrap();
+        assert!(matches!(result, Outcome::Proved), "{result:?}");
+        let (negative, _) = form(Method::Implies, "(= n -2457300)", "(> n 0)")
+            .evaluate(&v)
+            .await
+            .unwrap();
+        assert!(
+            matches!(negative,Outcome::Impossible(ref w) if w["n"]== -2457300),
+            "{negative:?}"
+        );
+        for bad in ["(< n false)", "(not p q)", "(misspelled n)"] {
+            let err = form(Method::Implies, "(= n 1)", bad)
+                .evaluate(&v)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("right.expr") && err.contains("Z3"), "{err}");
+        }
     }
 }

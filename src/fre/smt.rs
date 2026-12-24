@@ -1,7 +1,7 @@
-//! Read a single, typed SMT-LIB term. Only the internal AST reaches the solver.
-use super::{Expr, Failure, LIMIT};
+//! Frame one SMT-LIB term. Z3 owns operator semantics, arities and type checking.
+use super::Failure;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Kind {
@@ -29,114 +29,145 @@ pub(crate) fn identifier(s: &str) -> bool {
                 | "while"
                 | "if"
                 | "else"
+                | "elif"
         )
 }
-fn invalid() -> Failure {
-    Failure::Invalid("SMT-LIB の式、変数の型、引数または範囲を確認してください".into())
-}
-pub(crate) fn term(s: &str, types: &mut Types) -> Result<Expr, Failure> {
-    if s.len() > 8192 {
-        return Err(invalid());
-    }
-    let body = s.replace('(', " ( ").replace(')', " ) ");
-    let tokens = body.split_whitespace().collect::<Vec<_>>();
-    if tokens.len() > 1024 {
-        return Err(invalid());
-    }
-    let mut rest = tokens.as_slice();
-    let e = parse(&mut rest, Kind::Bool, types, 0)?;
-    if !rest.is_empty() {
-        return Err(invalid());
-    }
-    Ok(e)
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Expr {
+    pub(super) text: String,
+    pub(crate) names: BTreeSet<String>,
 }
 
-fn parse(
-    tokens: &mut &[&str],
-    expected: Kind,
-    types: &mut Types,
-    depth: u8,
-) -> Result<Expr, Failure> {
-    use Kind::*;
-    if depth > 24 {
-        return Err(invalid());
-    }
-    let (&first, after) = tokens.split_first().ok_or_else(invalid)?;
-    *tokens = after;
-    if first != "(" {
-        if matches!(first, "true" | "false") && expected == Bool {
-            return Ok(Expr::apply(
-                "eq",
-                vec![Expr::Integer(1), Expr::Integer((first == "true") as i64)],
-            ));
-        }
-        if let Ok(n) = first.parse::<i64>() {
-            if expected != Int || n.unsigned_abs() > LIMIT as u64 {
-                return Err(invalid());
+impl Expr {
+    // Only a top-level conjunction makes its children premises.
+    pub(crate) fn assumes(&self, other: &Self) -> bool {
+        let mut conjunct = true;
+        let mut stack = Vec::new();
+        let mut start = 0;
+        for token in self.text.split_whitespace() {
+            let end = start + token.len();
+            if token == "(" {
+                stack.push((start, conjunct));
+                conjunct &= self.text[end..].starts_with(" and ");
+            } else if token == ")" {
+                let (from, parent) = stack.pop().expect("balanced term");
+                if parent && self.text[from..end] == other.text {
+                    return true;
+                }
+                conjunct = parent;
+            } else if conjunct && token != "and" && token == other.text {
+                return true;
             }
-            return Ok(Expr::Integer(n));
+            start = end + 1;
         }
-        if !identifier(first) || *types.entry(first.to_owned()).or_insert(expected) != expected {
-            return Err(invalid());
+        false
+    }
+}
+
+fn command(s: &str) -> bool {
+    matches!(
+        s,
+        "assert"
+            | "exit"
+            | "push"
+            | "pop"
+            | "reset"
+            | "reset-assertions"
+            | "echo"
+            | "include"
+            | "eval"
+            | "apply"
+            | "simplify"
+            | "help"
+            | "display"
+            | "load"
+            | "maximize"
+            | "minimize"
+            | "query"
+            | "rule"
+    ) || ["set-", "get-", "check-", "declare-", "define-", "assert-"]
+        .iter()
+        .any(|prefix| s.starts_with(prefix))
+}
+
+pub(crate) fn term(s: &str, types: &mut Types, field: &str) -> Result<Expr, Failure> {
+    let invalid = |message: &str| Failure::Invalid(format!("{field}　{message}"));
+    if s.len() > 8192 {
+        return Err(invalid("式は8192バイトまでです"));
+    }
+    // No comments, annotations, quoted symbols, strings or private @ names:
+    // parentheses and whitespace are always unambiguous token boundaries.
+    if let Some(c) = s
+        .chars()
+        .find(|c| !c.is_whitespace() && !c.is_alphanumeric() && !"_()+-*/%<>=.?!^~&$".contains(*c))
+    {
+        return Err(invalid(&format!("式に使えない文字「{c}」があります")));
+    }
+    let body = s.replace('(', " ( ").replace(')', " ) ");
+    let mut words = Vec::new();
+    let mut names = BTreeSet::new();
+    let mut frames: Vec<(&str, usize)> = vec![];
+    for token in body.split_whitespace() {
+        if frames.is_empty() && !words.is_empty() {
+            return Err(invalid("式を一つだけ書いてください"));
         }
-        let v = Expr::Name(first.into());
-        return Ok(if expected == Bool {
-            Expr::apply("eq", vec![v, Expr::Integer(1)])
+        let mut word = token.to_owned();
+        if token == ")" {
+            match frames.pop() {
+                None => return Err(invalid("閉じ括弧が多すぎます")),
+                Some(("", _)) => return Err(invalid("空の括弧があります")),
+                _ => {}
+            }
+        } else if token == "(" {
+            if let Some((_, n)) = frames.last_mut() {
+                *n += 1;
+            }
+            frames.push(("", 0));
+        } else if let Some((head, _)) = frames
+            .last_mut()
+            .filter(|(head, n)| head.is_empty() && *n == 0)
+        {
+            if command(token) {
+                return Err(invalid(&format!("命令 {token} は書けません")));
+            }
+            *head = token;
         } else {
-            v
-        });
-    }
-    let (&head, after) = tokens.split_first().ok_or_else(invalid)?;
-    *tokens = after;
-    let (op, kind, output, n) = match head {
-        "and" | "or" => (head, Bool, Bool, 0),
-        "not" => ("not", Bool, Bool, 1),
-        "=>" => ("implies", Bool, Bool, 2),
-        "=" => {
-            let first = tokens.first().ok_or_else(invalid)?;
-            let is_bool = types.get(*first) == Some(&Bool)
-                || matches!(*first, "true" | "false")
-                || (*first == "("
-                    && tokens.get(1).is_some_and(|t| {
-                        matches!(
-                            *t,
-                            "and" | "or" | "not" | "=>" | "=" | "<" | "<=" | ">" | ">="
-                        )
-                    }));
-            ("eq", if is_bool { Bool } else { Int }, Bool, 2)
+            // Hints for omitted variable declarations only. Never reject an
+            // operator or a declared sort based on these defaults.
+            let boolean = frames.last_mut().is_none_or(|(head, n)| {
+                *n += 1;
+                matches!(*head, "and" | "or" | "not" | "=>" | "xor") || (*head == "ite" && *n == 1)
+            });
+            // Strict SMT-LIB avoids implicit Bool-to-Int coercions. Spell
+            // negative integer literals as standard unary negation.
+            if let Some(digits) = token
+                .strip_prefix('-')
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                word = format!("( - {digits} )");
+            } else if identifier(token) {
+                names.insert(token.to_owned());
+                types.entry(token.to_owned()).or_insert(if boolean {
+                    Kind::Bool
+                } else {
+                    Kind::Int
+                });
+                if !token.is_ascii() {
+                    word = format!("|{token}|");
+                }
+            }
         }
-        "<" => ("lt", Int, Bool, 2),
-        "<=" => ("le", Int, Bool, 2),
-        ">" => ("gt", Int, Bool, 2),
-        ">=" => ("ge", Int, Bool, 2),
-        "+" => ("sum", Int, Int, 0),
-        "-" => ("sub", Int, Int, 2),
-        "ite" => ("ite", expected, expected, 3),
-        _ => return Err(invalid()),
-    };
-    if expected != output {
-        return Err(invalid());
+        words.push(word);
     }
-    let mut args = vec![];
-    while tokens.first() != Some(&")") {
-        let sort = if op == "ite" && args.is_empty() {
-            Bool
-        } else {
-            kind
-        };
-        let arg = parse(tokens, sort, types, depth + 1)?;
-        args.push(if op == "eq" && sort == Bool {
-            Expr::apply("ite", vec![arg, Expr::Integer(1), Expr::Integer(0)])
-        } else {
-            arg
-        });
+    if !frames.is_empty() {
+        return Err(invalid("閉じ括弧が足りません"));
     }
-    *tokens = &tokens[1..];
-    if op == "sub" && args.len() == 1 {
-        args.insert(0, Expr::Integer(0))
+    if words.is_empty() {
+        return Err(invalid("式が空です"));
     }
-    if (n == 0 && args.len() < 2) || (n > 0 && args.len() != n) {
-        return Err(invalid());
-    }
-    Ok(Expr::apply(op, args))
+    Ok(Expr {
+        text: words.join(" "),
+        names,
+    })
 }

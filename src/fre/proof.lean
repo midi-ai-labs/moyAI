@@ -1,5 +1,7 @@
 import LHL.Hoare.HoareSoundAndComplete
 import LHL.Interp.Sound
+import LHL.Hoare.HoareHelpers
+set_option maxRecDepth 20000
 open LHL LHL.Hoare
 set_option maxHeartbeats 1000000
 set_option linter.unusedSimpArgs false

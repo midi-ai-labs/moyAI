@@ -68,7 +68,8 @@ impl Candidate {
             return;
         };
         // Preserve the original question and reply, never upgrade an old verdict.
-        let legacy = matches!(record["version"].as_u64(), Some(1..=3));
+        let legacy = matches!(record["version"].as_u64(), Some(1..=3))
+            || (record["version"] == 4 && record["translation"] == "question-4");
         if legacy {
             record["evaluations"] = json!([]);
         }

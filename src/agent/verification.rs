@@ -21,7 +21,7 @@ use proposal::{Context, Requests};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-const TRANSLATION: &str = "question-4";
+const TRANSLATION: &str = "question-5";
 const NOTATION: &str = include_str!("../../assets/prompts/verification-notation.md");
 
 const MAX_BYTES: usize = 32 * 1024;
@@ -187,7 +187,7 @@ impl Run {
             "request_hash":hash_bytes(self.instruction.as_bytes()),"scope":self.scope,
             "evaluations":self.evaluations,"events":self.events,"requests":self.worker.requests,
             "documents":documents,"launches":self.solver.as_ref().map_or(0,Verifiers::launches),
-            "limits":{"integer":crate::fre::LIMIT}})
+            "limits":{"integer":null,"witness":"i64"}})
     }
 
     pub(super) fn incomplete(

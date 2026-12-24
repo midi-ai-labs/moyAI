@@ -39,13 +39,26 @@ impl Verifiers {
         .await
     }
     pub(super) async fn z3(&self, input: &str) -> Result<String, Failure> {
-        run(
+        let output = run(
             self,
             &self.z3,
-            &["-in", "-smt2", "-T:7", "-memory:512"],
+            &[
+                "-in",
+                "-smt2",
+                "-T:7",
+                "-memory:512",
+                "smtlib2_compliant=true",
+            ],
             input,
         )
-        .await
+        .await?;
+        // In SMT-LIB compliance mode each command without a result can
+        // acknowledge success, including after a change of solver options.
+        Ok(output
+            .lines()
+            .filter(|line| *line != "success")
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 }
 
@@ -95,11 +108,29 @@ async fn run(
             if let Some(e) = child.terminate().await.cleanup_error() {
                 return Err(Failure::Backend(e));
             }
+            if exe == backend.z3 && matches!(failed, Failure::Unknown("verifier deadline exceeded"))
+            {
+                return Err(Failure::Undecided);
+            }
             return Err(failed);
         }
     };
     if let Some(e) = output.cleanup_error() {
         return Err(Failure::Backend(e));
+    }
+    if exe == backend.z3 && !output.stdout.truncated {
+        let stdout = String::from_utf8_lossy(&output.stdout.bytes);
+        if stdout
+            .lines()
+            .any(|s| s == "timeout" || s == "unknown" && stdout.contains("(error "))
+        {
+            return Err(Failure::Undecided);
+        }
+        if let Some(detail) = stdout.lines().find_map(|s| s.strip_prefix("(error \"")) {
+            return Err(Failure::Invalid(
+                detail.trim_end_matches("\")").chars().take(180).collect(),
+            ));
+        }
     }
     if !output.status.is_some_and(|status| status.success())
         || output.stdout.truncated

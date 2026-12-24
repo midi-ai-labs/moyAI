@@ -7,8 +7,9 @@ pub(crate) mod smt;
 
 use serde::Serialize;
 
-pub(crate) use constraints::{Comparison, Expr, Witness};
+pub(crate) use constraints::{Comparison, Witness};
 pub(crate) use runtime::Verifiers;
+use smt::{Expr, Types};
 
 /// Keep malformed input, unsupported properties, inconclusive searches and
 /// execution failures separate from a genuine counterexample.
@@ -31,9 +32,6 @@ impl From<std::io::Error> for Failure {
         Self::Backend(error.to_string())
     }
 }
-
-// Do not infer non-negativity or a tighter interval from the proposal itself.
-pub(crate) const LIMIT: i64 = 1_000_000;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub(crate) enum Decision {
@@ -59,15 +57,6 @@ impl constraints::Comparison {
             (_, _, Some(w), _) => Refuted(w),
             (_, Some(w), None, _) => Restricted(w),
             _ => Holds,
-        }
-    }
-}
-
-impl Expr {
-    pub(crate) fn apply(op: &str, args: Vec<Self>) -> Self {
-        Self::Apply {
-            op: op.into(),
-            args,
         }
     }
 }
@@ -99,12 +88,12 @@ impl Verifiers {
 
     pub(crate) async fn compare(
         &self,
-        names: Vec<String>,
+        types: &Types,
         assumptions: Vec<Expr>,
         claim: Expr,
         artifact: Expr,
     ) -> Result<Comparison, Failure> {
-        constraints::compare(self, names, assumptions, claim, artifact).await
+        constraints::compare(self, types, assumptions, claim, artifact).await
     }
 }
 
@@ -112,23 +101,25 @@ impl Verifiers {
 mod tests {
     use super::*;
     fn pred(op: &str, x: i64) -> Expr {
-        Expr::apply(op, vec![Expr::Name("n".into()), Expr::Integer(x)])
+        smt::term(&format!("({op} n {x})"), &mut Types::new(), "test").unwrap()
     }
-    #[tokio::test]
-    async fn invalid_formulas_never_launch_a_process() {
-        let v = Verifiers::installed(Default::default()).unwrap();
-        for e in [
-            Expr::Name("(exit)".into()),
-            Expr::apply("lt", vec![]),
-            Expr::apply("shell", vec![]),
+    #[test]
+    fn single_expression_excludes_commands_and_incomplete_terms() {
+        for s in [
+            "(exit)",
+            "((check-sat))",
+            "(set-option :timeout 1)",
+            "(assert true)",
+            "a b",
+            "(not a",
+            "(> n 1);",
+            ")",
+            "(not |x|)",
+            "(@left n)",
+            "(and (get-model) a)",
         ] {
-            assert!(
-                v.compare(vec!["n".into()], vec![], e, pred("le", 1))
-                    .await
-                    .is_err()
-            );
+            assert!(smt::term(s, &mut Types::new(), "test").is_err(), "{s}");
         }
-        assert_eq!(v.launches(), 0);
     }
 
     #[tokio::test]
@@ -136,45 +127,42 @@ mod tests {
     async fn actual_z3_distinguishes_non_vacuity_and_both_directions() {
         use Decision::*;
         let v = Verifiers::installed(Default::default()).unwrap();
-        let test = async |a, b, assumptions| {
-            v.compare(vec!["n".into()], assumptions, a, b)
-                .await
-                .unwrap()
-                .decide()
-        };
-        assert_eq!(test(pred("le", 5), pred("lt", 6), vec![]).await, Holds);
+        let types = Types::from([("n".into(), smt::Kind::Int)]);
+        let test =
+            async |a, b, assumptions| v.compare(&types, assumptions, a, b).await.unwrap().decide();
+        assert_eq!(test(pred("<=", 5), pred("<", 6), vec![]).await, Holds);
         assert_eq!(
-            test(pred("le", 5), pred("le", 6), vec![]).await,
+            test(pred("<=", 5), pred("<=", 6), vec![]).await,
             Refuted(Witness::from([("n".into(), 6)]))
         );
         assert_eq!(
-            test(pred("le", 5), pred("lt", 5), vec![]).await,
+            test(pred("<=", 5), pred("<", 5), vec![]).await,
             Restricted(Witness::from([("n".into(), 5)]))
         );
         assert_eq!(
             test(
-                pred("le", 5),
-                pred("lt", 5),
-                vec![pred("gt", 5), pred("lt", 5)]
+                pred("<=", 5),
+                pred("<", 5),
+                vec![pred(">", 5), pred("<", 5)]
             )
             .await,
             ImpossiblePremise
         );
         assert_eq!(
-            test(pred("le", 5), pred("lt", 5), vec![pred("le", 5)]).await,
+            test(pred("<=", 5), pred("<", 5), vec![pred("<=", 5)]).await,
             TrivialClaim
         );
         assert_eq!(
-            test(pred("le", 5), pred("lt", 5), vec![pred("gt", 5)]).await,
+            test(pred("<=", 5), pred("<", 5), vec![pred(">", 5)]).await,
             ImpossibleClaim
         );
         assert_eq!(
-            test(pred("le", 5), pred("lt", 5), vec![pred("ge", 5)]).await,
+            test(pred("<=", 5), pred("<", 5), vec![pred(">=", 5)]).await,
             ImpossibleModel
         );
         v.cancel.cancel();
         assert!(matches!(
-            v.compare(vec!["n".into()], vec![], pred("le", 5), pred("le", 5))
+            v.compare(&types, vec![], pred("<=", 5), pred("<=", 5))
                 .await,
             Err(Failure::Unknown(_))
         ));

@@ -20,6 +20,12 @@ pub(crate) struct Procedure {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Finding {
     pub proved: bool,
+    #[serde(default)]
+    pub fixed: bool,
+    #[serde(default)]
+    pub unused_invariants: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub initial: Vec<String>,
     pub outputs: Vec<String>,
     pub trials: Vec<Trial>,
@@ -49,12 +55,23 @@ impl Finding {
                 .collect::<Vec<_>>()
                 .join("、")
         };
-        if self.proved {
-            return "この開始条件で手順が安全に実行でき、終了すれば終了条件が成り立つことを証明しました。必ず終了するか、実物との対応は別に確かめてください。".into();
-        }
         let mut lines = Vec::new();
+        if self.unused_invariants > 0 {
+            lines.push(format!(
+                "procedure.invariants の末尾{}件は対応する while がなく未確認です。",
+                self.unused_invariants
+            ));
+        }
+        if self.proved {
+            lines.push("この開始条件で手順が安全に実行でき、終了すれば終了条件が成り立つことを証明しました。必ず終了するか、実物との対応は別に確かめてください。".into());
+            return lines.join("\n");
+        }
+        if let Some(note) = &self.note {
+            lines.push(note.clone());
+        }
         if self.trials.is_empty() {
-            return "開始条件を満たす入力を候補から得られませんでした。手順の結果は未確認です。開始条件を資料と照合してください。".into();
+            lines.push("開始条件を満たす入力が候補になく、結果は未確認です。procedure.examples に条件に合う入力例を指定できます。".into());
+            return lines.join("\n");
         }
         if let Some(t) = self
             .trials
@@ -91,7 +108,12 @@ impl Finding {
             .take(3)
             .map(start)
             .collect::<Vec<_>>();
-        if n > 0 {
+        if self.fixed && n > 0 {
+            lines.push(format!(
+                "開始条件と仮定で入力が決まっています。この入力では成り立ちます。{}",
+                start(&self.trials[0])
+            ));
+        } else if n > 0 {
             lines.push(format!(
                 "終了条件を満たした入力は{n}件です。{}",
                 examples.join(" ／ ")
@@ -100,7 +122,7 @@ impl Finding {
         if m > 0 {
             lines.push(format!("{m}件は評価の上限に達し、終了結果は未確認です。"))
         }
-        if !self.refuted() {
+        if !self.refuted() && !(self.fixed && n > 0) {
             lines.push("一般に成り立つかは確かめきれませんでした。仮説を見直すと次の判断が変わりますか。変わらなければ未確認の範囲を残して仕事に戻ってください。".into())
         }
         lines.join("\n")
@@ -123,24 +145,92 @@ struct Parser<'a> {
     inv: &'a [String],
     next_inv: usize,
     numbers: VarsN,
+    pending: Vec<String>,
+    temp: usize,
+    // Only direct constraints from the precondition and its conjunctions.
+    bounds: std::collections::BTreeMap<String, (Option<i64>, Option<i64>)>,
 }
 type VarsN = BTreeSet<i64>;
+fn arguments<'a>(tokens: &'a [&'a str], prefix: bool) -> Result<Vec<&'a [&'a str]>> {
+    let mut args = vec![];
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, &token) in tokens.iter().enumerate() {
+        if token == "(" {
+            depth += 1;
+        }
+        if token == ")" {
+            depth -= 1;
+        }
+        if depth < 0 {
+            return Err(err("引数の閉じ括弧が多すぎます"));
+        }
+        if depth == 0 && (prefix || token == ",") {
+            args.push(&tokens[start..i + usize::from(prefix)]);
+            start = i + 1;
+        }
+    }
+    if depth != 0 {
+        return Err(err("引数の括弧が閉じていません"));
+    }
+    if !prefix {
+        args.push(&tokens[start..]);
+    }
+    Ok(args)
+}
+
 impl Parser<'_> {
-    fn expression(&mut self, s: &str, vars: &Vars, boolean: bool) -> Result<String> {
+    fn record_bound(&mut self, l: &[&str], op: &str, r: &[&str]) {
+        let (name, r, op) = match (l, r) {
+            ([n], v) if identifier(n) => (*n, v, op),
+            (v, [n]) if identifier(n) => (
+                *n,
+                v,
+                match op {
+                    "<" => ">",
+                    "<=" => ">=",
+                    ">" => "<",
+                    ">=" => "<=",
+                    x => x,
+                },
+            ),
+            _ => return,
+        };
+        let Some(n) = (match r {
+            [n] => n.parse::<i64>().ok(),
+            ["-", n] => n.parse::<i64>().ok().and_then(i64::checked_neg),
+            _ => None,
+        }) else {
+            return;
+        };
+        let (lo, hi) = self.bounds.entry(name.into()).or_default();
+        if matches!(op, "==" | ">=" | ">") {
+            let x = n.saturating_add(i64::from(op == ">"));
+            *lo = Some(lo.map_or(x, |a| a.max(x)));
+        }
+        if matches!(op, "==" | "<=" | "<") {
+            let x = n.saturating_sub(i64::from(op == "<"));
+            *hi = Some(hi.map_or(x, |a| a.min(x)));
+        }
+    }
+
+    fn expression(&mut self, s: &str, vars: &Vars, boolean: bool, initial: bool) -> Result<String> {
         let mut tokens = Vec::new();
         let mut rest = s.trim();
         while !rest.is_empty() {
-            let l = if ["<=", ">=", "==", "!="]
+            let l = if ["<=", ">=", "==", "!=", "//"]
                 .iter()
                 .any(|op| rest.starts_with(op))
             {
                 2
-            } else if rest.starts_with(['+', '-', '(', ')', '<', '>']) {
+            } else if rest.starts_with(['+', '-', '(', ')', '<', '>', '*', '%', ',', '=']) {
                 1
             } else {
                 rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))
                     .unwrap_or(rest.len())
             };
+            if rest.starts_with('/') && l != 2 {
+                return Err(err("整数の割り算は // と正の整数定数を使ってください"));
+            }
             if l == 0 {
                 return Err(err(
                     "手順の条件にはPythonの比較式を使います。等しいかは x == y と書きます",
@@ -152,13 +242,53 @@ impl Parser<'_> {
             tokens.push(&rest[..l]);
             rest = rest[l..].trim_start();
         }
-        self.build(&tokens, vars, boolean, 0)
+        if tokens.is_empty() {
+            return Err(err("式が空です"));
+        }
+        let value = self.build(&tokens, vars, boolean, 0, initial)?;
+        if boolean && !self.pending.is_empty() {
+            return Err(err(
+                "max と min は代入の右辺に書き、条件では代入した変数を使ってください",
+            ));
+        }
+        Ok(value)
     }
-    fn build(&mut self, t: &[&str], vars: &Vars, boolean: bool, depth: u8) -> Result<String> {
+    fn build(
+        &mut self,
+        t: &[&str],
+        vars: &Vars,
+        boolean: bool,
+        depth: u8,
+        initial: bool,
+    ) -> Result<String> {
         if depth > 32 || t.is_empty() {
             return Err(err("手順の式または括弧を確認してください"));
         }
-        let sub = |this: &mut Self, t: &[&str], b| this.build(t, vars, b, depth + 1);
+        let sub = |this: &mut Self, t: &[&str], b| this.build(t, vars, b, depth + 1, false);
+        // Saved procedures sometimes use prefix comparisons for conditions.
+        // Translate only unambiguous forms into the same LHL constructors.
+        if boolean && t.first() == Some(&"(") && t.last() == Some(&")") {
+            if let ["(", op @ ("=" | "<" | ">" | "<=" | ">="), a, b, ")"] = t {
+                return self.build(
+                    &[a, if *op == "=" { "==" } else { op }, b],
+                    vars,
+                    true,
+                    depth + 1,
+                    initial,
+                );
+            }
+            if matches!(t.get(1), Some(&"and" | &"or")) {
+                let terms = arguments(&t[2..t.len() - 1], true)?;
+                let mut parts = terms
+                    .into_iter()
+                    .map(|part| self.build(part, vars, true, depth + 1, initial && t[1] == "and"))
+                    .collect::<Result<Vec<_>>>()?;
+                let first = parts.pop().ok_or_else(|| err("比較式がありません"))?;
+                return Ok(parts
+                    .into_iter()
+                    .fold(first, |a, b| format!("(.{} {b} {a})", t[1])));
+            }
+        }
         let mut nesting = 0i32;
         let mut best = 10;
         let mut root = 0;
@@ -184,12 +314,13 @@ impl Parser<'_> {
                     if i > 0
                         && !matches!(
                             t[i - 1],
-                            "+" | "-" | "<" | ">" | ">=" | "<=" | "==" | "!="
+                            "+" | "-" | "*" | "//" | "%" | "<" | ">" | ">=" | "<=" | "==" | "!="
                         ) =>
                 {
                     5
                 }
-                "-" if i == 0 => 6,
+                "*" | "//" | "%" => 6,
+                "-" if i == 0 => 7,
                 _ => continue,
             };
             if order <= best {
@@ -201,7 +332,30 @@ impl Parser<'_> {
             return Err(err("括弧が閉じていません"));
         }
         if best == 10 && t[0] == "(" && t.last() == Some(&")") {
-            return sub(self, &t[1..t.len() - 1], boolean);
+            return self.build(&t[1..t.len() - 1], vars, boolean, depth + 1, initial);
+        }
+        if !boolean
+            && best == 10
+            && matches!(t[0], "min" | "max")
+            && t.get(1) == Some(&"(")
+            && t.last() == Some(&")")
+        {
+            let args = arguments(&t[2..t.len() - 1], false)?;
+            if args.len() < 2 {
+                return Err(err("min と max には二つ以上の引数が必要です"));
+            }
+            let mut a = sub(self, args[0], false)?;
+            for arg in &args[1..] {
+                let b = sub(self, arg, false)?;
+                self.temp += 1;
+                let target = var(&format!("@{}", self.temp));
+                let cmp = if t[0] == "max" { "ge" } else { "le" };
+                self.pending.push(format!(
+                    "(.branch (.intCmp .{cmp} {a} {b}) (.set {target} {a}) (.set {target} {b}))"
+                ));
+                a = format!("(.lvar {target})");
+            }
+            return Ok(a);
         }
         if t.len() == 1 {
             if boolean {
@@ -212,9 +366,6 @@ impl Parser<'_> {
                 };
             }
             if let Ok(n) = t[0].parse::<i64>() {
-                if n.unsigned_abs() > super::LIMIT as u64 {
-                    return Err(err("手順の定数が範囲外です"));
-                }
                 self.numbers.insert(n);
                 return Ok(format!("(.lit {n})"));
             }
@@ -226,17 +377,31 @@ impl Parser<'_> {
         if best == 10 || boolean != (best <= 4) {
             return Err(err("手順の整数式と条件式を確認してください"));
         }
-        let b = sub(self, &t[root + 1..], best <= 3)?;
+        if initial && best == 4 {
+            self.record_bound(&t[..root], t[root], &t[root + 1..]);
+        }
+        if matches!(t[root], "//" | "%")
+            && !(root + 2 == t.len() && t[root + 1].parse::<i64>().is_ok_and(|n| n > 0))
+        {
+            return Err(err(
+                "// と % の除数は正の整数定数に限ります。負の除数ではPythonと結果が異なります",
+            ));
+        }
+        let conjunction = initial && t[root] == "and";
+        let b = self.build(&t[root + 1..], vars, best <= 3, depth + 1, conjunction)?;
         if best == 3 {
             return Ok(format!("(.not {b})"));
         }
-        if best == 6 {
+        if best == 7 {
             return Ok(format!("(.intBinop .sub (.lit 0) {b})"));
         }
-        let a = sub(self, &t[..root], best <= 2)?;
+        let a = self.build(&t[..root], vars, best <= 2, depth + 1, conjunction)?;
         let op = match t[root] {
             "or" => ".or",
             "and" => ".and",
+            "*" => ".intBinop .mul",
+            "//" => ".intBinop .div",
+            "%" => ".intBinop .mod",
             "+" => ".intBinop .add",
             "-" => ".intBinop .sub",
             "==" => ".intCmp .eq",
@@ -260,6 +425,30 @@ impl Parser<'_> {
         }
         self.block(n, vars, depth + 1)
     }
+    fn branch(&mut self, c: &str, indent: usize, vars: &mut Vars, depth: u8) -> Result<String> {
+        let b = self.expression(
+            c.strip_suffix(':')
+                .ok_or_else(|| err("条件の末尾に : が必要です"))?,
+            vars,
+            true,
+            false,
+        )?;
+        let mut yes = vars.clone();
+        let y = self.child(indent, &mut yes, depth)?;
+        let z = match self.lines.get(self.pos).copied() {
+            Some((n, "else:")) if n == indent => {
+                self.pos += 1;
+                self.child(indent, vars, depth)?
+            }
+            Some((n, line)) if n == indent && line.starts_with("elif ") => {
+                self.pos += 1;
+                self.branch(&line[5..], indent, vars, depth + 1)?
+            }
+            _ => ".skip".into(),
+        };
+        vars.retain(|v| yes.contains(v));
+        Ok(format!("(.branch {b} {y} {z})"))
+    }
     fn block(&mut self, indent: usize, vars: &mut Vars, depth: u8) -> Result<String> {
         if depth > 12 {
             return Err(err("手順の入れ子が深すぎます"));
@@ -273,42 +462,30 @@ impl Parser<'_> {
                 return Err(err("手順の字下げが揃っていません"));
             }
             self.pos += 1;
-            let (is_loop, condition) = if let Some(c) = line.strip_prefix("if ") {
-                (false, Some(c))
-            } else {
-                (true, line.strip_prefix("while "))
-            };
-            if let Some(c) = condition {
+            if let Some(c) = line.strip_prefix("if ") {
+                parts.push(self.branch(c, indent, vars, depth)?);
+            } else if let Some(c) = line.strip_prefix("while ") {
                 let b = self.expression(
                     c.strip_suffix(':')
                         .ok_or_else(|| err("条件の末尾に : が必要です"))?,
                     vars,
                     true,
+                    false,
                 )?;
                 let mut yes = vars.clone();
-                if is_loop {
-                    let invariant = self
-                        .inv
-                        .get(self.next_inv)
-                        .map(String::as_str)
-                        .unwrap_or("True");
-                    self.next_inv += 1;
-                    let index = self.next_inv - 1;
-                    let inv = self.expression(invariant, vars, true)?;
-                    let body = self.child(indent, &mut yes, depth)?;
-                    parts.push(format!("(.loop {index} {b} {inv} {body})"));
-                } else {
-                    let y = self.child(indent, &mut yes, depth)?;
-                    let z = if self.lines.get(self.pos) == Some(&(indent, "else:")) {
-                        self.pos += 1;
-                        let z = self.child(indent, vars, depth)?;
-                        vars.retain(|v| yes.contains(v));
-                        z
-                    } else {
-                        ".skip".into()
-                    };
-                    parts.push(format!("(.branch {b} {y} {z})"));
-                }
+
+                let invariant = self
+                    .inv
+                    .get(self.next_inv)
+                    .map(String::as_str)
+                    .unwrap_or("True");
+                self.next_inv += 1;
+                let index = self.next_inv - 1;
+                let inv = self
+                    .expression(invariant, vars, true, false)
+                    .map_err(|e| err(&format!("invariants[{index}]　{e}")))?;
+                let body = self.child(indent, &mut yes, depth)?;
+                parts.push(format!("(.loop {index} {b} {inv} {body})"));
             } else {
                 let (left, right) = line
                     .split_once('=')
@@ -317,7 +494,8 @@ impl Parser<'_> {
                 if !identifier(key) {
                     return Err(err("代入先を確認してください"));
                 }
-                let e = self.expression(right, vars, false)?;
+                let e = self.expression(right, vars, false, false)?;
+                parts.append(&mut self.pending);
                 parts.push(format!("(.set {} {e})", var(key)));
                 vars.insert(key.to_string());
             }
@@ -330,8 +508,15 @@ impl Parser<'_> {
     }
 }
 
+#[derive(Debug)]
+struct Program {
+    source: String,
+    outputs: Vec<String>,
+    fixed: bool,
+    unused_invariants: usize,
+}
 impl Procedure {
-    fn script(&self, pre: &str, post: &str, extra: &[&str]) -> Result<(String, Vec<String>)> {
+    fn script(&self, pre: &str, post: &str, extra: &[&str]) -> Result<Program> {
         let mut vars: Vars = self.inputs.iter().cloned().collect();
         if vars.len() != self.inputs.len()
             || vars.len() > 32
@@ -348,8 +533,8 @@ impl Procedure {
             .filter(|l| !l.trim().is_empty())
             .map(|l| (l.len() - l.trim_start().len(), l.trim()))
             .collect();
-        if lines.len() > 64 {
-            return Err(err("手順本体は空行を除いて64行までです"));
+        if lines.len() > 128 {
+            return Err(err("手順本体は空行を除いて128行までです"));
         }
         let mut parser = Parser {
             lines,
@@ -357,6 +542,9 @@ impl Procedure {
             inv: &self.invariants,
             next_inv: 0,
             numbers: Default::default(),
+            pending: Vec::new(),
+            temp: 0,
+            bounds: Default::default(),
         };
         let at = |part: &'static str| {
             move |failure| match failure {
@@ -365,36 +553,54 @@ impl Procedure {
             }
         };
         let mut before = parser
-            .expression(pre, &vars, true)
+            .expression(pre, &vars, true, true)
             .map_err(at("開始条件 left.expr"))?;
-        for assumption in extra {
+        for (i, assumption) in extra.iter().enumerate() {
             before = format!(
                 "(.and {before} {})",
                 parser
-                    .expression(assumption, &vars, true)
-                    .map_err(at("追加の仮定"))?
+                    .expression(assumption, &vars, true, true)
+                    .map_err(|e| err(&format!("追加の仮定 assumptions[{i}].expr　{e}")))?
             )
         }
-        let plan = parser.block(0, &mut vars, 0).map_err(at("手順本体"))?;
-        if parser.next_inv < self.invariants.len() {
-            return Err(err("繰り返しと途中の条件の数を確認してください"));
-        }
+        let plan = parser.block(0, &mut vars, 0).map_err(|e| {
+            let line = self
+                .body
+                .lines()
+                .enumerate()
+                .filter(|(_, s)| !s.trim().is_empty())
+                .nth(parser.pos.saturating_sub(1))
+                .map_or(1, |(i, _)| i + 1);
+            err(&format!("手順本体 procedure.body の{line}行目　{e}"))
+        })?;
+        // Hints about loops are not assumptions of the end-to-end claim.
+        let inv = self.invariants.len().min(parser.next_inv);
         let after = parser
-            .expression(post, &vars, true)
+            .expression(post, &vars, true, false)
             .map_err(at("終了条件 right.expr"))?;
+        if after == ".tt" {
+            return Err(err(
+                "終了条件 right.expr が True だけです。確かめる条件を書いてください",
+            ));
+        }
         let mut cases = Vec::new();
-        for example in &self.examples {
-            if example.len() != self.inputs.len() {
-                return Err(err("入力例の変数が一致しません"));
+        for (index, example) in self.examples.iter().enumerate() {
+            // Only inputs initialize the state. Recompute intermediate and
+            // output values even if an example includes the model's guesses.
+            if let Some(name) = example.keys().find(|k| !vars.contains(*k)) {
+                return Err(err(&format!(
+                    "procedure.examples[{index}] の {name} は入力にも手順にもありません"
+                )));
             }
             cases.push(
                 self.inputs
                     .iter()
                     .map(|name| {
-                        example
-                            .get(name)
-                            .copied()
-                            .ok_or_else(|| err("入力例に値がありません"))
+                        example.get(name).copied().ok_or_else(|| {
+                            err(&format!(
+                                "procedure.examples[{index}] に入力 {name} がありません"
+                            ))
+                        })
                     })
                     .collect::<Result<Vec<_>>>()?,
             );
@@ -402,10 +608,22 @@ impl Procedure {
         // Try supplied inputs first. Small domains span the near-boundary values,
         // larger products use a deterministic sample and never imply exhaustiveness.
         let n = self.inputs.len();
+        let bounds: Vec<_> = self
+            .inputs
+            .iter()
+            .map(|name| parser.bounds.get(name).copied().unwrap_or_default())
+            .collect();
+        let fixed = bounds.iter().all(|(lo, hi)| lo.is_some() && lo == hi);
+        let candidate = |i: usize, value: i64| {
+            let (lo, hi) = bounds[i];
+            value
+                .max(lo.unwrap_or(i64::MIN))
+                .min(hi.unwrap_or(i64::MAX))
+        };
         let mut values = vec![0, 1, -1];
         for &v in &parser.numbers {
             for j in [v, -v] {
-                for x in [j, j - 1, j + 1] {
+                for x in [j, j.saturating_sub(1), j.saturating_add(1)] {
                     if !values.contains(&x) {
                         values.push(x)
                     }
@@ -424,15 +642,18 @@ impl Procedure {
         let count = values.len().saturating_pow(n as u32).min(128);
         if count == 128 {
             for &x in values.iter().take(12) {
-                cases.push(vec![x; n])
+                let row = (0..n).map(|i| candidate(i, x)).collect();
+                if !cases.contains(&row) {
+                    cases.push(row);
+                }
             }
         }
         for mut i in 0..count {
             let trial = (0..n)
-                .map(|_| {
+                .map(|index| {
                     let v = values[i % values.len()];
                     i /= values.len();
-                    v
+                    candidate(index, v)
                 })
                 .collect();
             if !cases.contains(&trial) {
@@ -440,15 +661,18 @@ impl Procedure {
             }
         }
         let header = include_str!("proof.lean");
-        let tail = include_str!("evaluate.lean");
         let inputs = list(self.inputs.iter().map(|v| var(v)));
         let outputs = list(vars.iter().map(|v| var(v)));
         let candidates = list(cases.iter().map(|v| list(v.iter().map(|i| i.to_string()))));
-        let inv = self.invariants.len();
         let program = format!(
-            "{header}\ndef pre : BExpr := {before}\ndef post : BExpr := {after}\ndef plan : Step := {plan}\ndef inputs : List Var := {inputs}\ndef outputs : List Var := {outputs}\ndef candidates : List (List Int) := {candidates}\ndef invCount : Nat := {inv}\n{tail}"
+            "{header}\ndef pre : BExpr := {before}\ndef post : BExpr := {after}\ndef plan : Step := {plan}\ndef inputs : List Var := {inputs}\ndef outputs : List Var := {outputs}\ndef candidates : List (List Int) := {candidates}\ndef invCount : Nat := {inv}\n"
         );
-        Ok((program, vars.into_iter().collect()))
+        Ok(Program {
+            source: program,
+            outputs: vars.into_iter().collect(),
+            fixed,
+            unused_invariants: self.invariants.len() - inv,
+        })
     }
 
     pub(crate) async fn verify(
@@ -458,21 +682,28 @@ impl Procedure {
         post: &str,
         assumptions: &[&str],
     ) -> Result<Finding> {
-        let (program, outputs) = self.script(pre, post, assumptions)?;
+        let Program {
+            source: program,
+            outputs,
+            fixed,
+            unused_invariants,
+        } = self.script(pre, post, assumptions)?;
         let started = std::time::Instant::now();
-        let out = v.lean(&program).await?;
+        let out = v
+            .lean(&format!("{program}{}", include_str!("evaluate.lean")))
+            .await?;
         let mut f = Finding {
             initial: self.inputs.clone(),
             outputs,
             proved: false,
+            fixed,
+            unused_invariants,
+            note: None,
             trials: Vec::new(),
-            elapsed_ms: started.elapsed().as_millis() as u64,
+            elapsed_ms: 0,
         };
-        if out.trim() == "no-input" {
-            return Ok(f);
-        }
         let bad = || Failure::Backend("invalid Lean response".into());
-        for line in out.lines() {
+        for line in out.lines().filter(|&line| line != "no-input") {
             let mut a = line.split(' ');
             let kind = a.next().ok_or_else(bad)?;
             let input = a.next().ok_or_else(bad)?;
@@ -488,14 +719,10 @@ impl Procedure {
             if start.len() != self.inputs.len() {
                 return Err(bad());
             }
-            let status = match kind {
-                "proved" if f.trials.is_empty() => {
-                    f.proved = true;
-                    "proved"
-                }
-                "trial" if !f.proved => a.next().ok_or_else(bad)?,
-                _ => return Err(bad()),
-            };
+            if kind != "trial" {
+                return Err(bad());
+            }
+            let status = a.next().ok_or_else(bad)?;
             let invariant = if status == "invariant" {
                 let index: usize = a.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
                 Some(self.invariants.get(index).ok_or_else(bad)?.clone())
@@ -522,7 +749,6 @@ impl Procedure {
                     }
                     vals
                 }
-                "proved" if f.proved => vec![],
                 "error" | "limit" => vec![],
                 _ => return Err(bad()),
             };
@@ -536,10 +762,33 @@ impl Procedure {
                 end,
             });
         }
-        if f.trials.is_empty() {
+        if f.trials.is_empty() && out.trim() != "no-input" {
             return Err(bad());
         }
+        // No universal claim follows from a single fixed input. Keep the
+        // concrete evidence even if proof search exhausts its budget.
+        if !f.refuted() && !f.fixed {
+            let proof = v
+                .lean(&format!("{program}{}", include_str!("prove.lean")))
+                .await;
+            f.finish_proof(proof)?;
+        }
+        f.elapsed_ms = started.elapsed().as_millis() as u64;
         Ok(f)
+    }
+}
+impl Finding {
+    fn finish_proof(&mut self, proof: Result<String>) -> Result<()> {
+        match proof.as_deref() {
+            Ok(text) if text.trim() == "proved" => self.proved = !self.trials.is_empty(),
+            Ok(text) if text.trim() == "unproved" => {}
+            Err(Failure::Unknown("cancelled")) => return Err(Failure::Unknown("cancelled")),
+            Err(Failure::Unknown("verifier deadline exceeded")) => {
+                self.note = Some("証明の時間切れです。具体例の結果を示します。".into())
+            }
+            _ => self.note = Some("証明が途中で終了しました。具体例の結果を示します。".into()),
+        }
+        Ok(())
     }
 }
 
@@ -559,9 +808,9 @@ mod tests {
         let step = task("x = x + 1");
         let (start, finish) = ("x == 0", "x == 1");
         let failures = [
-            step.script("(= x 0)", finish, &[]),
-            step.script(start, "(= x 1)", &[]),
-            step.script(start, finish, &["(= x 0)"]),
+            step.script("x = 0", finish, &[]),
+            step.script(start, "x = 1", &[]),
+            step.script(start, finish, &["x = 0"]),
         ]
         .map(|result| match result {
             Err(Failure::Invalid(reason)) => reason,
@@ -575,7 +824,7 @@ mod tests {
             task(
                 &"x = x + 1
 "
-                .repeat(65)
+                .repeat(129)
             )
             .script(start, finish, &[])
             .is_err()
@@ -589,7 +838,9 @@ mod tests {
             "x = z",
             "x = x; import os",
             "if x < 2:\n  y = 2\nx = y",
-            "x = x * 2",
+            "x = x // -2",
+            "x = x % 0",
+            "x = x / 2",
             " x = 3",
             "x = x\n#eval IO.println 0",
         ] {
@@ -627,7 +878,7 @@ mod tests {
             .await
             .unwrap();
         assert!(b.proved, "{b:?}");
-        assert_eq!(v.launches(), 5);
+        assert_eq!(v.launches(), 9);
         println!(
             "proof={} ms, hypothesis={} ms, replay={} ms, branch={} ms, total={:?}",
             proof.elapsed_ms,
@@ -635,6 +886,115 @@ mod tests {
             replay.elapsed_ms,
             b.elapsed_ms,
             start.elapsed()
+        );
+    }
+
+    #[test]
+    fn failure_points_to_the_statement_and_an_empty_post_is_not_a_proof() {
+        let reason = task("x = 1\nx = x // -3")
+            .script("True", "x == 0", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("2行目") && reason.contains("正の整数"),
+            "{reason}"
+        );
+        for end in ["", "True", "(True)"] {
+            assert!(task("x = 1").script("True", end, &[]).is_err());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires staged Lean and LHL"]
+    async fn compound_allocation_proves_and_double_allocation_returns_the_first_counterexample() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        let mut p = task(
+            "take = want\nif take > stock:\n    take = stock\nstock = stock - take\nback = want - take",
+        );
+        p.inputs = vec!["stock".into(), "want".into()];
+        let pre = "stock >= 0 and want >= 0";
+        let post = "stock >= 0 and back >= 0";
+        let result = p.verify(&v, pre, post, &[]).await.unwrap();
+        assert!(result.proved, "{result:?}");
+        assert_eq!(v.launches(), 2);
+        p.body.push_str("\nstock = stock - take");
+        let counter = p.verify(&v, pre, post, &[]).await.unwrap();
+        assert!(counter.refuted() && !counter.proved);
+        assert_eq!(v.launches(), 3);
+        let disjunction = task("x = x * 2")
+            .verify(&v, "x < 0 or x > 0", "x != 0", &[])
+            .await
+            .unwrap();
+        assert!(disjunction.proved, "{disjunction:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires staged Lean and LHL"]
+    async fn fixed_inputs_and_examples_survive_without_a_general_proof() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        let p = task(
+            "if x > 0:\n    y = 0\nelif x == -7:\n    y = max(-9, x, min(x, -8))\nelse:\n    y = 1\nq = y // 3\nr = y % 3",
+        );
+        let result = p
+            .verify(&v, "x == -7", "q == -3 and r == 2 and q * 3 + r == y", &[])
+            .await
+            .unwrap();
+        assert!(
+            result.fixed
+                && !result.proved
+                && !result.refuted()
+                && result.describe().contains("この入力では成り立ちます"),
+            "{result:?}"
+        );
+        let mut guessed = task("y = x + 1");
+        guessed
+            .examples
+            .push(Witness::from([("x".into(), 1), ("y".into(), 100)]));
+        guessed.invariants.push("x > 0".into());
+        let wrong = guessed.verify(&v, "x == 1", "y == 100", &[]).await.unwrap();
+        assert!(
+            wrong.refuted()
+                && wrong.describe().contains("未確認")
+                && wrong.describe().contains("y=2"),
+            "{wrong:?}"
+        );
+        let mut p = task("while x > 0:\n    x = x - 1");
+        p.invariants.push("x >= 0 and x <= 700".into());
+        let mut f = p
+            .verify(&v, "x >= 0 and x <= 700", "x == 0", &[])
+            .await
+            .unwrap();
+        assert!(
+            f.proved
+                && f.trials
+                    .iter()
+                    .any(|t| t.start == [700] && t.status == "ok"),
+            "{f:?}"
+        );
+        let count = f.trials.len();
+        for failure in [
+            Failure::Unknown("verifier deadline exceeded"),
+            Failure::Backend("failed".into()),
+        ] {
+            f.proved = false;
+            f.finish_proof(Err(failure)).unwrap();
+            assert_eq!(f.trials.len(), count);
+            assert!(
+                !f.proved
+                    && f.describe().contains("具体例の結果")
+                    && f.describe().contains("終了条件を満たした入力")
+            );
+        }
+        let fixed = p
+            .verify(&v, "(and (<= x 780) (>= x 0))", "(= x 0)", &["(= x 620)"])
+            .await
+            .unwrap();
+        assert!(
+            fixed.fixed
+                && !fixed.proved
+                && fixed.trials.len() == 1
+                && fixed.trials[0].status == "ok",
+            "{fixed:?}"
         );
     }
 }

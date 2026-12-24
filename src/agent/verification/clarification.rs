@@ -177,7 +177,9 @@ pub(super) fn narrow(part: &mut tool::Excerpt, sources: &mut Sources) -> Result<
 
 impl Evaluation {
     pub fn grounded(&self) -> bool {
-        if matches!(&self.result,Outcome::Procedure(f) if !f.proved && !f.refuted()) {
+        if matches!(&self.result, Outcome::Undecided)
+            || matches!(&self.result,Outcome::Procedure(f) if f.unused_invariants>0 || (!f.proved && !f.refuted()))
+        {
             return false;
         }
         self.check.has_basis()
