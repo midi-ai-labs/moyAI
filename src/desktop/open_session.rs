@@ -2278,6 +2278,72 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_turn_does_not_hide_the_saved_answer_after_resuming() {
+        let session = session();
+        let first = TurnId::new();
+        let next = TurnId::new();
+        let items = vec![
+            turn_item(
+                session.id,
+                first,
+                1,
+                TurnItemPayload::UserMessage {
+                    text: "start".into(),
+                },
+            ),
+            turn_item(
+                session.id,
+                first,
+                2,
+                TurnItemPayload::Terminal {
+                    outcome: TurnTerminalOutcome::Failed {
+                        error: "connection lost".into(),
+                    },
+                },
+            ),
+            turn_item(
+                session.id,
+                next,
+                1,
+                TurnItemPayload::UserMessage {
+                    text: "continue".into(),
+                },
+            ),
+            turn_item(
+                session.id,
+                next,
+                2,
+                TurnItemPayload::AgentMessage {
+                    text: "finished".into(),
+                },
+            ),
+            turn_item(
+                session.id,
+                next,
+                3,
+                TurnItemPayload::Terminal {
+                    outcome: TurnTerminalOutcome::Completed,
+                },
+            ),
+        ];
+        let mut live = AppState::default();
+        live.load_turn_items(&session, &items[..3]);
+        let read = canonical_read(&session, 0, 80, items.len(), items);
+        let view = OpenSessionView::from_loaded(&read);
+        let detail = view.live_detail(&live, None);
+        use DesktopTranscriptRowKind::{Assistant, Error, User};
+        assert_eq!(
+            primary_conversation_rows(&detail),
+            vec![
+                (User, "start".into()),
+                (Error, "connection lost".into()),
+                (User, "continue".into()),
+                (Assistant, "finished".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn terminal_reconciliation_rejects_divergent_primary_content() {
         let stored = vec![
             (DesktopTranscriptRowKind::User, "first request".to_string()),

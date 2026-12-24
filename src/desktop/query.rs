@@ -586,6 +586,17 @@ pub(super) fn transcript_rows_from_turn_items_with_context_and_elapsed_and_roots
                 ));
             }
             crate::protocol::TurnItemPayload::Terminal { outcome } => {
+                // Match the error row restored by AppState::load_turn_items. Otherwise
+                // a previous failure prevents the next saved answer from matching.
+                if let crate::protocol::TurnTerminalOutcome::Failed { error } = outcome {
+                    current.system_rows.push(desktop_transcript_row(
+                        DesktopTranscriptRowKind::Error,
+                        String::new(),
+                        "エラー".to_string(),
+                        error.clone(),
+                        Vec::new(),
+                    ));
+                }
                 current.terminal_outcome = Some(outcome.clone());
             }
             crate::protocol::TurnItemPayload::SubAgentActivity {
