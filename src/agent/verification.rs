@@ -56,46 +56,6 @@ pub(super) struct Run {
     unavailable: bool,
 }
 
-pub(super) fn connection_failed(error: &crate::error::LlmError) -> bool {
-    use crate::error::LlmError;
-    use crate::hub::HubError;
-    use crate::llm::ProviderFailureKind;
-    use std::io::ErrorKind;
-
-    match error {
-        LlmError::ProviderFailure { failure, source } => match failure.kind {
-            ProviderFailureKind::Cancelled | ProviderFailureKind::EventProjection => false,
-            ProviderFailureKind::Connect
-            | ProviderFailureKind::RequestTimeout
-            | ProviderFailureKind::ResponseStartTimeout
-            | ProviderFailureKind::StreamIdleTimeout => true,
-            _ => connection_failed(source),
-        },
-        LlmError::Http(e) => e.is_connect() || e.is_timeout() || e.is_body() || e.is_request(),
-        LlmError::Io(e) => matches!(
-            e.kind(),
-            ErrorKind::ConnectionReset
-                | ErrorKind::ConnectionRefused
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::NotConnected
-                | ErrorKind::TimedOut
-                | ErrorKind::BrokenPipe
-                | ErrorKind::UnexpectedEof
-        ),
-        LlmError::Hub(
-            HubError::Unavailable
-            | HubError::GatewayUnavailable
-            | HubError::StaleClient
-            | HubError::LeaseExpired
-            | HubError::Deadline,
-        )
-        | LlmError::ProviderResponseStartTimeout { .. }
-        | LlmError::ProviderStreamIdleTimeout { .. }
-        | LlmError::ProviderRequestTimeout { .. } => true,
-        _ => false,
-    }
-}
-
 fn record(
     request: &AgentRunRequest,
     sink: &mut dyn RunEventSink,
@@ -474,44 +434,25 @@ impl Run {
         c: &mut Context<'_>,
         focus: Option<tool::Question>,
         sources: &Sources,
-        can_fill: bool,
         failed: &mut BTreeSet<String>,
     ) -> Result<Batch, AgentError> {
         let scope = self.scope.as_ref().unwrap();
-        let missing = scope
-            .missing(&self.evaluations)
-            .iter()
-            .map(|(i, t)| json!({"id":i,"quote":t.quote,"sources":t.sources,"relation":t.relation}))
-            .collect::<Vec<_>>();
-        let mut batch = Batch::default();
-        let automatic = focus.is_none();
-        let mut incomplete = Vec::new();
-        if let Some(q) = focus {
-            batch.unresolved = q.unresolved;
-            for raw in q.checks {
-                let absent = |k: &str| raw[k]["expr"].as_str().is_none_or(|e| e.trim().is_empty());
-                if raw["left"]["expr"].is_array() || raw["right"]["expr"].is_array() {
-                    failed.insert("式は一つの文字列で書きます。条件の比較にはSMT-LIB、手順には開始・終了条件も含めてPythonの書き方を使います".into());
-                } else if absent("left")
-                    || absent("right")
-                    || raw.get("method").is_none()
-                    || (raw["method"] == "procedure" && raw.get("procedure").is_none())
-                {
-                    incomplete.push(raw);
-                } else {
-                    batch.checks.push(raw)
-                }
+        let mut batch = if let Some(q) = focus {
+            Batch {
+                checks: q.checks,
+                unresolved: q.unresolved,
             }
-        }
-        if !can_fill && !incomplete.is_empty() {
-            failed.insert("指定の範囲が不明なため、不足した式や手順は補えません".into());
-        } else if automatic || !incomplete.is_empty() {
-            let input = json!({"materials":data(sources,MAX_BYTES),"targets":missing,"pending":incomplete,"question":scope.question,
+        } else {
+            let missing = scope
+                .missing(&self.evaluations)
+                .iter()
+                .map(|(i, t)| json!({"id":i,"quote":t.quote,"sources":t.sources,"relation":t.relation}))
+                .collect::<Vec<_>>();
+            let input = json!({"materials":data(sources,MAX_BYTES),"targets":missing,"pending":[],"question":scope.question,
                     "answered":self.binding,"remaining":scope.remaining,
                     "evaluated":self.evaluations.iter().map(|e| e.report()).collect::<Vec<_>>(),
                     "limitations":self.problems});
-            if let Some(fill) = self
-                .worker
+            self.worker
                 .ask::<Batch>(
                     c,
                     "formulate",
@@ -521,17 +462,11 @@ impl Run {
                     },
                 )
                 .await?
-            {
-                batch.unresolved.extend(fill.unresolved);
-                if automatic {
-                    batch.checks.extend(fill.checks)
-                } else {
-                    batch.complete(&incomplete, fill.checks, failed);
-                }
-            } else {
-                failed.insert("問いの形式化を取得できません".into());
-            }
-        }
+                .unwrap_or_else(|| {
+                    failed.insert("問いの形式化を取得できません".into());
+                    Batch::default()
+                })
+        };
 
         if batch.unresolved.len() > 32
             || batch.unresolved.iter().any(|p| {
@@ -563,7 +498,7 @@ impl Run {
             return Ok(self.report());
         }
         Ok(format!(
-            "{}\n\n依頼の検査記録（上の仮説は含めません）\n{}",
+            "{}\n\n依頼の検査記録（上の補足は判定に含めません）\n{}",
             notes.join("\n"),
             self.report()
         ))
@@ -791,12 +726,15 @@ impl Run {
                 .insert("一部の資料は見えている範囲だけを使いました。省略部分は未確認です".into());
         }
         let mut failed = BTreeSet::new();
+        let mut hints = Vec::new();
         {
-            // A missing section must not silently expand a worker's view to the full file.
-            let mut batch = self
-                .formulate(c, focus, &sources, focused.is_ok(), &mut failed)
-                .await?;
-            for raw in batch.checks.into_iter().take(12) {
+            let during_work = focus.is_some();
+            let mut batch = self.formulate(c, focus, &sources, &mut failed).await?;
+            for (index, raw) in batch.checks.into_iter().take(12).enumerate() {
+                if during_work && let Some(hint) = tool::missing_fields(index, &raw) {
+                    hints.push(hint);
+                    continue;
+                }
                 if c.req.run_control.is_cancelled() {
                     return Ok(());
                 }
@@ -942,6 +880,7 @@ impl Run {
                 .join("、");
             notes.push(format!("選べる出典（最大8件）　{names}"));
         }
+        notes.extend(hints);
         self.problems.extend(failed);
         self.refresh(&c.req.session.workspace);
         Ok(())

@@ -375,56 +375,6 @@ pub(super) fn image_sources(images: &BTreeMap<String, ModelContentPart>, scope: 
         .collect()
 }
 
-fn keep_supplied(output: &mut Value, source: &Value) {
-    if let (Some(out), Some(input)) = (output.as_object_mut(), source.as_object()) {
-        for (k, v) in input {
-            if !v.is_null() && v != "" {
-                keep_supplied(out.entry(k).or_insert(Value::Null), v)
-            }
-        }
-    } else {
-        *output = source.clone()
-    }
-}
-
-impl Batch {
-    // A worker may skip an item or change the order. Never attach its formula
-    // to the next citation just because both occur at the same array index.
-    pub fn complete(
-        &mut self,
-        pending: &[Value],
-        mut answers: Vec<Value>,
-        failed: &mut BTreeSet<String>,
-    ) {
-        for original in pending {
-            let Some(q) = original["question"].as_str() else {
-                continue;
-            };
-            let matches = |v: &Value| {
-                v["question"].as_str().is_some_and(|x| x.trim() == q.trim())
-                    && (original["target"].is_null()
-                        || v["target"].is_null()
-                        || original["target"] == v["target"])
-            };
-            let mut candidates = answers.iter().enumerate().filter(|(_, v)| matches(v));
-            if let Some((index, _)) = candidates.next()
-                && candidates.next().is_none()
-            {
-                let mut filled = answers.swap_remove(index);
-                keep_supplied(&mut filled, original);
-                self.checks.push(filled);
-            } else {
-                failed.insert(format!("「{q}」に対応する式を特定できませんでした"));
-                self.unresolved.push(Part {
-                    target: original["target"].as_u64().map(|v| v as usize),
-                    question: q.to_string(),
-                    reason: "元の問いと式の対応が未確認です".into(),
-                });
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,22 +438,5 @@ mod tests {
         assert_eq!(short.locate("末尾"), None);
         assert_eq!(doc.locate("中間\n末尾"), Some(2));
         assert_eq!(Material::new("重複\n重複".into()).locate("重複"), None);
-    }
-
-    #[test]
-    fn a_skipped_question_never_receives_a_different_formula_or_loses_its_source() {
-        let mut batch = Batch::default();
-        let pending = [
-            json!({"question":"対象が重なるか","target":0}),
-            json!({"question":"同じ結果か","method":"equivalent","left":{"sources":[{"source":"依頼","quote":"会員"}]}}),
-        ];
-        let mut failures = BTreeSet::new();
-        batch.complete(&pending,vec![json!({"question":"同じ結果か","method":"implies","left":{"expr":"registered"},"right":{"expr":"active"}})],&mut failures);
-        assert_eq!(batch.checks.len(), 1);
-        assert_eq!(batch.checks[0]["question"], "同じ結果か");
-        assert_eq!(batch.checks[0]["left"]["expr"], "registered");
-        assert_eq!(batch.checks[0]["left"]["sources"][0]["quote"], "会員");
-        assert_eq!(batch.checks[0]["method"], "equivalent");
-        assert_eq!(batch.unresolved[0].target, Some(0));
     }
 }

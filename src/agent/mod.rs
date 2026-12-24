@@ -835,7 +835,6 @@ impl AgentLoop {
                         if verification_follow_up
                             && mailbox_delivery_phase == MailboxDeliveryPhase::NextTurn
                             && !request.run_control.is_cancelled()
-                            && verification::connection_failed(&error)
                             && let Some(run) = &mut verification
                             && !repo.has_pending_turn_steers_for_admitted_turn(
                                 request.session.session.id, request.admission_id(), request.turn_id(),

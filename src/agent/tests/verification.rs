@@ -190,6 +190,62 @@ async fn cancellation_records_incomplete_work_and_never_starts_a_verifier() {
 // synthetic model outputs are never used in live quality comparisons.
 #[tokio::test]
 async fn connection_loss_after_verification_feedback_keeps_the_completed_answer() {
+    assert_feedback_failure_keeps_answer(LlmError::Io(std::io::ErrorKind::ConnectionReset.into()))
+        .await;
+}
+
+#[tokio::test]
+async fn missing_work_fields_go_straight_back_to_the_agent() {
+    let run = exercise_prompt(
+        RULE,
+        true,
+        vec![
+            call(
+                "partial",
+                "formal_check",
+                json!({"operation":"check","checks":[
+                    {"question":"手順は保たれるか","method":"procedure","right":{"expr":"x > 0"},
+                     "inputs":["x"],"body":"x = x + 1"},
+                    {"question":"両立するか","left":{"expr":"member"}}
+                ]}),
+            ),
+            consult("pause"),
+            reply(QUESTION),
+        ],
+    )
+    .await;
+    let row = &ledger(&run)[0];
+    assert_eq!(row["requests"], json!([]));
+    assert_eq!(row["launches"], 0);
+    assert_eq!(row["evaluations"], json!([]));
+    assert_eq!(run.requests.len(), 3);
+    let result = last_check(&run, 1);
+    for field in [
+        "left.expr",
+        "procedure.inputs",
+        "procedure.body",
+        "method",
+        "right.expr",
+    ] {
+        assert!(result.contains(field), "{field}: {result}");
+    }
+    assert!(run.summary.as_ref().unwrap().waits_for_user());
+}
+
+#[tokio::test]
+async fn rejection_after_verification_feedback_keeps_the_completed_answer() {
+    for status in [429, 503] {
+        assert_feedback_failure_keeps_answer(LlmError::ProviderRejected {
+            status: Some(status),
+            code: None,
+            param: None,
+            message: "busy".into(),
+        })
+        .await;
+    }
+}
+
+async fn assert_feedback_failure_keeps_answer(error: LlmError) {
     let answer = "登録者が対象です。";
     let mut config = ResolvedConfig::default();
     config.permissions.access_mode = AccessMode::AutoReview;
@@ -199,7 +255,7 @@ async fn connection_loss_after_verification_feedback_keeps_the_completed_answer(
             ScriptedOutcome::Response(reply(answer)),
             ScriptedOutcome::Response(scope(json!([REQUEST, "回答案"]), json!([]))),
             ScriptedOutcome::Response(batch(json!([]))),
-            ScriptedOutcome::Error(LlmError::Io(std::io::ErrorKind::ConnectionReset.into())),
+            ScriptedOutcome::Error(error),
         ],
         None,
         vec![],
@@ -363,7 +419,11 @@ async fn an_early_check_of_pasted_material_is_not_repeated_on_finish() {
                 "formal_check",
                 json!({"operation":"check","checks":[{"question":"処理の対象は同じか"}]}),
             ),
-            batch(json!([pasted()])),
+            call(
+                "corrected",
+                "formal_check",
+                json!({"operation":"check","checks":[pasted()]}),
+            ),
             reply("お知らせです。"),
         ],
     )
@@ -377,7 +437,8 @@ async fn an_early_check_of_pasted_material_is_not_repeated_on_finish() {
         data["evaluations"][0]["result"]["status"], "compatible",
         "{data}"
     );
-    assert_eq!(data["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(data["requests"], json!([]));
+    assert!(last_check(&run, 1).contains("left.expr"));
     assert_eq!(run.requests.len(), 3);
     assert!(
         run.requests
@@ -1039,13 +1100,12 @@ async fn revised_premise_removes_only_affected_verdicts_and_keeps_the_actual_rep
             call(
                 "q",
                 "formal_check",
-                json!({"operation":"check","checks":[{"question":"処理の対象は同じか"}],"reply":linked}),
+                json!({"operation":"check","checks":[check(
+                    (REQUEST, RULE, json!("registered")),
+                    ("返答1", "後者", json!("notify")),
+                    "consistent"
+                )],"reply":linked}),
             ),
-            batch(json!([check(
-                (REQUEST, RULE, json!("registered")),
-                ("返答1", "後者", json!("notify")),
-                "consistent"
-            )])),
             reply("案内しました。"),
         ],
         Some(&earlier),
@@ -1132,12 +1192,16 @@ async fn pending_work_after_seven_requests_remains_available_and_does_not_repeat
             "formal_check",
             json!({"operation":"check","checks":[{"question":question}]}),
         ));
-        turns.push(batch(json!([answer])));
+        turns.push(call(
+            &format!("fixed{i}"),
+            "formal_check",
+            json!({"operation":"check","checks":[answer]}),
+        ));
     }
     turns.push(reply("案内を用意しました。"));
     let run = exercise_prompt(RULE, true, turns).await;
     let row = &ledger(&run)[0];
-    assert_eq!(row["requests"].as_array().unwrap().len(), 8);
+    assert_eq!(row["requests"], json!([]));
     assert_eq!(row["evaluations"].as_array().unwrap().len(), 8);
     assert_eq!(
         row["evaluations"][7]["check"]["question"],
@@ -1159,12 +1223,13 @@ async fn a_failure_does_not_hide_an_independent_result_or_admit_retired_formats(
             call(
                 "current",
                 "formal_check",
-                json!({"operation":"check","checks":[bad,pasted()]}),
+                json!({"operation":"check","checks":[bad,{"question":"対象"},pasted()]}),
             ),
             reply("確認できた範囲で案内します。"),
         ],
     )
     .await;
+    assert!(last_check(&run, 2).contains("checks[1]"));
     let row = &ledger(&run)[0];
     assert_eq!(row["requests"], json!([]));
     assert_eq!(row["evaluations"].as_array().unwrap().len(), 1);

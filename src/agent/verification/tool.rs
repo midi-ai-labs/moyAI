@@ -35,6 +35,34 @@ pub(super) enum Operation {
     Consult(Decision),
 }
 
+pub(super) fn missing_fields(index: usize, check: &Value) -> Option<String> {
+    let missing_text = |v: &Value| v.as_str().is_none_or(|s| s.trim().is_empty());
+    let mut fields = Vec::new();
+    if missing_text(&check["method"]) {
+        fields.push("method");
+    }
+    if missing_text(&check["left"]["expr"]) {
+        fields.push("left.expr");
+    }
+    if missing_text(&check["right"]["expr"]) {
+        fields.push("right.expr");
+    }
+    if check["method"] == "procedure" {
+        if !check["procedure"]["inputs"].is_array() {
+            fields.push("procedure.inputs");
+        }
+        if missing_text(&check["procedure"]["body"]) {
+            fields.push("procedure.body");
+        }
+    }
+    (!fields.is_empty()).then(|| {
+        format!(
+            "checks[{index}] は未確認です。補う欄は {} です。式は一つの文字列で書きます。",
+            fields.join("、")
+        )
+    })
+}
+
 pub(in crate::agent) struct FormalCheck {
     pub(super) reply: bool,
 }
