@@ -640,7 +640,7 @@ mod tests {
                 cwd: selected.clone(),
                 model: "test-model".to_string(),
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -774,7 +774,7 @@ mod tests {
                 cwd: workspace_root.clone(),
                 model: "model".into(),
                 base_url: "http://127.0.0.1:1234".into(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -870,7 +870,7 @@ mod tests {
                 cwd: first_cwd,
                 model: "test-model".to_string(),
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -883,7 +883,7 @@ mod tests {
                 cwd: latest_cwd.clone(),
                 model: "test-model".to_string(),
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -965,7 +965,7 @@ mod tests {
                 cwd: second_root.clone(),
                 model: "test-model".to_string(),
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -978,7 +978,7 @@ mod tests {
                 cwd: second_root,
                 model: "test-model".to_string(),
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -1043,7 +1043,7 @@ mod tests {
                     cwd: quick_chat.clone(),
                     model: app.config.model.model.clone(),
                     base_url: app.config.model.base_url.clone(),
-                    access_mode: crate::config::AccessMode::Default,
+                    access_mode: crate::config::AccessMode::AutoReview,
                     provider_connection: Some(SessionProviderConnection::from_model_config(
                         &app.config.model,
                     )),

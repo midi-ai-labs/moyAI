@@ -209,7 +209,7 @@ function state(
       model: "gemma-test",
       provider_profile: "openai_compatible",
       api_key_env: "",
-      access_mode: "default",
+      access_mode: "auto_review",
       context_window: "32768",
       context_window_inherited: true,
       provider_mutation_enabled: true,

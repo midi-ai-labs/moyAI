@@ -32,7 +32,7 @@ pub(crate) fn builtin_skill(name: &str) -> Option<BuiltinSkill> {
     name.eq_ignore_ascii_case(BUILTIN_SECURITY_REVIEW_NAME)
         .then_some(BuiltinSkill {
             name: BUILTIN_SECURITY_REVIEW_NAME,
-            description: "Review the security of the current work and record evidence before completion.",
+            description: "Check security when the user requests a security review.",
             content: include_str!("../../assets/skills/security-review.md"),
         })
 }

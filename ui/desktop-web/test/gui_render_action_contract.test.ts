@@ -142,12 +142,12 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
     workspace_path: "C:/workspace",
     provider_label: "Local provider",
     model_label: "model-a",
-    access_label: "default",
+    access_label: "auto_review",
     access_target: {
       workspacePath: "C:/workspace",
       sessionId: SESSION_IDLE,
       configGeneration: "9",
-      accessMode: "default",
+      accessMode: "auto_review",
       runtimeOwnerToken: "tree:5",
     },
     session_settings: {
@@ -156,7 +156,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       model: "model-a",
       provider_profile: "openai_compatible",
       api_key_env: "",
-      access_mode: "default",
+      access_mode: "auto_review",
       context_window: "131072",
       max_output_tokens: "8192",
       context_window_inherited: true,
@@ -620,8 +620,8 @@ function representativeSurfaces(): RenderedSurface[] {
   local.deviceNetwork = deviceNetworkPresentation(deviceUiFixture());
   local.deviceNetwork.projection!.peers[0].selected = true;
   local.deviceNetwork.execution = { revision: "1", state: "ready", projects: [{ id: "project-a", label: "解析 A", can_control: false, can_execute: true,
-    environment_id: "env-a", preparation_state: "pending", error: null, directory: null, access_mode: "default", participation_generation: 7 }],
-    review: { id: "review", directory: "C:/shared", access_mode: "default" }, directory: "C:/shared", access_mode: "default", accepting: true,
+    environment_id: "env-a", preparation_state: "pending", error: null, directory: null, access_mode: "auto_review", participation_generation: 7 }],
+    review: { id: "review", directory: "C:/shared", access_mode: "auto_review" }, directory: "C:/shared", access_mode: "auto_review", accepting: true,
     can_pause: true, can_resume: false, error: null, unknown_attempts: [{ attempt_id: "unknown", generation: 1, job_id: "job-a", environment_id: "env-a", run_id: "run-a", state: "unknown" }] };
   local.deviceNetwork.executionRecoveryTarget = executionRecoveryKey(local.deviceNetwork.execution.unknown_attempts[0]);
   local.deviceNetwork.jobs.outgoing[0].state = "completed";
@@ -663,6 +663,12 @@ function representativeSurfaces(): RenderedSurface[] {
       row_kind: "file_changes", stable_history_identity: null, step: "", title: "ファイル変更", body: "",
       file_changes: [{ label: "plan.md", path: "docs/plan.md", action: "更新", summary: "Updated docs/plan.md" }],
     }] }, local) },
+    { name: "deferred-permission", html: renderDesktopMarkup(
+      createDesktopRenderModel(representativeState({
+        confirmation_visible: false, confirmation_id: null, confirmation: null, overlay: "none", access_label: "auto_review",
+        deferred_permissions: [{ id: "export-1", purpose: "提出", operation: "コピー", reason: "外への保存", reviewable: true }],
+      }), defaultRenderLocal()), {backgroundInert:false,taskActivityDelay:"0ms"},
+    ) },
     { name: "permission", html: renderConfirmation(base) },
     { name: "receiver-permission", html: renderConfirmation({ ...base, confirmation: { ...base.confirmation!, remote: {
       job_id: "job-b", profile_id: "profile-b", session_id: "session-b", requester_label: "WinA", target_label: "Temp",
@@ -778,7 +784,7 @@ function representativeSurfaces(): RenderedSurface[] {
     model: "model-a",
     providerProfile: "openai_compatible" as const,
     apiKeyEnv: "",
-    accessMode: "default" as const,
+    accessMode: "auto_review" as const,
     contextWindow: "131072",
   };
   const sessionTarget = {
@@ -1155,7 +1161,7 @@ test("initial welcome offers execution separately and guided review keeps permis
     startup: { ...baseline.startup, action_overlay: "initial_setup", initial_setup_required: true },
     config_fields: [...baseline.config_fields, {
       key: "permissions.access_mode", value: "default", value_type: "enum", required: true,
-      min_value: null, max_value: null, options: ["default", "auto_review", "full_access"],
+      min_value: null, max_value: null, options: ["auto_review", "full_access"],
       env_override: null, sensitive: false, configured: true,
     }],
   });
@@ -1263,7 +1269,7 @@ test("Session Settings keeps an Apply failure visible inside the exact dirty pan
     model: "locally-edited-model",
     providerProfile: "openai_compatible" as const,
     apiKeyEnv: "",
-    accessMode: "default" as const,
+    accessMode: "auto_review" as const,
     contextWindow: "",
   };
   const state = representativeState({
@@ -1275,7 +1281,7 @@ test("Session Settings keeps an Apply failure visible inside the exact dirty pan
       model: "model-a",
       provider_profile: "openai_compatible",
       api_key_env: "",
-      access_mode: "default",
+      access_mode: "auto_review",
       context_window: "",
       max_output_tokens: "",
       context_window_inherited: true,
@@ -1447,7 +1453,7 @@ test("a stale session-settings owner disables editors while keeping Discard and 
     model: "locally-edited-model",
     providerProfile: "openai_compatible" as const,
     apiKeyEnv: "",
-    accessMode: "default" as const,
+    accessMode: "auto_review" as const,
     contextWindow: "131072",
   };
   const state = representativeState({
@@ -1459,7 +1465,7 @@ test("a stale session-settings owner disables editors while keeping Discard and 
       model: "canonical-model",
       provider_profile: "openai_compatible",
       api_key_env: "",
-      access_mode: "default",
+      access_mode: "auto_review",
       context_window: "131072",
       max_output_tokens: "8192",
       context_window_inherited: true,
@@ -1516,7 +1522,7 @@ test("an unavailable Session Settings underlay becomes inert below its dirty-clo
     model: "locally-edited-model",
     providerProfile: "openai_compatible" as const,
     apiKeyEnv: "",
-    accessMode: "default" as const,
+    accessMode: "auto_review" as const,
     contextWindow: "131072",
   };
   const state = representativeState({
@@ -1889,6 +1895,34 @@ test("production render button availability matches the shared action resolver",
     }
   }
   assert.ok(checked > 100, `expected broad render coverage, checked ${checked} action buttons`);
+});
+
+test("local review keeps chat usable and exposes only the selected deferred identity", () => {
+  const state = representativeState({
+    overlay: "none", access_label: "auto_review", hub_project_open: false,
+    deferred_permissions: [
+      {id:"file-1", purpose: "納品用", operation: "コピー <提出先>", reason: "外への変更", reviewable: true},
+      {id:"file-2", purpose: "保護の外", operation: "実行要求", reason: "範囲を限定できません", reviewable: false},
+    ],
+  });
+  const local = defaultRenderLocal({modal: {permissionInput: {comment: "なぜ？", held: ["送信待ちの発言"]}}});
+  const markup = () => renderDesktopMarkup(createDesktopRenderModel(state,local), {backgroundInert:false,taskActivityDelay:"0ms"});
+  const card = markup();
+  assert.match(card, /class="permission-card"/);
+  assert.match(card, /送信待ちの発言/);
+  assert.match(card, /なぜ？/);
+  assert.match(card, /data-action="comment-permission"/);
+  assert.doesNotMatch(card, /class="modal confirmation permission-confirmation"/);
+  assert.match(card, /id="prompt"/);
+  state.confirmation_visible=false;
+  state.confirmation=null;
+  state.confirmation_id=null;
+  const html=markup();
+  assert.match(html,/見送った操作（2件）/);
+  assert.match(html,/コピー &lt;提出先&gt;/);
+  assert.match(html,/data-action="approve-deferred" data-value="file-1"/);
+  assert.doesNotMatch(html,/data-value="file-2"/);
+  assert.doesNotMatch(html,/送信待ちの発言/);
 });
 
 test("dirty Settings close layers an inert retained dialog below the alertdialog", () => {

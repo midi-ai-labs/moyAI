@@ -702,6 +702,7 @@ pub struct DesktopWebState {
     pub workspace_path: String,
     pub provider_label: String,
     pub model_label: String,
+    pub access_mode_notice: Option<String>,
     pub access_label: String,
     pub access_target: DesktopAccessModeMutationTargetProjection,
     pub session_settings: DesktopSessionSettingsProjection,
@@ -725,6 +726,8 @@ pub struct DesktopWebState {
     pub session_usage_label: String,
     pub session_usage_title: String,
     pub session_usage_state: String,
+    #[serde(skip_deserializing)]
+    pub deferred_permissions: Vec<crate::storage::session_repo::DeferredPermission>,
     pub confirmation_visible: bool,
     pub confirmation_id: Option<String>,
     pub confirmation_text: String,
@@ -1116,6 +1119,7 @@ pub(crate) fn desktop_web_state_with_permission(
             .base_url
             .clone(),
         model_label: state.provider_config.effective_config.model.model.clone(),
+        access_mode_notice: state.access_mode_notice.map(str::to_owned),
         access_label: access_mode_key(
             state
                 .provider_config
@@ -1196,6 +1200,7 @@ pub(crate) fn desktop_web_state_with_permission(
         session_usage_label: detail.session_usage_label,
         session_usage_title: detail.session_usage_title,
         session_usage_state: detail.session_usage_state,
+        deferred_permissions: Vec::new(),
         confirmation_visible: pending_permission.is_some(),
         confirmation_id: pending_permission.map(|(id, _)| id.to_string()),
         confirmation_text,
@@ -1669,7 +1674,6 @@ fn run_status_key(status: RunStatus) -> &'static str {
 
 fn access_mode_key(access: AccessMode) -> &'static str {
     match access {
-        AccessMode::Default => "default",
         AccessMode::AutoReview => "auto_review",
         AccessMode::FullAccess => "full_access",
     }
@@ -2371,7 +2375,7 @@ mod tests {
 
         let access = ConfigField::AccessMode.descriptor();
         assert_eq!(access.value_type().as_str(), "enum");
-        assert_eq!(access.options(), &["default", "auto_review", "full_access"]);
+        assert_eq!(access.options(), &["auto_review", "full_access"]);
         assert_eq!(access_mode_key(AccessMode::AutoReview), "auto_review");
     }
 
@@ -3222,7 +3226,7 @@ mod tests {
             cwd: camino::Utf8PathBuf::from("C:/workspace"),
             model: "session-model".to_string(),
             base_url: "http://127.0.0.1:1234".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: crate::session::SessionModelParameters::default(),
             provider_connection: None,
             session_settings_revision: 3,

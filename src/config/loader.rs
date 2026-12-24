@@ -244,6 +244,25 @@ pub fn global_config_path() -> Result<Utf8PathBuf, ConfigError> {
     Ok(config_dir.join("config.toml"))
 }
 
+pub(crate) fn used_legacy_access_mode() -> bool {
+    let Ok(path) = global_config_path() else {
+        return false;
+    };
+    let Ok(text) = read_toml_utf8_bounded(&path) else {
+        return false;
+    };
+    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+        return false;
+    };
+    matches!(
+        value
+            .get("permissions")
+            .and_then(|p| p.get("access_mode"))
+            .and_then(|m| m.as_str()),
+        None | Some("default" | "normal")
+    )
+}
+
 fn read_optional(path: Utf8PathBuf) -> Result<Option<PartialResolvedConfig>, ConfigError> {
     if !path.exists() {
         return Ok(None);
@@ -1029,7 +1048,7 @@ mod tests {
 
         assert_eq!(
             document["permissions"]["access_mode"].as_str(),
-            Some("default")
+            Some("auto_review")
         );
         assert_eq!(document["multi_agent"]["enabled"].as_bool(), Some(true));
         assert_eq!(

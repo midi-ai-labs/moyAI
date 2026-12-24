@@ -64,12 +64,6 @@ function shellTools() {
         workdir: { type: "string" },
         timeout_ms: { type: "integer" },
         description: { type: "string" },
-        sandbox_permissions: {
-          type: "string",
-          enum: ["use_default", "require_escalated"],
-          description: "Select the reviewed process admission.",
-        },
-        justification: { type: "string" },
       },
     },
   }];
@@ -307,8 +301,7 @@ test("permission restart Guardian script serves native metadata and exact four-r
   assert.equal(call.name, "shell");
   assert.deepEqual(JSON.parse(call.arguments), {
     command: COMMAND,
-    sandbox_permissions: "require_escalated",
-    justification: JUSTIFICATION,
+    description: JUSTIFICATION,
   });
 
   const guardian = await post(provider, guardianRequest(call));
@@ -426,8 +419,7 @@ test("permission restart Guardian script fails closed on order, replay, and evid
     name: "shell",
     arguments: JSON.stringify({
       command: COMMAND,
-      sandbox_permissions: "require_escalated",
-      justification: JUSTIFICATION,
+      description: JUSTIFICATION,
     }),
   };
 

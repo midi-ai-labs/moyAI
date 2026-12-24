@@ -21,6 +21,7 @@ pub enum DesktopTranscriptRowKind {
     System,
     Error,
     WorkSummaryRunning,
+    WorkSummarySegment,
     WorkSummaryIncomplete,
     WorkSummaryCompleted,
     WorkSummaryFailed,

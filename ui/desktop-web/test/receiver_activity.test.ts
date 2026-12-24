@@ -37,7 +37,7 @@ test("local Runner work is visible in either conversation and private details st
 test("configured receiver with unavailable status conservatively blocks local Send", () => {
   const local = createDeviceNetworkUiState();
   local.execution = { revision: "1", state: "ready", projects: [], review: null, directory: "C:/runner",
-    access_mode: "default", accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
+    access_mode: "auto_review", accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
   local.receiverActivity = { ...activity, attempts: [], unavailable: true };
   assert.equal(receiverBlocksLocalSend(deviceNetworkPresentation(local)), true);
   assert.match(renderReceiverActivity(deviceNetworkPresentation(local)), /このPCの実行状態を確認できません/);

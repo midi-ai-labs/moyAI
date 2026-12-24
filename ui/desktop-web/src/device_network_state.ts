@@ -6,7 +6,7 @@ import type { ReceiverActivityProjection } from "./receiver_activity.ts";
 import type { OriginWorkProjection } from "./origin_work.ts";
 
 export type DeviceTarget = Exclude<PublishTarget, { kind: "legacy_session" }>;
-export type DeviceAccessMode = "default" | "auto_review" | "full_access";
+export type DeviceAccessMode = "auto_review" | "full_access";
 export interface DeviceNetworkPeer {
   device_id: string;
   profile_id: string;
@@ -119,8 +119,8 @@ export interface DeviceNetworkUiState {
 }
 export type DeviceNetworkPresentation = Omit<DeviceNetworkUiState, "requestSerial" | "jobsSerial" | "diagnosticSerial" | "artifactSerial" | "executionSerial" | "receiverSerial" | "originSerial" | "originLastFetchMs">;
 export function createDeviceNetworkUiState(): DeviceNetworkUiState {
-  return { execution: null, executionPending: null, executionSerial: 0, receiverActivity: null, receiverPending: null, receiverError: "", receiverSerial: 0, originWork: null, originOwner: null, originPending: false, originStopPending: false, originError: "", originSerial: 0, originLastFetchMs: 0, executionAccess: "default", executionError: "", executionObservationError: "", executionLeaveConfirmation: null, executionRecoveryTarget: "", executionRecoveryReason: "", executionEffectsReviewed: false, executionProcessesStopped: false, executionResetConfirmed: false, projection: null, pending: null, selectionKey: null, requestSerial: 0, search: "",
-    receiverConfirmed: false, target: { kind: "temp" }, accessMode: "default", modelMode: "hub",
+  return { execution: null, executionPending: null, executionSerial: 0, receiverActivity: null, receiverPending: null, receiverError: "", receiverSerial: 0, originWork: null, originOwner: null, originPending: false, originStopPending: false, originError: "", originSerial: 0, originLastFetchMs: 0, executionAccess: "auto_review", executionError: "", executionObservationError: "", executionLeaveConfirmation: null, executionRecoveryTarget: "", executionRecoveryReason: "", executionEffectsReviewed: false, executionProcessesStopped: false, executionResetConfirmed: false, projection: null, pending: null, selectionKey: null, requestSerial: 0, search: "",
+    receiverConfirmed: false, target: { kind: "temp" }, accessMode: "auto_review", modelMode: "hub",
     dirty: false, draftTarget: null, leaveConfirmed: false, resetConfirmed: false, deletePeerKey: "", error: "", notice: "", startOnLaunch: false, keepWhenHidden: false,
     bindIp: "", port: "",
     jobs: { incoming: [], outgoing: [] }, jobsSerial: 0, jobsError: "",
@@ -206,7 +206,7 @@ export function editDeviceNetworkField(state: DeviceNetworkUiState, field: strin
     return;
   }
   if (field === "execution_access") {
-    if (!state.executionPending && ["default", "auto_review", "full_access"].includes(value)) state.executionAccess = value as DeviceAccessMode;
+    if (!state.executionPending && ["auto_review", "full_access"].includes(value)) state.executionAccess = value as DeviceAccessMode;
     return;
   }
   if (state.pending) return;
@@ -222,7 +222,7 @@ export function editDeviceNetworkField(state: DeviceNetworkUiState, field: strin
     const target = state.projection?.targets.find(row => deviceTargetKey(row.target) === value)?.target;
     if (!target) return;
     state.target = structuredClone(target);
-  } else if (field === "access" && ["default", "auto_review", "full_access"].includes(value)) state.accessMode = value as DeviceAccessMode;
+  } else if (field === "access" && ["auto_review", "full_access"].includes(value)) state.accessMode = value as DeviceAccessMode;
   else if (field === "model" && ["hub", "direct"].includes(value)) state.modelMode = value as "hub" | "direct";
   else if (field === "start_on_launch") state.startOnLaunch = checked;
   else if (field === "keep_when_hidden") state.keepWhenHidden = checked;

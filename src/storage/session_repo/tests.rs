@@ -38,7 +38,7 @@ async fn test_repo() -> (StoreBundle, SessionId) {
             cwd: data_dir,
             model: "model".to_string(),
             base_url: "http://localhost:1234".to_string(),
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             provider_connection: None,
         })
         .await
@@ -7656,6 +7656,16 @@ async fn persisted_access_mode_is_fail_closed_instead_of_defaulting() {
 async fn persisted_auto_review_access_mode_round_trips_through_the_typed_repository() {
     let (store, session_id) = test_repo().await;
     let repository = store.session_repo();
+    let prior = repository
+        .compare_and_set_root_session_access_mode(
+            session_id,
+            AccessMode::AutoReview,
+            AccessMode::FullAccess,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(prior.changed);
     let initial_revision = repository
         .get_session(session_id)
         .await
@@ -7664,7 +7674,7 @@ async fn persisted_auto_review_access_mode_round_trips_through_the_typed_reposit
     let update = repository
         .compare_and_set_root_session_access_mode(
             session_id,
-            AccessMode::Default,
+            AccessMode::FullAccess,
             AccessMode::AutoReview,
         )
         .await
@@ -7711,7 +7721,7 @@ async fn provider_connection_round_trips_updates_atomically_and_is_copied_by_for
             cwd: fixture.cwd.clone(),
             model: "openai-compatible-model".to_string(),
             base_url: "http://provider.example:8119/v1".to_string(),
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             provider_connection: Some(initial_connection.clone()),
         })
         .await
@@ -7815,7 +7825,7 @@ async fn provider_url_only_settings_updates_clear_hidden_credentials() {
             cwd: fixture.cwd,
             model: "model-a".to_string(),
             base_url: "https://provider-a.example/v1".to_string(),
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             provider_connection: Some(connection.clone()),
         })
         .await
@@ -7915,7 +7925,7 @@ async fn root_settings_cas_rejects_child_stale_and_active_targets_but_access_sta
         .compare_and_set_root_session_access_mode_at_revision(
             root_session_id,
             initial.session_settings_revision,
-            AccessMode::Default,
+            AccessMode::AutoReview,
             AccessMode::FullAccess,
         )
         .await
@@ -7949,7 +7959,7 @@ async fn root_settings_cas_rejects_child_stale_and_active_targets_but_access_sta
         .compare_and_set_root_session_access_mode_at_revision(
             child.id,
             child.session_settings_revision,
-            AccessMode::Default,
+            AccessMode::AutoReview,
             AccessMode::FullAccess,
         )
         .await
@@ -7988,7 +7998,7 @@ async fn root_settings_cas_rejects_child_stale_and_active_targets_but_access_sta
         .compare_and_set_root_session_access_mode_at_revision(
             root_session_id,
             updated.session.session_settings_revision,
-            AccessMode::Default,
+            AccessMode::AutoReview,
             AccessMode::FullAccess,
         )
         .await

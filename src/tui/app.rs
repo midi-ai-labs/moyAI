@@ -68,7 +68,6 @@ const TUI_RUNTIME_MAILBOX_CAPACITY: usize = 256;
 
 fn access_mode_display_label(access_mode: AccessMode) -> &'static str {
     match access_mode {
-        AccessMode::Default => "承認を求める",
         AccessMode::AutoReview => "代理で承認",
         AccessMode::FullAccess => "フルアクセス",
     }
@@ -188,6 +187,9 @@ pub async fn run(app: App, args: TuiArgs) -> Result<(), AppRunError> {
     let mut terminal = setup_terminal().map_err(|error| AppRunError::Message(error.to_string()))?;
     let result = async {
         let mut controller = TuiController::new(app, args).await?;
+        if let Some(notice) = controller.app.take_access_mode_notice()? {
+            controller.state.status_message = Some(notice.to_owned());
+        }
         loop {
             controller.drain_runtime_messages().await?;
             terminal
@@ -3927,7 +3929,7 @@ mod key_tests {
                     cwd: app.workspace.cwd.clone(),
                     model: app.config.model.model.clone(),
                     base_url: app.config.model.base_url.clone(),
-                    access_mode: crate::config::AccessMode::Default,
+                    access_mode: crate::config::AccessMode::AutoReview,
                     provider_connection: Some(
                         crate::session::SessionProviderConnection::from_model_config(
                             &app.config.model,
@@ -4273,7 +4275,7 @@ mod key_tests {
                 cwd: selected_directory.clone(),
                 model: controller.app.config.model.model.clone(),
                 base_url: controller.app.config.model.base_url.clone(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: Some(
                     crate::session::SessionProviderConnection::from_model_config(
                         &controller.app.config.model,
@@ -4948,7 +4950,7 @@ mod key_tests {
                 cwd: controller.app.workspace.cwd.clone(),
                 model: controller.app.config.model.model.clone(),
                 base_url: controller.app.config.model.base_url.clone(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: Some(
                     crate::session::SessionProviderConnection::from_model_config(
                         &controller.app.config.model,
@@ -5123,7 +5125,7 @@ mod key_tests {
                 cwd: controller.app.workspace.cwd.clone(),
                 model: controller.app.config.model.model.clone(),
                 base_url: controller.app.config.model.base_url.clone(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: Some(
                     crate::session::SessionProviderConnection::from_model_config(
                         &controller.app.config.model,
@@ -5192,7 +5194,7 @@ mod key_tests {
                 cwd: controller.app.workspace.cwd.clone(),
                 model: controller.app.config.model.model.clone(),
                 base_url: controller.app.config.model.base_url.clone(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: Some(
                     crate::session::SessionProviderConnection::from_model_config(
                         &controller.app.config.model,
@@ -5533,9 +5535,8 @@ mod key_tests {
         });
 
         for (expected, label) in [
-            (AccessMode::AutoReview, "代理で承認"),
             (AccessMode::FullAccess, "フルアクセス"),
-            (AccessMode::Default, "承認を求める"),
+            (AccessMode::AutoReview, "代理で承認"),
         ] {
             controller
                 .handle_key(KeyEvent::new(KeyCode::F(8), KeyModifiers::NONE))
@@ -5591,7 +5592,7 @@ mod key_tests {
 
         assert_eq!(
             controller.effective_config.permissions.access_mode,
-            AccessMode::AutoReview
+            AccessMode::FullAccess
         );
         assert_eq!(
             controller
@@ -5602,7 +5603,7 @@ mod key_tests {
                 .await
                 .expect("durable running root session")
                 .access_mode,
-            AccessMode::AutoReview
+            AccessMode::FullAccess
         );
     }
 
@@ -5621,7 +5622,7 @@ mod key_tests {
                 cwd: controller.app.workspace.cwd.clone(),
                 model: controller.app.config.model.model.clone(),
                 base_url: controller.app.config.model.base_url.clone(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: Some(
                     crate::session::SessionProviderConnection::from_model_config(
                         &controller.app.config.model,
@@ -5632,7 +5633,7 @@ mod key_tests {
             .expect("new root session");
         let adoption = Arc::new(PreAdmissionAccessModeAdoption::new(
             controller.app.session_service.clone(),
-            AccessMode::Default,
+            AccessMode::AutoReview,
         ));
         controller.pending_access_mode_adoption = Some((9, Arc::clone(&adoption)));
         assert!(controller.root_run_lifecycle.begin(9, RunControl::new()));
@@ -5646,10 +5647,10 @@ mod key_tests {
             })
             .await
             .expect("pre-admission F8 toggle");
-        assert_eq!(remembered_modes, vec![AccessMode::AutoReview]);
+        assert_eq!(remembered_modes, vec![AccessMode::FullAccess]);
 
         adoption
-            .adopt(admitted_session.id, AccessMode::Default)
+            .adopt(admitted_session.id, AccessMode::AutoReview)
             .await
             .expect("adopt pending access mode before agent loop");
         assert_eq!(
@@ -5658,7 +5659,7 @@ mod key_tests {
                 .await
                 .expect("adopted root session")
                 .access_mode,
-            AccessMode::AutoReview
+            AccessMode::FullAccess
         );
 
         controller
@@ -5673,7 +5674,7 @@ mod key_tests {
                 .await
                 .expect("live admitting root session")
                 .access_mode,
-            AccessMode::FullAccess
+            AccessMode::AutoReview
         );
     }
 
@@ -5764,7 +5765,7 @@ mod key_tests {
                     cwd: session_cwd.clone(),
                     model: nested_app.config.model.model.clone(),
                     base_url: nested_app.config.model.base_url.clone(),
-                    access_mode: AccessMode::Default,
+                    access_mode: AccessMode::AutoReview,
                     provider_connection: Some(
                         crate::session::SessionProviderConnection::from_model_config(
                             &nested_app.config.model,
@@ -5856,7 +5857,7 @@ mod key_tests {
                     cwd: selected.clone(),
                     model: first_app.config.model.model.clone(),
                     base_url: first_app.config.model.base_url.clone(),
-                    access_mode: AccessMode::Default,
+                    access_mode: AccessMode::AutoReview,
                     provider_connection: Some(
                         crate::session::SessionProviderConnection::from_model_config(
                             &first_app.config.model,
@@ -5948,7 +5949,7 @@ mod key_tests {
                     cwd: selected.clone(),
                     model: first_app.config.model.model.clone(),
                     base_url: first_app.config.model.base_url.clone(),
-                    access_mode: AccessMode::Default,
+                    access_mode: AccessMode::AutoReview,
                     provider_connection: Some(
                         crate::session::SessionProviderConnection::from_model_config(
                             &first_app.config.model,
@@ -6021,7 +6022,7 @@ mod key_tests {
     async fn archiving_current_tui_session_restores_global_access_owner_for_the_next_run() {
         let (_temp, mut controller, session_id) =
             tui_controller_with_session("archive-access-owner").await;
-        let global_access_mode = crate::config::AccessMode::Default;
+        let global_access_mode = crate::config::AccessMode::AutoReview;
         let session_access_mode = crate::config::AccessMode::FullAccess;
         controller.app.config.permissions.access_mode = global_access_mode;
         controller.base_config.permissions.access_mode = global_access_mode;
@@ -6074,7 +6075,7 @@ mod key_tests {
     async fn failed_current_tui_archive_preserves_session_access_owner() {
         let (_temp, mut controller, session_id) =
             tui_controller_with_session("archive-access-failure").await;
-        let global_access_mode = crate::config::AccessMode::Default;
+        let global_access_mode = crate::config::AccessMode::AutoReview;
         let session_access_mode = crate::config::AccessMode::FullAccess;
         controller.app.config.permissions.access_mode = global_access_mode;
         controller.base_config.permissions.access_mode = global_access_mode;
@@ -6125,9 +6126,9 @@ mod key_tests {
 
         let (_temp, mut controller, session_a_id) =
             tui_controller_with_session("rejoin-access-session-a").await;
-        let global_access_mode = crate::config::AccessMode::Default;
+        let global_access_mode = crate::config::AccessMode::AutoReview;
         let session_a_access_mode = crate::config::AccessMode::FullAccess;
-        let session_b_access_mode = crate::config::AccessMode::Default;
+        let session_b_access_mode = crate::config::AccessMode::AutoReview;
         controller.app.config.permissions.access_mode = global_access_mode;
         controller.base_config.permissions.access_mode = global_access_mode;
         controller
@@ -6240,7 +6241,7 @@ mod key_tests {
                 cwd: root_session.cwd.clone(),
                 model: root_session.model.clone(),
                 base_url: root_session.base_url.clone(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: root_session.provider_connection.clone(),
             })
             .await
@@ -6294,12 +6295,12 @@ mod key_tests {
             .expect("F2 rejection");
         assert_eq!(
             controller.effective_config.permissions.access_mode,
-            crate::config::AccessMode::Default
+            crate::config::AccessMode::AutoReview
         );
         controller.toggle_access_mode().await.expect("F8 rejection");
         assert_eq!(
             controller.effective_config.permissions.access_mode,
-            crate::config::AccessMode::Default
+            crate::config::AccessMode::AutoReview
         );
         assert_eq!(
             repository
@@ -6307,7 +6308,7 @@ mod key_tests {
                 .await
                 .expect("durable child")
                 .access_mode,
-            crate::config::AccessMode::Default
+            crate::config::AccessMode::AutoReview
         );
         assert!(
             controller
@@ -6321,7 +6322,7 @@ mod key_tests {
     #[test]
     fn f2_session_apply_keeps_next_turn_config_when_persistence_fails() {
         let mut effective = ResolvedConfig::default();
-        effective.permissions.access_mode = crate::config::AccessMode::Default;
+        effective.permissions.access_mode = crate::config::AccessMode::AutoReview;
         let mut candidate = effective.clone();
         candidate.permissions.access_mode = crate::config::AccessMode::FullAccess;
 
@@ -6332,7 +6333,7 @@ mod key_tests {
         ));
         assert_eq!(
             effective.permissions.access_mode,
-            crate::config::AccessMode::Default
+            crate::config::AccessMode::AutoReview
         );
     }
 

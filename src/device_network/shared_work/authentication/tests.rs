@@ -1058,7 +1058,7 @@ async fn team_save_artifact_writes_verified_binary_without_leaving_or_clobbering
     );
 
     let requests_before = server.script.lock().unwrap().requests.len();
-    config.permissions.access_mode = AccessMode::Default;
+    config.permissions.access_mode = AccessMode::AutoReview;
     let missing_parent = workspace_root.join("not-created");
     let error = save(
         &session,
@@ -2023,7 +2023,7 @@ async fn execution_only_pc_reaches_device_project_authority_for_folder_binding()
             project_id: "project-a".into(),
             environment_id: "env-b".into(),
             directory: root.join("existing-work"),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             expected_directory: None,
         },
     )

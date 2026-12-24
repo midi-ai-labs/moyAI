@@ -10,6 +10,7 @@ const MAX_HANDOFF_DEPTH: usize = 256;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(30);
 
 mod changes;
+pub(crate) mod integrity;
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -89,23 +90,34 @@ pub(crate) fn execute(
     if request.cancel.is_cancelled() {
         return Ok(cancelled_before_effect(Vec::new(), true));
     }
-    apply_advisory_offline_environment(&mut request.environment);
+    if profile.network == crate::tool::os_sandbox::SandboxNetworkPolicy::AdvisoryOfflineEnvironment
+    {
+        apply_advisory_offline_environment(&mut request.environment);
+    }
     let effect_temp = impersonated(caller, || {
         create_effect_local_temp(&mut profile, &mut request.environment)
     })?;
-    let prepared = impersonated(caller, || {
+    let prepared = (|| {
         let _lock = ACL_MUTATION.lock().map_err(|_| {
             SandboxExecutionError::Initialization("sandbox ACL mutation lock is poisoned".into())
         })?;
-        prepare_capabilities_and_acls(
-            &profile,
-            &request.cwd,
-            &request.environment,
-            &request.cancel,
-        )
-    });
+        let prepared = impersonated(caller, || {
+            prepare_capabilities_and_acls(
+                &profile,
+                &request.cwd,
+                &request.environment,
+                &request.cancel,
+            )
+        })?;
+        integrity::prepare(caller, &profile, &prepared, &request.cancel)?;
+        Ok(prepared)
+    })();
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
+        Err(_) if request.cancel.is_cancelled() => {
+            let cleanup = impersonated(caller, || Ok(remove_temp(effect_temp)))?;
+            return Ok(cancelled_before_effect(cleanup, true));
+        }
         Err(error) => return finish_before_spawn(caller, effect_temp, error),
     };
     let host_sid = match crate::sandbox_broker::token::user_sid(caller) {
@@ -159,7 +171,14 @@ pub(crate) fn execute(
     };
     // A panic cannot prove Job-zero. Retain the TEMP, rather than racing surviving children.
     let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        spawn_and_capture(token.raw(), request, started, &desktop.name, caller)
+        spawn_and_capture(
+            token.raw(),
+            request,
+            started,
+            &desktop.name,
+            &owner_sid,
+            caller,
+        )
     }));
     let output = match output {
         Ok(output) => output,
@@ -260,7 +279,10 @@ impl PrivateDesktop {
             SandboxExecutionError::Initialization("window station lock is poisoned".into())
         })?;
         let name = format!("moyai-{}", ulid::Ulid::new());
-        let sddl = to_wide(&format!("D:P(A;;GA;;;SY)(A;;GA;;;{host})(A;;GA;;;{owner})"));
+        // The window station and desktop must be usable by the low-integrity child.
+        let sddl = to_wide(&format!(
+            "D:P(A;;GA;;;SY)(A;;GA;;;{host})(A;;GA;;;{owner})S:(ML;;NW;;;LW)"
+        ));
         let mut descriptor = null_mut();
         if unsafe {
             windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, null_mut())
@@ -337,7 +359,7 @@ impl Drop for PrivateDesktop {
     }
 }
 
-fn win32(operation: &str) -> SandboxExecutionError {
+pub(super) fn win32(operation: &str) -> SandboxExecutionError {
     SandboxExecutionError::Initialization(format!(
         "{operation}: {}",
         std::io::Error::last_os_error()

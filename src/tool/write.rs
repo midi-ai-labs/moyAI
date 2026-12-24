@@ -1,3 +1,4 @@
+mod export;
 use async_trait::async_trait;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
@@ -35,15 +36,17 @@ impl Tool for WriteTool {
         ToolSpec {
             name: ToolName::Write,
             effect: crate::tool::ToolEffectPolicy::mutation(),
-            description: "Create a text file or replace the full contents of one file. Replacing an existing file requires a current complete-file edit baseline.",
+            description: "Create a text file or replace the full contents of one file. Replacing text requires a current complete-file edit baseline. To export one finished file, use copy_from with path instead of content. An unregistered destination requires the user's approval.",
             input_schema: json!({
                 "type": "object",
-                "required": ["path", "content"],
+                "required": ["path"],
                 "properties": {
                     "path": {
                         "type": "string",
                         "description": "Target file path relative to the current workspace or an allowed absolute path."
                     },
+                    "purpose": {"type":"string","description":"Why this finished file should be copied to that destination."},
+                    "copy_from": {"type":"string","description":"Existing workspace file to copy unchanged, instead of content."},
                     "content": {
                         "type": "string",
                         "description": "Complete final file contents."
@@ -58,10 +61,16 @@ impl Tool for WriteTool {
         raw_arguments: serde_json::Value,
         mut ctx: ToolContext<'_>,
     ) -> Result<ToolResult, ToolError> {
+        if raw_arguments.get("copy_from").is_some() {
+            return export::copy(raw_arguments, ctx).await;
+        }
         let input = serde_json::from_value::<WriteInput>(raw_arguments)?;
-        let guarded = PathGuard::require_path(ctx.workspace, &input.path, AccessKind::Edit)?;
+        let guarded = PathGuard::path_for_review(ctx.workspace, &input.path, AccessKind::Edit)?;
         let formatter_plan = ToolFormatterPlan::resolve(ctx.config, ctx.workspace, &guarded)?;
         let mut risks = Vec::new();
+        if !guarded.inside_workspace && !guarded.trusted_external {
+            risks.push(PermissionRisk::ExternalMutation);
+        }
         if PathGuard::targets_protected_workspace_authority(&ctx.workspace.root, &guarded)
             || targets_configured_instruction_authority(
                 ctx.config,
@@ -626,7 +635,10 @@ mod tests {
         };
 
         assert_eq!(request.access, AccessKind::Shell);
-        assert!(access_mode_allows_permission(AccessMode::Default, &request));
+        assert!(access_mode_allows_permission(
+            AccessMode::AutoReview,
+            &request
+        ));
         assert!(access_mode_allows_permission(
             AccessMode::AutoReview,
             &request
@@ -674,13 +686,9 @@ mod tests {
             agent_path: None,
             agent_task_name: None,
         };
-        let decisions = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ]
-        .map(|mode| access_mode_allows_permission(mode, &request));
-        assert_eq!(decisions, [false, false, true]);
+        let decisions = [AccessMode::AutoReview, AccessMode::FullAccess]
+            .map(|mode| access_mode_allows_permission(mode, &request));
+        assert_eq!(decisions, [false, true]);
     }
 
     #[cfg(windows)]
@@ -721,13 +729,9 @@ mod tests {
             agent_task_name: None,
         };
         assert_eq!(
-            [
-                AccessMode::Default,
-                AccessMode::AutoReview,
-                AccessMode::FullAccess,
-            ]
-            .map(|mode| access_mode_allows_permission(mode, &request)),
-            [false, false, true]
+            [AccessMode::AutoReview, AccessMode::FullAccess,]
+                .map(|mode| access_mode_allows_permission(mode, &request)),
+            [false, true]
         );
     }
 
@@ -771,7 +775,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(temp.path().join("workspace")).expect("utf8 root");
         std::fs::create_dir(&root).expect("workspace root");
         let mut config = crate::config::ResolvedConfig::default();
-        config.permissions.access_mode = AccessMode::Default;
+        config.permissions.access_mode = AccessMode::AutoReview;
         config.format = passthrough_marker_format_config();
         let workspace = WorkspaceDiscovery::discover_fixed_root(&root, &config).expect("workspace");
         let control = RunControl::new();
@@ -783,7 +787,7 @@ mod tests {
             .expect("formatter plan")
             .expect("matching formatter");
         let sandbox_plan = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            AccessMode::Default,
+            AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace sandbox profile");
@@ -830,7 +834,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(temp.path().join("workspace")).expect("utf8 root");
         std::fs::create_dir(&root).expect("workspace root");
         let mut config = crate::config::ResolvedConfig::default();
-        config.permissions.access_mode = AccessMode::Default;
+        config.permissions.access_mode = AccessMode::AutoReview;
         config.format = passthrough_marker_format_config();
         let workspace = WorkspaceDiscovery::discover_fixed_root(&root, &config).expect("workspace");
         let control = RunControl::new();
@@ -842,7 +846,7 @@ mod tests {
             .expect("formatter plan")
             .expect("matching formatter");
         let sandbox_plan = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            AccessMode::Default,
+            AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace sandbox profile");

@@ -33,8 +33,10 @@ test("every current Desktop overlay has the intended modal containment and focus
     assert.equal(modalIsOpen({ confirmation_visible: false, overlay }, false), modal,
       `${overlay}: background inert and keyboard containment`);
     assert.equal(overlayPrimaryFocusSelectors(overlay).length > 0, modal, `${overlay}: focus entry`);
-    assert.equal(modalIsOpen({ confirmation_visible: true, overlay }, false), true,
-      `${overlay}: a permission decision takes modal precedence`);
+    assert.equal(modalIsOpen({ confirmation_visible: true, confirmation: { remote: null }, overlay }, false), modal,
+      `${overlay}: the local permission card leaves the current overlay policy intact`);
+    assert.equal(modalIsOpen({ confirmation_visible: true, confirmation: { remote: { job_id: "job" } }, overlay }, false), true,
+      `${overlay}: a remote permission decision takes modal precedence`);
     assert.equal(modalIsOpen({ confirmation_visible: false, overlay }, true), true,
       `${overlay}: local confirmation takes modal precedence`);
   }

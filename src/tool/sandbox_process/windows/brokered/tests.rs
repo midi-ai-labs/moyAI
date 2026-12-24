@@ -283,9 +283,11 @@ fn handoff_skips_existing_junction_without_traversing_outside() {
     let outside = Utf8PathBuf::from_path_buf(fixture.path().join("outside")).unwrap();
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("sentinel.txt"), "unchanged").unwrap();
+    let link = root.join("existing-junction");
+    let before = dacl_bytes(&outside.join("sentinel.txt"));
     let command = format!(
-        "New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
-        literal(&root.join("existing-junction")),
+        "New-Item -ErrorAction Stop -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
+        literal(&link),
         literal(&outside)
     );
     let status = std::process::Command::new("powershell.exe")
@@ -293,6 +295,36 @@ fn handoff_skips_existing_junction_without_traversing_outside() {
         .status()
         .unwrap();
     assert!(status.success());
+    // Low integrity may prevent creating a junction at all. Exercise the
+    // matching-owner branch independently against this real fixture link.
+    let snapshot = profile
+        .writable_roots
+        .iter()
+        .find(|r| r.requested == root)
+        .unwrap();
+    let token = open_current_process_token().unwrap();
+    let owner =
+        LocalSid::from_string(&crate::sandbox_broker::token::user_sid(token.raw()).unwrap())
+            .unwrap();
+    let capability = LocalSid::from_string(&capability_sid_for_root(snapshot)).unwrap();
+    let mut budget = WalkBudget {
+        objects: 0,
+        deadline: Instant::now() + HANDOFF_TIMEOUT,
+    };
+    let error = walk(
+        &link,
+        &snapshot.canonical,
+        &profile,
+        &mut budget,
+        0,
+        Some((owner.raw(), owner.raw(), capability.raw(), token.raw())),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("rejects fresh-owner reparse"),
+        "{error}"
+    );
+    assert_eq!(budget.objects, 1);
     let output = run(
         profile,
         &root,
@@ -308,6 +340,7 @@ fn handoff_skips_existing_junction_without_traversing_outside() {
         std::fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
         "unchanged"
     );
+    assert_eq!(before, dacl_bytes(&outside.join("sentinel.txt")));
     // Remove the junction itself before TempDir cleanup; never recurse through it.
     std::fs::remove_dir(root.join("existing-junction")).unwrap();
 }
@@ -319,7 +352,7 @@ fn handoff_rejects_fresh_owner_junction_without_traversing_outside() {
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("sentinel.txt"), "unchanged").unwrap();
     let script = format!(
-        "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null",
+        "$ErrorActionPreference='Stop'; try {{ New-Item -ItemType Junction -Path '{}' -Target '{}' | Out-Null; 'created' }} catch [System.ComponentModel.Win32Exception] {{ if ($_.Exception.NativeErrorCode -ne 5) {{ throw }}; 'creation-denied' }}",
         literal(&root.join("fresh-junction")),
         literal(&outside)
     );
@@ -331,17 +364,34 @@ fn handoff_rejects_fresh_owner_junction_without_traversing_outside() {
         String::from_utf8_lossy(&output.stderr.bytes)
     );
     assert!(output.process_tree_reaped);
-    assert!(
-        output
-            .cleanup_errors
-            .iter()
-            .any(|error| error.contains("reparse")),
-        "{:?}",
-        output.cleanup_errors
-    );
+    let link = root.join("fresh-junction");
+    match String::from_utf8_lossy(&output.stdout.bytes).trim() {
+        "created" => {
+            assert!(
+                output
+                    .cleanup_errors
+                    .iter()
+                    .any(|error| error.contains("reparse")),
+                "{:?}",
+                output.cleanup_errors
+            );
+            std::fs::remove_dir(&link).unwrap();
+        }
+        "creation-denied" => {
+            assert!(
+                output.cleanup_errors.is_empty(),
+                "{:?}",
+                output.cleanup_errors
+            );
+            assert_eq!(
+                std::fs::symlink_metadata(&link).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+        other => panic!("unexpected junction result: {other}"),
+    }
     assert_eq!(
         std::fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
         "unchanged"
     );
-    std::fs::remove_dir(root.join("fresh-junction")).unwrap();
 }

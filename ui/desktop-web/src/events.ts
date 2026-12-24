@@ -425,6 +425,14 @@ export function handleSettingsSelectAllShortcut(
 
 export function wireEvents(state: DesktopViewState, context: ActionContext): void {
   installDelegatedActionEvents(context);
+  document.querySelector<HTMLTextAreaElement>("#permission-comment")?.addEventListener("input", event => {
+    const input = context.uiState.permissionInput;
+    if (!input || input.id !== context.getProjection()?.confirmation_id) return;
+    const field = event.currentTarget as HTMLTextAreaElement;
+    input.comment = field.value;
+    const approve = field.closest(".permission-card")?.querySelector<HTMLButtonElement>('[data-action="approve-permission"]');
+    if (approve) synchronizeActionButtonAvailability(approve, context);
+  });
   const prompt = document.querySelector<HTMLTextAreaElement>("#prompt");
   if (prompt) {
     resizePromptComposer(prompt);

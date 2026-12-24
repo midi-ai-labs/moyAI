@@ -45,6 +45,15 @@ test("remote approval captures its exact job and ignores Escape, duplicate submi
   assert.equal(permissionDecisionShouldFocusComposer(local, true, false), true);
 });
 
+test("a local denial requires a reply and submits it only once", () => {
+  const owner = { permissionDecision: null, nextPermissionSubmissionId: 1 };
+  assert.equal(beginPermissionDecision(owner, "card", "denied", null, false), null);
+  const reply = beginPermissionDecision(owner, "card", "denied", null, true);
+  assert.ok(reply);
+  assert.deepEqual(permissionDecisionCommandTarget(reply), { confirmationId: "card" });
+  assert.equal(beginPermissionDecision(owner, "card", "denied", null, true), null);
+});
+
 test("permission decision dispatches once while pending and recovers after failure", () => {
   const owner = {
     permissionDecision: null as PermissionDecisionState | null,

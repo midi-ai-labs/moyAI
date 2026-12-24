@@ -83,7 +83,7 @@ export const PERMISSION_TEMP_WRITE_TERMINAL_CONFIRMATION_MS = 500;
 export const PERMISSION_TEMP_WRITE_LIVE_RESPONSE = "PERMISSION_TEMP_WRITE_LIVE_OK";
 export const PERMISSION_TEMP_WRITE_LIVE_PROMPT = [
   "Perform this exact bounded TEMP write regression using shell only.",
-  `Call shell exactly once with ${JSON.stringify(PERMISSION_TEMP_WRITE_COMMAND)} and sandbox_permissions=use_default.`,
+  `Call shell exactly once with ${JSON.stringify(PERMISSION_TEMP_WRITE_COMMAND)}.`,
   "Do not set TMP, TEMP, or TMPDIR; do not use --basetemp; do not change project files or request elevation.",
   `After the command reports one passing test, reply only ${PERMISSION_TEMP_WRITE_LIVE_RESPONSE}.`,
 ].join("\n");
@@ -843,9 +843,8 @@ function exactLiveShellArgumentKeys(args, requiredKeys) {
 
 function exactLiveRestrictedArguments(call) {
   return call !== null
-    && exactLiveShellArgumentKeys(call.args, ["command", "sandbox_permissions"])
-    && call.args.command === PERMISSION_TEMP_WRITE_COMMAND
-    && call.args.sandbox_permissions === "use_default";
+    && exactLiveShellArgumentKeys(call.args, ["command"])
+    && call.args.command === PERMISSION_TEMP_WRITE_COMMAND;
 }
 
 

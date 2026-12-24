@@ -64,6 +64,33 @@ impl PathGuard {
         requested: &Utf8Path,
         access: AccessKind,
     ) -> Result<GuardedPath, WorkspaceError> {
+        Self::resolve_requested_path(workspace, requested, access, false)
+    }
+
+    /// Only callers which obtain a decision on the exact object before opening it
+    /// may request this path. Never add its parent to the workspace's allowed roots.
+    pub(crate) fn path_for_review(
+        workspace: &Workspace,
+        requested: &Utf8Path,
+        access: AccessKind,
+    ) -> Result<GuardedPath, WorkspaceError> {
+        Self::resolve_requested_path(workspace, requested, access, true)
+    }
+
+    pub(crate) fn entry_identity(path: &Utf8Path) -> Result<String, WorkspaceError> {
+        #[cfg(windows)]
+        let file = open_windows_security_path(path)?;
+        #[cfg(not(windows))]
+        let file = std::fs::File::open(path)?;
+        Ok(format!("{:?}", Self::opened_object_identity(&file)?))
+    }
+
+    fn resolve_requested_path(
+        workspace: &Workspace,
+        requested: &Utf8Path,
+        access: AccessKind,
+        review: bool,
+    ) -> Result<GuardedPath, WorkspaceError> {
         let absolute = crate::workspace::project::normalize_path(&workspace.cwd, requested)?;
         let effective_absolute = effective_path_for_boundary(&absolute)?;
         let authority_root = workspace.authority_root();
@@ -104,6 +131,28 @@ impl PathGuard {
         let trusted_external = trusted_external_root.is_some();
         let is_allowed_external = inside_workspace || trusted_external;
 
+        if !is_allowed_external
+            && review
+            && Self::same_path_identity(&absolute, &effective_absolute)
+        {
+            let boundary_root = if access == AccessKind::Edit {
+                effective_absolute
+                    .parent()
+                    .ok_or_else(|| WorkspaceError::Message("no parent for export".into()))?
+                    .to_path_buf()
+            } else {
+                effective_absolute.clone()
+            };
+            return Ok(GuardedPath {
+                absolute: absolute.clone(),
+                relative_to_root: absolute,
+                inside_workspace: false,
+                trusted_external: false,
+                boundary_root,
+                effective_absolute,
+                effective_workspace_root: Some(effective_workspace_root),
+            });
+        }
         if !is_allowed_external {
             return Err(WorkspaceError::Message(format!(
                 "path `{absolute}` is outside the allowed roots"

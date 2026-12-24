@@ -26,10 +26,31 @@ impl StepContext {
         workspace: &Workspace,
         skills: SkillsSnapshot,
     ) -> Result<Self, WorkspaceError> {
+        let config = turn.resolved_config().runtime_config();
+        let mode = config.permissions.access_mode;
+        let programs = crate::context::path_programs::capture(workspace, &config.shell);
+        Self::capture_for_request(turn, workspace, skills, None, mode, programs)
+    }
+
+    pub(crate) fn capture_for_request(
+        turn: Arc<TurnContext>,
+        workspace: &Workspace,
+        skills: SkillsSnapshot,
+        shared: Option<(&crate::context::world_state::SharedProjectContext, &str)>,
+        access_mode: crate::config::AccessMode,
+        path_programs: Option<String>,
+    ) -> Result<Self, WorkspaceError> {
         let (world_state, external_tools) = {
             let config = turn.resolved_config().runtime_config();
             (
-                WorldState::build_at(workspace, config, turn.current_time.clone())?,
+                WorldState::build_at_with_project(
+                    workspace,
+                    config,
+                    turn.current_time.clone(),
+                    shared,
+                    access_mode,
+                    path_programs,
+                )?,
                 ExternalToolSnapshot {
                     docling_enabled: config.docling.enabled,
                     mcp: config.mcp.enabled.then(|| config.mcp.clone()),
@@ -67,6 +88,9 @@ impl StepContext {
             self.turn.current_time.clone(),
             shared,
             access_mode,
+            self.world_state.snapshot.sections["environment"]["path_programs"]
+                .as_str()
+                .map(str::to_owned),
         )?;
         Ok(())
     }
@@ -194,7 +218,7 @@ mod tests {
                 .runtime_config()
                 .permissions
                 .access_mode,
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             "current permission mode must not rewrite admitted turn config"
         );
         assert_eq!(

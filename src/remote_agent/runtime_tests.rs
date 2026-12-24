@@ -207,7 +207,7 @@ fn receiver_recorded_provider_failure(
 }
 
 #[tokio::test]
-async fn default_receiver_waits_for_local_approval_and_preserves_denial_and_stop() {
+async fn third_repeated_receiver_request_never_lifts_protection_after_a_card() {
     for decision in [
         ReviewDecision::Approved,
         ReviewDecision::Denied,
@@ -220,11 +220,10 @@ async fn default_receiver_waits_for_local_approval_and_preserves_denial_and_stop
             .parent()
             .unwrap()
             .join("receiver-reviewed.txt");
-        // PathGuard correctly rejects arbitrary external patch paths before review.
-        // A shell operation with an explicit, justified elevation exercises human review.
+        // Three attempts at the same outside write reach the user's card.
         let command = if cfg!(windows) {
             format!(
-                "[System.IO.File]::WriteAllText('{}', 'receiver approved content')",
+                "Set-Content -LiteralPath '{}' -Value 'receiver approved content'",
                 outside.as_str().replace('\'', "''")
             )
         } else {
@@ -238,8 +237,8 @@ async fn default_receiver_waits_for_local_approval_and_preserves_denial_and_stop
         let router = axum::Router::new().route("/v1/chat/completions", axum::routing::post(move |axum::Json(_request): axum::Json<Value>| {
             let command = command.clone(); let count = count.clone();
             async move {
-                let (delta, finish) = if count.fetch_add(1, Ordering::SeqCst) == 0 {
-                    (json!({"role":"assistant","tool_calls":[{"index":0,"id":"reviewed-edit","type":"function","function":{"name":"shell","arguments":json!({"command":command,"sandbox_permissions":"require_escalated","justification":"Create the explicit fixture file outside the receiver workspace only after receiver approval."}).to_string()}}]}), "tool_calls")
+                let (delta, finish) = if count.fetch_add(1, Ordering::SeqCst) < 3 {
+                    (json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("reviewed-edit-{}",count.load(Ordering::SeqCst)),"type":"function","function":{"name":"shell","arguments":json!({"command":command}).to_string()}}]}), "tool_calls")
                 } else { (json!({"role":"assistant","content":"Receiver request processed"}), "stop") };
                 let chunk = json!({"id":"fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":delta,"finish_reason":null}]});
                 let end = json!({"id":"fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":finish}]});
@@ -298,17 +297,13 @@ async fn default_receiver_waits_for_local_approval_and_preserves_denial_and_stop
             decision
         ));
         let finished = terminal(&dispatcher, id).await;
-        if decision == ReviewDecision::Approved {
-            assert_eq!(
-                std::fs::read_to_string(&outside).unwrap(),
-                "receiver approved content"
-            );
-        } else {
-            assert!(!outside.exists());
-        }
+        assert!(
+            !outside.exists(),
+            "an outside write must stay deferred even when approved"
+        );
         assert_eq!(
             finished["state"],
-            if decision == ReviewDecision::Abort {
+            if decision != ReviewDecision::Approved {
                 "interrupted"
             } else {
                 "completed"
@@ -362,7 +357,7 @@ async fn fixture(endpoint: &str) -> (tempfile::TempDir, App, PublishProfile) {
         },
     );
     profile.mode = PublishMode::Agent {
-        access_mode: AccessMode::Default,
+        access_mode: AccessMode::AutoReview,
     };
     profile.authentication = PublishAuthentication::LocalCredential {
         credential_id: Ulid::new(),
@@ -425,7 +420,7 @@ async fn managed_fixture(
         .receiver(
             false,
             profile.target.clone(),
-            AccessMode::Default,
+            AccessMode::AutoReview,
             crate::hub::HubRouteMode::Direct,
             true,
             false,

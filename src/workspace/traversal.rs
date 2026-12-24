@@ -2302,15 +2302,31 @@ mod tests {
             visit_limit: 32,
         };
 
-        let without_repository = walk_page(&root, &workspace, None, options)
-            .expect("gitignore is inactive without a repository boundary");
+        // TEMP may itself be inside a repository. Exercise the no-repository
+        // case with only the fixture's own ignore sources and boundary.
+        let mut local =
+            super::IgnorePageState::from_snapshot(&Default::default(), &Default::default(), true)
+                .expect("empty ignore state");
+        local
+            .record_directory(&root)
+            .expect("fixture ignore sources");
+        assert_eq!(local.matched(&root.join("blocked.txt"), false), None);
+        assert_eq!(local.matched(&root.join("visible.txt"), false), None);
+
+        let inherited = root.ancestors().skip(1).any(super::has_repository_boundary);
+        let before =
+            walk_page(&root, &workspace, None, options).expect("walk before local repository");
         assert_eq!(
-            without_repository
+            before
                 .entries
                 .iter()
                 .map(|entry| entry.relative_path.as_str())
                 .collect::<Vec<_>>(),
-            vec!["blocked.txt", "visible.txt"]
+            if inherited {
+                vec!["visible.txt"]
+            } else {
+                vec!["blocked.txt", "visible.txt"]
+            }
         );
 
         std::fs::create_dir(root.join(".git")).expect("repository boundary");

@@ -905,7 +905,7 @@ async fn workspace_replacement_keeps_the_process_publish_owner_and_fixed_target(
             cwd: controller.app.workspace.cwd.clone(),
             model: "unused-by-MCP".to_string(),
             base_url: "http://127.0.0.1:9/v1".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             provider_connection: None,
         })
         .await
@@ -1776,7 +1776,7 @@ async fn global_provider_candidate_does_not_mix_root_effective_overrides() {
     global.model.max_output_tokens = 2_048;
     global.model.supports_tools = false;
     global.model.temperature = Some(0.2);
-    global.permissions.access_mode = crate::config::AccessMode::Default;
+    global.permissions.access_mode = crate::config::AccessMode::AutoReview;
     controller.app.config = global.clone();
     controller.state.replace_global_config(global.clone());
 
@@ -2111,7 +2111,7 @@ fn current_session_access_change_persists_global_then_session() {
     let remembered = Arc::new(std::sync::Mutex::new(Vec::new()));
     let persisted = Arc::new(std::sync::Mutex::new(Vec::new()));
     let result = persist_desktop_access_mode_owners(
-        crate::config::AccessMode::Default,
+        crate::config::AccessMode::AutoReview,
         crate::config::AccessMode::FullAccess,
         Some(session_id),
         {
@@ -2137,7 +2137,7 @@ fn current_session_access_change_persists_global_then_session() {
     assert_eq!(
         *remembered.lock().expect("remembered"),
         vec![(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             crate::config::AccessMode::FullAccess
         )]
     );
@@ -2151,11 +2151,11 @@ fn current_session_access_change_persists_global_then_session() {
 fn no_session_access_change_persists_only_global_owner() {
     let session_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let result = persist_desktop_access_mode_owners(
-        crate::config::AccessMode::Default,
+        crate::config::AccessMode::AutoReview,
         crate::config::AccessMode::FullAccess,
         None,
         |expected, mode| {
-            assert_eq!(expected, crate::config::AccessMode::Default);
+            assert_eq!(expected, crate::config::AccessMode::AutoReview);
             assert_eq!(mode, crate::config::AccessMode::FullAccess);
             Ok(Some(Utf8PathBuf::from("C:/config.toml")))
         },
@@ -2182,8 +2182,8 @@ fn access_persistence_completion_accepts_only_the_same_owner_and_runtime_epoch()
         config_generation: 7,
         root_run_generation: Some(4),
         runtime_owner_token: "root:4".to_string(),
-        old_global_access_mode: crate::config::AccessMode::Default,
-        old_effective_access_mode: crate::config::AccessMode::Default,
+        old_global_access_mode: crate::config::AccessMode::AutoReview,
+        old_effective_access_mode: crate::config::AccessMode::AutoReview,
         access_mode: crate::config::AccessMode::FullAccess,
     };
 
@@ -2328,7 +2328,7 @@ fn access_persistence_completion_accepts_only_the_same_owner_and_runtime_epoch()
 fn global_access_failure_does_not_touch_the_current_session() {
     let session_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let result = persist_desktop_access_mode_owners(
-        crate::config::AccessMode::Default,
+        crate::config::AccessMode::AutoReview,
         crate::config::AccessMode::FullAccess,
         Some(SessionId::new()),
         |_, _| Err("global failed".to_string()),
@@ -2352,7 +2352,7 @@ fn global_access_failure_does_not_touch_the_current_session() {
 fn session_access_failure_compensates_the_global_field() {
     let remembered = Arc::new(std::sync::Mutex::new(Vec::new()));
     let result = persist_desktop_access_mode_owners(
-        crate::config::AccessMode::Default,
+        crate::config::AccessMode::AutoReview,
         crate::config::AccessMode::FullAccess,
         Some(SessionId::new()),
         {
@@ -2379,12 +2379,12 @@ fn session_access_failure_compensates_the_global_field() {
         *remembered.lock().expect("remembered"),
         vec![
             (
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 crate::config::AccessMode::FullAccess
             ),
             (
                 crate::config::AccessMode::FullAccess,
-                crate::config::AccessMode::Default
+                crate::config::AccessMode::AutoReview
             )
         ]
     );
@@ -2413,8 +2413,8 @@ fn adopted_session_access_failure_uses_the_same_cas_compensation() {
         config_generation: 1,
         root_run_generation: Some(1),
         runtime_owner_token: "root:1".to_string(),
-        old_global_access_mode: crate::config::AccessMode::Default,
-        old_effective_access_mode: crate::config::AccessMode::Default,
+        old_global_access_mode: crate::config::AccessMode::AutoReview,
+        old_effective_access_mode: crate::config::AccessMode::AutoReview,
         access_mode: crate::config::AccessMode::FullAccess,
     };
 
@@ -2430,12 +2430,12 @@ fn adopted_session_access_failure_uses_the_same_cas_compensation() {
         *remembered.lock().expect("remembered"),
         vec![
             (
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 crate::config::AccessMode::FullAccess
             ),
             (
                 crate::config::AccessMode::FullAccess,
-                crate::config::AccessMode::Default
+                crate::config::AccessMode::AutoReview
             )
         ]
     );
@@ -2458,7 +2458,7 @@ async fn desktop_current_session_access_is_durable_for_tui_reopen_and_rejects_ch
     sqlite.migrate().expect("migrate");
     let store = crate::storage::StoreBundle::new(sqlite);
     let app = build_test_app(&root, store).await;
-    let initial_access_mode = crate::config::AccessMode::Default;
+    let initial_access_mode = crate::config::AccessMode::AutoReview;
     let args = DesktopArgs {
         directory: Some(root.clone()),
         session_id: None,
@@ -2593,8 +2593,8 @@ async fn desktop_child_only_tree_can_change_root_access_and_settle_after_tree_fi
     let mut persisted = None;
     assert!(controller.toggle_access_mode_with_persistence(
         |expected, access_mode| {
-            assert_eq!(expected, crate::config::AccessMode::Default);
-            assert_eq!(access_mode, crate::config::AccessMode::AutoReview);
+            assert_eq!(expected, crate::config::AccessMode::AutoReview);
+            assert_eq!(access_mode, crate::config::AccessMode::FullAccess);
             Ok(Some(Utf8PathBuf::from("C:/config.toml")))
         },
         |session_id, access_mode| {
@@ -2604,7 +2604,7 @@ async fn desktop_child_only_tree_can_change_root_access_and_settle_after_tree_fi
     ));
     assert_eq!(
         persisted,
-        Some((root_session_id, crate::config::AccessMode::AutoReview))
+        Some((root_session_id, crate::config::AccessMode::FullAccess))
     );
 
     let target = AccessModePersistenceTarget {
@@ -2614,9 +2614,9 @@ async fn desktop_child_only_tree_can_change_root_access_and_settle_after_tree_fi
         config_generation: controller.state.provider_config.config_generation,
         root_run_generation: None,
         runtime_owner_token: "tree:0".to_string(),
-        old_global_access_mode: crate::config::AccessMode::Default,
-        old_effective_access_mode: crate::config::AccessMode::Default,
-        access_mode: crate::config::AccessMode::AutoReview,
+        old_global_access_mode: crate::config::AccessMode::AutoReview,
+        old_effective_access_mode: crate::config::AccessMode::AutoReview,
+        access_mode: crate::config::AccessMode::FullAccess,
     };
     controller.loaded_agent_activity_records = Some((root_session_id, Vec::new()));
     assert!(!controller.current_agent_tree_active());
@@ -2715,7 +2715,7 @@ async fn pre_admission_access_change_persists_the_same_root_session_adopted_befo
     sqlite.migrate().expect("migrate");
     let store = crate::storage::StoreBundle::new(sqlite);
     let app = build_test_app(&root, store).await;
-    let initial_access_mode = crate::config::AccessMode::Default;
+    let initial_access_mode = crate::config::AccessMode::AutoReview;
     let args = DesktopArgs {
         directory: Some(root.clone()),
         session_id: None,
@@ -2877,7 +2877,7 @@ async fn pre_admission_access_change_waits_for_session_started_after_global_comp
     sqlite.migrate().expect("migrate");
     let store = crate::storage::StoreBundle::new(sqlite);
     let app = build_test_app(&root, store).await;
-    let initial_access_mode = crate::config::AccessMode::Default;
+    let initial_access_mode = crate::config::AccessMode::AutoReview;
     let args = DesktopArgs {
         directory: Some(root.clone()),
         session_id: None,
@@ -7195,7 +7195,7 @@ fn responder_failure_after_a_competing_terminal_claim_consumes_the_ticket() {
 #[tokio::test]
 async fn synchronous_access_change_does_not_resolve_an_inflight_permission() {
     let (_temp, _root, mut controller) = empty_access_test_controller().await;
-    let initial_access_mode = crate::config::AccessMode::Default;
+    let initial_access_mode = crate::config::AccessMode::AutoReview;
     controller.app.config.permissions.access_mode = initial_access_mode;
     controller
         .state
@@ -7215,7 +7215,7 @@ async fn synchronous_access_change_does_not_resolve_an_inflight_permission() {
     assert!(controller.toggle_access_mode_with_persistence(
         |expected, access_mode| {
             assert_eq!(expected, initial_access_mode);
-            assert_eq!(access_mode, crate::config::AccessMode::AutoReview);
+            assert_eq!(access_mode, crate::config::AccessMode::FullAccess);
             Ok(Some(Utf8PathBuf::from("C:/config.toml")))
         },
         |_, _| Ok(()),
@@ -7236,7 +7236,7 @@ async fn synchronous_access_change_does_not_resolve_an_inflight_permission() {
 #[tokio::test]
 async fn asynchronous_access_change_does_not_resolve_an_inflight_permission() {
     let (_temp, _root, mut controller) = empty_access_test_controller().await;
-    let initial_access_mode = crate::config::AccessMode::Default;
+    let initial_access_mode = crate::config::AccessMode::AutoReview;
     controller.app.config.permissions.access_mode = initial_access_mode;
     controller
         .state
@@ -7256,7 +7256,7 @@ async fn asynchronous_access_change_does_not_resolve_an_inflight_permission() {
     assert!(controller.start_access_mode_persistence(
         move |expected, access_mode| {
             assert_eq!(expected, initial_access_mode);
-            assert_eq!(access_mode, crate::config::AccessMode::AutoReview);
+            assert_eq!(access_mode, crate::config::AccessMode::FullAccess);
             Ok(Some(Utf8PathBuf::from("C:/config.toml")))
         },
         |_, _| Ok(None),
@@ -7869,7 +7869,7 @@ async fn ordinary_stop_does_not_target_a_detached_child_after_root_completion() 
         cwd: workspace_root.clone(),
         model: controller.app.config.model.model.clone(),
         base_url: controller.app.config.model.base_url.clone(),
-        access_mode: crate::config::AccessMode::Default,
+        access_mode: crate::config::AccessMode::AutoReview,
         provider_connection: None,
     };
     let root = repository
@@ -8004,7 +8004,7 @@ async fn ordinary_stop_does_not_target_a_detached_child_after_root_completion() 
 #[tokio::test]
 async fn pending_access_adoption_without_session_started_settles_global_only_on_finished() {
     let (_temp, _root, mut controller) = empty_access_test_controller().await;
-    let initial_access_mode = crate::config::AccessMode::Default;
+    let initial_access_mode = crate::config::AccessMode::AutoReview;
     let expected_access_mode = initial_access_mode.next();
     controller.app.config.permissions.access_mode = initial_access_mode;
     controller
@@ -8073,7 +8073,7 @@ async fn delayed_adopted_access_completion_is_discarded_after_next_root_generati
     let (_temp, root, mut controller) = empty_access_test_controller().await;
     let reloaded_access_mode = controller.app.config.permissions.access_mode;
     let initial_access_mode = [
-        crate::config::AccessMode::Default,
+        crate::config::AccessMode::AutoReview,
         crate::config::AccessMode::FullAccess,
     ]
     .into_iter()
@@ -8211,7 +8211,7 @@ async fn desktop_reopen_uses_durable_session_access_for_run_config_and_new_chat_
     sqlite.migrate().expect("migrate");
     let store = crate::storage::StoreBundle::new(sqlite);
     let mut app = build_test_app(&root, store).await;
-    let global_access_mode = crate::config::AccessMode::Default;
+    let global_access_mode = crate::config::AccessMode::AutoReview;
     let session_access_mode = crate::config::AccessMode::FullAccess;
     app.config.permissions.access_mode = global_access_mode;
     let session = app
@@ -8303,7 +8303,7 @@ async fn archiving_the_only_current_session_restores_global_access_for_the_new_c
     sqlite.migrate().expect("migrate");
     let store = crate::storage::StoreBundle::new(sqlite);
     let mut app = build_test_app(&root, store).await;
-    let global_access_mode = crate::config::AccessMode::Default;
+    let global_access_mode = crate::config::AccessMode::AutoReview;
     let session_access_mode = crate::config::AccessMode::FullAccess;
     app.config.permissions.access_mode = global_access_mode;
     let session = app

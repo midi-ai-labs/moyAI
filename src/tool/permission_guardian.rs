@@ -8,7 +8,7 @@ use crate::config::ShellFamily;
 use crate::llm::ModelToolCall;
 use crate::tool::PermissionRequest;
 
-pub(crate) const PERMISSION_RETRY_FAMILY_VERSION: u32 = 1;
+pub(crate) const PERMISSION_RETRY_FAMILY_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PermissionRetryEffectKeys {
@@ -26,6 +26,12 @@ pub(crate) struct PermissionRetryEffectKeys {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PermissionGuardianEvidence {
     PermissionRequest,
+    FileExport {
+        source_sha256: String,
+        source_id: String,
+        parent_id: String,
+        existing: Option<(String, String)>,
+    },
     ShellExecution {
         shell_family: ShellFamily,
         cwd: Utf8PathBuf,
@@ -116,7 +122,8 @@ pub(crate) fn permission_retry_effect_keys(
         .map_err(|error| PermissionGuardianError::Request(error.to_string()))?;
     Ok(PermissionRetryEffectKeys {
         family_version: PERMISSION_RETRY_FAMILY_VERSION,
-        family_sha256: sha256_hex(&family_json),
+        // A declined operation must not block unrelated work in the same workspace.
+        family_sha256: sha256_hex(&[family_json.as_slice(), identity_json.as_slice()].concat()),
         identity_sha256: sha256_hex(&identity_json),
     })
 }
@@ -250,6 +257,10 @@ pub enum PermissionGuardianError {
 
 #[async_trait(?Send)]
 pub trait PermissionGuardian {
+    fn committed_request(&self) -> Option<&ModelToolCall> {
+        None
+    }
+
     async fn review(
         &mut self,
         request: &PermissionRequest,
@@ -477,7 +488,7 @@ mod tests {
             workspace,
         )
         .expect("changed configured formatter identity");
-        assert_eq!(first.family_sha256, second.family_sha256);
+        assert_ne!(first.family_sha256, second.family_sha256);
         assert_ne!(first.identity_sha256, second.identity_sha256);
     }
 
@@ -524,13 +535,13 @@ mod tests {
             "https://hub-b",
             serde_json::json!({"request_id":"saved","environment_id":"pc-a","input":{"prompt":"first action"}}),
         );
-        assert_eq!(first.family_sha256, changed_action.family_sha256);
+        assert_ne!(first.family_sha256, changed_action.family_sha256);
         assert_ne!(first.identity_sha256, changed_action.identity_sha256);
         assert_ne!(first.identity_sha256, changed_target.identity_sha256);
     }
 
     #[test]
-    fn elevated_effect_family_cannot_be_bypassed_by_tool_or_shell_spelling() {
+    fn different_actions_get_separate_retry_fences_in_one_workspace() {
         let workspace = Utf8Path::new("C:/workspace");
         let request = PermissionRequest {
             access: AccessKind::Shell,
@@ -570,7 +581,7 @@ mod tests {
         .expect("workaround keys");
 
         assert_eq!(first.family_version, PERMISSION_RETRY_FAMILY_VERSION);
-        assert_eq!(first.family_sha256, workaround.family_sha256);
+        assert_ne!(first.family_sha256, workaround.family_sha256);
         assert_ne!(first.identity_sha256, workaround.identity_sha256);
 
         let mut native_request = request.clone();
@@ -588,7 +599,7 @@ mod tests {
             workspace,
         )
         .expect("native delete keys");
-        assert_eq!(first.family_sha256, native_delete.family_sha256);
+        assert_ne!(first.family_sha256, native_delete.family_sha256);
         assert_ne!(first.identity_sha256, native_delete.identity_sha256);
     }
 

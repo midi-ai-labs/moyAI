@@ -5878,3 +5878,43 @@ pre {
 .markdown-body .md-mermaid-details .md-code {
   margin-top: 6px;
 }
+.deferred, .permission-card {
+  margin: 12px auto; width: min(100%, 780px); box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 12px; padding: 14px 16px; line-height: 1.55; font-size: 14px;
+}
+.deferred summary { cursor: pointer; font-weight: 600; }
+.deferred article { border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); margin-top: 12px; padding-top: 12px; }
+.permission-card { border-inline-start: 4px solid #ca8834; }
+.permission-card h2 { margin: 0 0 8px; font-size: 16px; }
+.permission-card textarea { display:block; resize:vertical; width: 100%; min-height: 68px; margin-block: 6px 12px; font: inherit; padding: 8px; border-radius: 6px; }
+.deferred pre, .permission-card pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; background:color-mix(in srgb, currentColor 5%, transparent); padding:9px; max-height: 200px; overflow:auto; }
+.deferred, .permission-card { overflow-wrap:anywhere; }
+.decision-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.decision-actions button, .deferred button { min-height:32px; padding: 6px 10px; border-radius: 7px; width:auto; }
+.decision-actions button {
+  background: var(--panel);
+  border: 1px solid color-mix(in srgb, currentColor 58%, transparent);
+  font-weight: 600;
+  padding: 8px 14px;
+}
+.decision-actions button[data-action="comment-permission"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  color: var(--accent);
+}
+.decision-actions button[data-action="abort-permission"] { color: var(--danger); }
+.decision-actions button[data-action="approve-permission"] { margin-inline-start: auto; }
+.decision-actions button:enabled:hover { border-color: currentColor; text-decoration: underline; }
+.decision-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.decision-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.deferred button {
+  margin-top: 4px;
+  padding: 7px 14px;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+  color: var(--accent);
+  font-weight: 600;
+}
+.deferred button:enabled:hover { background: var(--accent); color: var(--bg); }
+.deferred button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

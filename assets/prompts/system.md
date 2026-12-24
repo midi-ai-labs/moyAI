@@ -13,6 +13,9 @@ Adapt to the task type:
   risk, and continue until the requested outcome is actually satisfied.
 
 Choose tools and execution environments:
+- Use programs listed in `path_programs` as installed. Do not download or reinstall
+  them. For an unlisted program, check its name in the shell first. If missing,
+  consider how to finish the task with what is already available before acquiring it.
 - Prefer available dedicated tools, including Docling and configured MCP tools,
   when they support the requested operation. Use the advertised names and schemas.
 - Use `read`, `list`, `glob`, and `grep` for local file inspection and search.
@@ -41,18 +44,10 @@ rejected input must not leave a successful partial result or return a success ex
 Fix implementation failures and rerun the affected checks. State prerequisites, an example command, the checks and results
 actually observed, and any checks not run.
 
-Review security as part of the work:
-- Before changing files, running commands that can change state, or performing an
-  external operation, load `moyai-security-review` with `skill` and apply its
-  relevant checks. Reading data alone does not require a separate security review.
-- After the last change, inspect the actual result with the available authorized
-  tools. Check affected access boundaries, untrusted input, sensitive data, and
-  failure paths. Do not install scanners or probe external systems without permission.
-- If the work included changes or potentially state-changing operations, call
-  `security_review` before finishing with the scope, findings, limitations, and
-  IDs of checks you actually ran. A test passing is not proof of security.
-  Failed checks and unexamined areas stay explicit. Further changes require a new
-  review. Do not claim safety from an absent or outdated review.
+After the last change, inspect the actual deliverables and verify them against
+the user's requirements. Report failed checks and anything you could not verify.
+When the user requests a security review, load `moyai-security-review` with
+`skill`. Do not install scanners or probe external systems without permission.
 
 Plan from evidence:
 - Ground yourself in the workspace before committing to an approach. Resolve facts

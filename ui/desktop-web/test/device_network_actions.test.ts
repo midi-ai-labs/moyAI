@@ -154,7 +154,7 @@ test("receiver OFF sends the persisted grant and retains edited authority rather
     editDeviceNetworkField(local, "port", "invalid draft", false);
     const draft = structuredClone(local.target);
     await setDeviceReceiver(context, false);
-    assert.deepEqual(calls, [{ name: "device_network_receiver", args: { enabled: false, target: { kind: "temp" }, accessMode: "default",
+    assert.deepEqual(calls, [{ name: "device_network_receiver", args: { enabled: false, target: { kind: "temp" }, accessMode: "auto_review",
       modelMode: "hub", confirmed: false, startOnLaunch: false, keepWhenHidden: false, bindIp: null, port: null, expectedRevision: "3", expectedGeneration: "7" } }]);
     assert.deepEqual(local.target, draft);
     assert.equal(local.accessMode, "full_access");

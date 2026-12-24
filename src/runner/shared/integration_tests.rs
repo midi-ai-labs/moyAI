@@ -469,7 +469,7 @@ impl Provider {
                         } else if request["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool" && message["tool_call_id"] == "guardian-handoff-effect") {
                             (json!({"role":"assistant","content":"Human-approved shared effect completed once"}),"stop")
                         } else {
-                            let arguments = json!({"command":"[System.IO.File]::AppendAllText((Join-Path (Get-Location) 'guardian-handoff.txt'), 'approved')","sandbox_permissions":"require_escalated","justification":"Create the controlled shared test file after human confirmation."});
+                            let arguments = json!({"command":"[System.IO.File]::AppendAllText((Join-Path (Get-Location) 'guardian-handoff.txt'), 'approved') # https://review.invalid/"});
                             (json!({"role":"assistant","tool_calls":[{"index":0,"id":"guardian-handoff-effect","type":"function","function":{"name":"shell","arguments":arguments.to_string()}}]}),"tool_calls")
                         }
                     } else if task_text.contains("gateway-interruption-fixture") {
@@ -517,7 +517,7 @@ impl Provider {
                             (json!({"role":"assistant","content":"Approval effect completed"}),"stop")
                         } else {
                             let target = if task_text.contains("cancel-fixture") { "cancelled.txt" } else { "reviewed.txt" };
-                            let arguments=json!({"command":format!("[System.IO.File]::WriteAllText((Join-Path (Get-Location) '{target}'), 'approved')"),"sandbox_permissions":"require_escalated","justification":"Write only the controlled shared fixture after explicit approval."});
+                            let arguments=json!({"command":format!("[System.IO.File]::WriteAllText((Join-Path (Get-Location) '{target}'), 'approved') # https://review.invalid/")});
                             (json!({"role":"assistant","tool_calls":[{"index":0,"id":"approval-effect","type":"function","function":{"name":"shell","arguments":arguments.to_string()}}]}),"tool_calls")
                         }
                     } else if request["model"] == "fixture-parent" {

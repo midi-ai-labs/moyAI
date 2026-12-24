@@ -6,6 +6,7 @@ import {
 } from "./agent_activity.ts";
 import { transcriptAnchors, type TranscriptAnchor } from "./history_navigation.ts";
 import { renderMarkdown } from "./markdown.ts";
+import { deferredApprovalLabel } from "./permission_copy.ts";
 import type { AgentActivityRow, FileChangeRow, TranscriptRow } from "./types.ts";
 import { escapeHtml } from "./utils.ts";
 
@@ -176,7 +177,8 @@ function renderTranscriptRow(
   const quoteSourceKind = durableIdentity && sideChatQuoteOwnerSessionId
     ? sideChatQuoteSourceKind(row)
     : null;
-  let markdown = cache?.get(row.body);
+  const approval = row.row_kind === "user" ? deferredApprovalLabel(row.body) : null;
+  let markdown = approval ? escapeHtml(approval) : cache?.get(row.body);
   if (markdown === undefined) {
     markdown = renderMarkdown(row.body);
     if (durableIdentity) cache?.set(row.body, markdown);

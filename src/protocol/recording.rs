@@ -501,7 +501,7 @@ mod tests {
                 cwd: data_dir,
                 model: "model".to_string(),
                 base_url: "http://localhost:1234".to_string(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await

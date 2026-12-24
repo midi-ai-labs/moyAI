@@ -126,7 +126,7 @@ mod tests {
             id: "approved".into(),
             label: "Approved".into(),
             base_root: root,
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             allowed_child_environments: vec![],
         };
         let first = create(&template, "environment:one").unwrap();

@@ -441,6 +441,18 @@ fn connection(pipe: &Handle, launch: &Service) -> Result<(), String> {
         native::deadline_check(deadline)()
     })?;
     match request {
+        Request::Release { workspace } => {
+            launch.check_family(&family)?;
+            let sid = super::token::user_sid(caller.token.0)?;
+            let response =
+                match crate::tool::sandbox_process::release_labels(Some((&sid, &workspace))) {
+                    Ok(_) => Response::Released,
+                    Err(e) => Response::Error {
+                        message: e.to_string(),
+                    },
+                };
+            final_response(pipe.0, &response)
+        }
         Request::Run { request } => {
             launch.check_family(&family)?;
             run(pipe, &caller, &family, *request)
@@ -746,7 +758,19 @@ mod tests {
     }
 
     #[test]
+    fn release_response_waits_for_receipt() {
+        assert_waits_for_receipt(Response::Released);
+    }
+
+    #[test]
     fn terminal_response_survives_until_the_client_consumes_it() {
+        assert_waits_for_receipt(Response::Error {
+            message: "x".repeat(128 * 1024),
+        });
+    }
+
+    fn assert_waits_for_receipt(reply: Response) {
+        let expected = serde_json::to_value(&reply).unwrap();
         let peer =
             Peer::open(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() })
                 .unwrap();
@@ -758,13 +782,7 @@ mod tests {
         let client = native::open_pipe(&name).unwrap();
         let worker = std::thread::spawn(move || {
             native::connect_server(server.raw(), || false).unwrap();
-            final_response(
-                server.raw(),
-                &Response::Error {
-                    message: "x".repeat(128 * 1024),
-                },
-            )
-            .unwrap();
+            final_response(server.raw(), &reply).unwrap();
             unsafe {
                 DisconnectNamedPipe(server.raw());
             }
@@ -774,9 +792,7 @@ mod tests {
             native::deadline_check(Instant::now() + Duration::from_secs(10)),
         )
         .unwrap();
-        assert!(
-            matches!(response, Response::Error { message } if message == "x".repeat(128 * 1024))
-        );
+        assert_eq!(serde_json::to_value(response).unwrap(), expected);
         assert!(
             !worker.is_finished(),
             "server disconnected before receipt acknowledgement"

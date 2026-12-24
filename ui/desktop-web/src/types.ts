@@ -179,7 +179,7 @@ export interface ConfigMutationTarget {
 }
 
 export interface AccessModeMutationTarget extends ConfigMutationTarget {
-  accessMode: "default" | "auto_review" | "full_access";
+  accessMode: "auto_review" | "full_access";
   runtimeOwnerToken: string;
 }
 
@@ -197,7 +197,7 @@ export interface SessionSettingsProjection {
   model: string;
   provider_profile: ProviderProfile;
   api_key_env: string;
-  access_mode: "default" | "auto_review" | "full_access";
+  access_mode: "auto_review" | "full_access";
   context_window: string;
   context_window_inherited: boolean;
   provider_mutation_enabled: boolean;
@@ -418,6 +418,7 @@ export interface DesktopWebState {
   workspace_path: string;
   provider_label: string;
   model_label: string;
+  access_mode_notice?: string | null;
   access_label: string;
   access_target: AccessModeMutationTarget;
   session_settings: SessionSettingsProjection;
@@ -441,6 +442,7 @@ export interface DesktopWebState {
   session_usage_label: string;
   session_usage_title: string;
   session_usage_state: "missing" | "partial" | "complete" | string;
+  deferred_permissions?: { id: string; operation: string; purpose: string; reason: string; reviewable: boolean }[];
   confirmation_visible: boolean;
   confirmation_id: string | null;
   confirmation_text: string;

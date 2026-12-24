@@ -264,7 +264,7 @@ mod tests {
                     id: "template-a".into(),
                     label: "Local execution root".into(),
                     base_root: "C:/fixture".into(),
-                    access_mode: crate::config::AccessMode::Default,
+                    access_mode: crate::config::AccessMode::AutoReview,
                     allowed_child_environments: Vec::new(),
                 }),
                 ..Default::default()

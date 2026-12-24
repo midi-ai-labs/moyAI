@@ -1709,7 +1709,7 @@ mod tests {
             cwd: Utf8PathBuf::from("C:/workspace"),
             model: "model".to_string(),
             base_url: "https://provider.example/v1".to_string(),
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             model_parameters: SessionModelParameters::default(),
             provider_connection: Some(SessionProviderConnection {
                 profile: ProviderProfile::OpenAiCompatible,
@@ -1819,7 +1819,7 @@ mod tests {
             cwd: Utf8PathBuf::from("C:/workspace"),
             model: "legacy-model".to_string(),
             base_url: "https://legacy.example/v1".to_string(),
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             model_parameters: SessionModelParameters::default(),
             provider_connection: None,
             session_settings_revision: 0,

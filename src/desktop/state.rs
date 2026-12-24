@@ -123,6 +123,7 @@ struct PromptReviewDesktopOwner {
 #[derive(Debug, Clone)]
 pub struct DesktopState {
     pub snapshot: DesktopSnapshot,
+    pub access_mode_notice: Option<&'static str>,
     pub app_state: AppState,
     pub open_session: Option<OpenSessionView>,
     pub composer: DesktopComposerState,
@@ -192,6 +193,7 @@ impl DesktopState {
             hub_connection: None,
             mcp_publish: None,
             device_network: None,
+            access_mode_notice: None,
             app_state: AppState::default(),
             open_session: None,
             composer,
@@ -552,6 +554,7 @@ impl DesktopState {
     }
 
     pub fn begin_agent_run(&mut self) {
+        self.access_mode_notice = None;
         self.view
             .async_operations
             .begin_unique(DesktopAsyncOperationKind::AgentRun);
@@ -3003,7 +3006,7 @@ mod tests {
                 cwd: root,
                 model: "fixture".into(),
                 base_url: "http://127.0.0.1:9/v1".into(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -4380,7 +4383,7 @@ mod tests {
         current.cwd = Utf8PathBuf::from("C:/workspace/current-root");
         current.model = "old-model".to_string();
         current.base_url = "http://old-provider".to_string();
-        current.access_mode = AccessMode::Default;
+        current.access_mode = AccessMode::AutoReview;
         current.model_parameters.context_window = Some(32_768);
         current.session_settings_revision = 7;
         current.created_at_ms = 10;
@@ -4546,7 +4549,7 @@ mod tests {
 
         let mut applied = current;
         applied.model = "model-after-save".to_string();
-        applied.access_mode = AccessMode::Default;
+        applied.access_mode = AccessMode::AutoReview;
         applied.model_parameters.max_output_tokens = Some(8_192);
         applied.session_settings_revision = 12;
         applied.updated_at_ms = 60;
@@ -4619,7 +4622,7 @@ mod tests {
         );
 
         let access_only = crate::session::SessionSettingsPatch {
-            access_mode: Some(AccessMode::Default),
+            access_mode: Some(AccessMode::AutoReview),
             ..crate::session::SessionSettingsPatch::default()
         };
         assert_eq!(

@@ -262,7 +262,7 @@ impl Tool for ListTool {
     ) -> Result<ToolResult, ToolError> {
         let input = serde_json::from_value::<ListInput>(raw_arguments)?;
         let requested = input.path.unwrap_or_else(|| Utf8PathBuf::from("."));
-        let guarded = PathGuard::require_path(ctx.workspace(), &requested, AccessKind::List)?;
+        let guarded = PathGuard::path_for_review(ctx.workspace(), &requested, AccessKind::List)?;
         ctx.confirm_if_needed(
             AccessKind::List,
             format!("List {}", guarded.absolute),
@@ -356,7 +356,7 @@ impl Tool for GlobTool {
     ) -> Result<ToolResult, ToolError> {
         let input = serde_json::from_value::<GlobInput>(raw_arguments)?;
         let requested = input.path.unwrap_or_else(|| Utf8PathBuf::from("."));
-        let guarded = PathGuard::require_path(ctx.workspace(), &requested, AccessKind::Search)?;
+        let guarded = PathGuard::path_for_review(ctx.workspace(), &requested, AccessKind::Search)?;
         ctx.confirm_if_needed(
             AccessKind::Search,
             format!("Glob {}", guarded.absolute),

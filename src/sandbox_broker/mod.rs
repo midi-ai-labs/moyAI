@@ -14,11 +14,11 @@ pub(crate) mod token;
 mod wire;
 
 #[cfg(windows)]
-pub(crate) use client::execute;
-#[cfg(windows)]
 pub use client::{LaunchGuard, inherited_endpoint, start};
 #[cfg(windows)]
-pub(crate) use installed::verify_protected;
+pub(crate) use client::{execute, release_workspace};
+#[cfg(windows)]
+pub(crate) use installed::{program_files, verify_protected};
 #[cfg(windows)]
 pub(crate) use native::with_impersonation;
 
@@ -38,10 +38,21 @@ pub fn helper_main() -> Result<(), String> {
     use clap::Parser;
     #[derive(Parser)]
     struct Args {
-        #[arg(long, required = true)]
+        #[arg(long, conflicts_with = "restore_labels")]
         service: bool,
+        #[arg(long)]
+        restore_labels: bool,
     }
     let args = Args::parse();
+    if args.restore_labels {
+        let missed =
+            crate::tool::sandbox_process::release_labels(None).map_err(|e| e.to_string())?;
+        println!(
+            "{}",
+            serde_json::to_string(&missed).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
     if !args.service {
         return Err("The installed sandbox helper requires --service".into());
     }

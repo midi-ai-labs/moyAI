@@ -390,8 +390,7 @@ async fn tool_provider(tool: &str, arguments: Value) -> (String, tokio::task::Jo
 async fn separate_local_client_answers_exact_approval_before_the_effect() {
     for decision in ["approve", "deny", "stop"] {
         let (endpoint, server) = tool_provider("shell", json!({
-            "command":"[System.IO.File]::WriteAllText((Join-Path (Get-Location) 'reviewed.txt'), 'approved')",
-            "sandbox_permissions":"require_escalated", "justification":"Write only the controlled integration fixture after explicit approval."
+            "command":"[System.IO.File]::WriteAllText((Join-Path (Get-Location) 'reviewed.txt'), 'approved') # https://review.invalid/"
         })).await;
         let mut runner = Runner::new(&endpoint);
         let id = Ulid::new().to_string();

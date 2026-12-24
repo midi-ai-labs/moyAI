@@ -551,7 +551,7 @@ fn schema_two_migration_retains_read_authority_and_rejects_injected_agent_fields
 fn agent_profiles_use_explicit_grants_and_never_reuse_read_descriptors() {
     let mut profile = paired_profile();
     profile.mode = PublishMode::Agent {
-        access_mode: crate::config::AccessMode::Default,
+        access_mode: crate::config::AccessMode::AutoReview,
     };
     assert!(
         profile.validate().is_err(),

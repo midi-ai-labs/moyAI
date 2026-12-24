@@ -208,6 +208,13 @@ async fn run_loaded_command(command: CliCommand, app: moyai::app::App) -> Result
         return Ok(());
     }
     let expects_turn = matches!(&command, CliCommand::Run(_));
+    if expects_turn
+        && let Some(notice) = app
+            .take_access_mode_notice()
+            .map_err(|e| (4, e.to_string()))?
+    {
+        eprintln!("{notice}");
+    }
     let mutation_session_id = match &command {
         CliCommand::Run(args) => app.resolved_run_session_id().or(args.session_id),
         CliCommand::SessionSteer(args) => Some(args.session_id),

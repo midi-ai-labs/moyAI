@@ -5,7 +5,7 @@ import type {
 } from "./types.ts";
 import { validateConfigInput, validateProviderBaseUrl } from "./utils.ts";
 
-export type SessionAccessMode = "default" | "auto_review" | "full_access";
+export type SessionAccessMode = "auto_review" | "full_access";
 
 export type SessionSettingsTarget = SessionSettingsMutationTarget;
 
@@ -77,7 +77,7 @@ const SESSION_FIELD_DESCRIPTORS: Readonly<Record<SessionSettingsDraftField, Conf
     true,
     null,
     null,
-    ["default", "auto_review", "full_access"],
+    ["auto_review", "full_access"],
   ),
 };
 

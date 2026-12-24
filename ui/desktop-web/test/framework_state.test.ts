@@ -403,12 +403,12 @@ function projection(overrides: Partial<DesktopViewState> = {}): DesktopViewState
     status_message: "Ready",
     status_detail: "",
     status_code: "plain",
-    access_label: "default",
+    access_label: "auto_review",
     access_target: {
       workspacePath: "C:/workspace",
       sessionId: SESSION_A,
       configGeneration: "1",
-      accessMode: "default",
+      accessMode: "auto_review",
       runtimeOwnerToken: "idle:0",
     },
     session_settings: {
@@ -417,7 +417,7 @@ function projection(overrides: Partial<DesktopViewState> = {}): DesktopViewState
       model: "model-a",
       provider_profile: "openai_compatible",
       api_key_env: "",
-      access_mode: "default",
+      access_mode: "auto_review",
       context_window: "",
       max_output_tokens: "",
       context_window_inherited: true,
@@ -3338,8 +3338,8 @@ test("every visible new-chat route exposes one exact typed focus identity", () =
 
 test("access modes use the Codex-aligned Japanese labels", () => {
   assert.deepEqual(
-    ["default", "auto_review", "full_access"].map(displayAccessLabel),
-    ["承認を求める", "代理で承認", "フルアクセス"],
+    ["auto_review", "full_access"].map(displayAccessLabel),
+    ["代理で承認", "フルアクセス"],
   );
 });
 
@@ -3440,7 +3440,7 @@ test("search and attachment actions carry their authoritative owners", async () 
           workspacePath: "C:/workspace",
           sessionId: SESSION_A,
           configGeneration: "1",
-          accessMode: "default",
+          accessMode: "auto_review",
           runtimeOwnerToken: "idle:0",
         },
         draftValues: [{ key: "model.model", text: "model-a" }],
@@ -3692,13 +3692,13 @@ test("a closed dirty settings draft blocks every external config owner mutation"
     },
     {
       key: "permissions.access_mode",
-      value: "default",
+      value: "auto_review",
       env_override: null,
       value_type: "enum",
       required: false,
       min_value: null,
       max_value: null,
-      options: ["default", "auto_review", "full_access"],
+      options: ["auto_review", "full_access"],
     },
   ];
   const before = projection({ config_fields: fields });
@@ -3724,7 +3724,7 @@ test("a closed dirty settings draft blocks every external config owner mutation"
   );
   assert.equal(
     dirtyView.config_fields.find((field) => field.key === "permissions.access_mode")?.value,
-    "default",
+    "auto_review",
     "the settings draft remains authoritative until its own Apply/Save",
   );
 
@@ -5566,13 +5566,13 @@ test("every Settings field has unique connected help, validation, and explicit l
     },
     {
       key: "permissions.access_mode",
-      value: "default",
+      value: "auto_review",
       env_override: "MOYAI_ACCESS_MODE",
       value_type: "enum",
       required: false,
       min_value: null,
       max_value: null,
-      options: ["default", "auto_review", "full_access"],
+      options: ["auto_review", "full_access"],
     },
     {
       key: "docling.headers_json",

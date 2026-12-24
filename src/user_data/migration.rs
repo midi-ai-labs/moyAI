@@ -670,7 +670,7 @@ mod tests {
                     cwd: workspace.cwd,
                     model: "model".into(),
                     base_url: "http://127.0.0.1:1234".into(),
-                    access_mode: crate::config::AccessMode::Default,
+                    access_mode: crate::config::AccessMode::AutoReview,
                     provider_connection: None,
                 })
                 .await

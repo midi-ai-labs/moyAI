@@ -205,6 +205,15 @@ impl SqliteStore {
         })
     }
 
+    pub(crate) fn take_access_mode_notice(
+        &self,
+        legacy_config: bool,
+    ) -> Result<bool, StorageError> {
+        let db = self.connection.lock().expect("sqlite mutex poisoned");
+        Ok(db.execute("INSERT OR IGNORE INTO access_mode_notice(id)
+            SELECT 1 WHERE ?1 OR EXISTS(SELECT 1 FROM sessions WHERE access_mode IN ('default','normal'))", [legacy_config])? == 1)
+    }
+
     pub fn migrate(&self) -> Result<(), StorageError> {
         let connection = self.connection.lock().expect("sqlite mutex poisoned");
         let snapshot = connection.unchecked_transaction()?;
@@ -1980,6 +1989,14 @@ mod tests {
         store.migrate().unwrap();
         assert!(!backups.exists());
         let writer = Connection::open(&paths.database_path).unwrap();
+        let current: i64 = writer
+            .query_row(
+                "SELECT max(version) FROM moyai_schema_migrations",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        crate::storage::migration::restore_v70_fixture(&writer);
         writer
             .execute_batch(
                 "PRAGMA wal_autocheckpoint=0;
@@ -2023,7 +2040,7 @@ mod tests {
                 .unwrap(),
             "committed WAL row"
         );
-        assert_eq!(version(&writer), 70);
+        assert_eq!(version(&writer), current);
     }
 
     #[test]
@@ -2499,6 +2516,25 @@ mod tests {
             fs::read_to_string(sentinel).expect("untouched sentinel"),
             "keep"
         );
+    }
+
+    #[test]
+    fn legacy_access_mode_notice_is_only_taken_once_across_launches() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = camino::Utf8PathBuf::from_path_buf(temp.path().join("data")).unwrap();
+        let paths = StoragePaths {
+            database_path: data_dir.join("moyai.sqlite3"),
+            truncation_dir: data_dir.join("truncation"),
+            data_dir,
+        };
+        let store = SqliteStore::open(&paths).unwrap();
+        store.migrate().unwrap();
+        assert!(!store.take_access_mode_notice(false).unwrap());
+        assert!(store.take_access_mode_notice(true).unwrap());
+        drop(store);
+        let reopened = SqliteStore::open(&paths).unwrap();
+        reopened.migrate().unwrap();
+        assert!(!reopened.take_access_mode_notice(true).unwrap());
     }
 
     #[test]

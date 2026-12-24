@@ -16,7 +16,7 @@ async fn agent_remote_wait_keeps_model_idle_until_the_saved_job_result_arrives()
     sqlite.migrate().unwrap();
     let store = StoreBundle::new(sqlite);
     let mut config = ResolvedConfig::default();
-    config.permissions.access_mode = AccessMode::Default;
+    config.permissions.access_mode = AccessMode::AutoReview;
     config.mcp = crate::config::McpConfig {
         enabled: true,
         servers: vec![crate::config::McpServerConfig {

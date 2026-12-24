@@ -65,6 +65,7 @@ struct RunControlInner {
     root_admission_activity: watch::Sender<u64>,
     effect_authority: Mutex<Option<Arc<dyn ExternalEffectAuthority>>>,
     approval_identity: Mutex<Option<String>>,
+    permissions: Mutex<TurnPermissions>,
 }
 
 /// Additional resource/identity authorization. It never replaces permission or cancellation.
@@ -278,7 +279,108 @@ impl Default for RunControl {
     }
 }
 
+/// Only the active turn can carry a grant. Neither history nor a new process
+/// can reconstitute it from the text sent to the model.
+type PermissionGrants = Arc<Mutex<std::collections::HashMap<(SessionId, String), String>>>;
+
+#[derive(Debug, Default)]
+struct TurnPermissions {
+    previous: Option<String>,
+    repeats: u8,
+    follow_up: std::collections::HashSet<String>,
+    denied: u8,
+    comment: Option<String>,
+    grants: PermissionGrants,
+}
+
 impl RunControl {
+    pub(crate) fn repeated_request(&self, identity: &str) -> bool {
+        let mut state = self.inner.permissions.lock().expect("permission state");
+        if state.previous.as_deref() == Some(identity) {
+            state.repeats = state.repeats.saturating_add(1);
+        } else {
+            state.previous = Some(identity.to_owned());
+            state.repeats = 1;
+        }
+        state.repeats >= 3 || state.follow_up.remove(identity)
+    }
+
+    pub(crate) fn denied_by_guardian(&self) -> bool {
+        let mut state = self.inner.permissions.lock().expect("permission state");
+        state.denied = state.denied.saturating_add(1);
+        state.denied >= 3
+    }
+
+    pub(crate) fn permission_progress(&self) {
+        self.inner
+            .permissions
+            .lock()
+            .expect("permission state")
+            .denied = 0;
+    }
+
+    pub(crate) fn ask_again(&self, key: String) {
+        self.inner
+            .permissions
+            .lock()
+            .expect("permission state")
+            .follow_up
+            .insert(key);
+    }
+    pub(crate) fn answer_with_comment(&self, text: String) {
+        self.inner
+            .permissions
+            .lock()
+            .expect("permission state")
+            .comment = Some(text);
+    }
+
+    pub(crate) fn finish_permission_card(&self) -> Option<String> {
+        let mut state = self.inner.permissions.lock().expect("permission state");
+        state.denied = 0;
+        state.previous = None;
+        state.repeats = 0;
+        state.comment.take()
+    }
+
+    fn permission_grants(&self) -> PermissionGrants {
+        self.inner
+            .permissions
+            .lock()
+            .expect("permission state")
+            .grants
+            .clone()
+    }
+
+    pub(crate) fn share_root_grants(&self, scope: &RunControl) {
+        // Desktop can grant before admission or while steering the active turn.
+        // Counters and card replies belong to the executing turn alone.
+        let grants = scope.permission_grants();
+        self.inner
+            .permissions
+            .lock()
+            .expect("permission state")
+            .grants = grants;
+    }
+
+    pub(crate) fn grant_once(&self, session: SessionId, identity: String, id: String) {
+        self.permission_grants()
+            .lock()
+            .expect("permission grants")
+            .insert((session, identity), id);
+    }
+
+    pub(crate) fn take_permission_grant(
+        &self,
+        session: SessionId,
+        identity: &str,
+    ) -> Option<String> {
+        self.permission_grants()
+            .lock()
+            .expect("permission grants")
+            .remove(&(session, identity.to_owned()))
+    }
+
     pub fn new() -> Self {
         let (root_admission_activity, _) = watch::channel(0);
         Self {
@@ -290,6 +392,7 @@ impl RunControl {
                 root_admission_activity,
                 effect_authority: Mutex::new(None),
                 approval_identity: Mutex::new(None),
+                permissions: Mutex::default(),
             }),
         }
     }
@@ -1398,6 +1501,42 @@ impl Drop for ToolSettlementReservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_root_grants_cross_admission_and_each_is_consumed_once() {
+        let session = SessionId::new();
+        let scope = RunControl::new();
+        let turn = RunControl::new();
+        let tool = turn.clone();
+        let child = RunControl::new();
+        scope.grant_once(session, "idle".into(), "first".into());
+        turn.share_root_grants(&scope);
+        child.inherit_effect_authority(&turn);
+        scope.grant_once(session, "active".into(), "second".into());
+
+        for (key, id) in [("idle", "first"), ("active", "second")] {
+            assert_eq!(child.take_permission_grant(session, key), None);
+            assert_eq!(tool.take_permission_grant(SessionId::new(), key), None);
+            assert_eq!(
+                tool.take_permission_grant(session, key).as_deref(),
+                Some(id)
+            );
+            assert_eq!(scope.take_permission_grant(session, key), None);
+            assert_eq!(turn.take_permission_grant(session, key), None);
+        }
+
+        for _ in 0..2 {
+            assert!(!turn.repeated_request("read"));
+            assert!(!turn.denied_by_guardian());
+        }
+        turn.answer_with_comment("continue".into());
+        assert!(!scope.repeated_request("read"));
+        assert!(!scope.denied_by_guardian());
+        assert_eq!(scope.finish_permission_card(), None);
+        assert!(tool.repeated_request("read"));
+        assert!(tool.denied_by_guardian());
+        assert_eq!(tool.finish_permission_card().as_deref(), Some("continue"));
+    }
 
     #[test]
     fn first_cancellation_cause_wins_and_wakes_token_consumers() {

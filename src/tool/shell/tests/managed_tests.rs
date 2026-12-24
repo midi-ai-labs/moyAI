@@ -189,9 +189,7 @@ async fn ordinary_shell_settles_success_and_nonzero_exit_before_an_independent_r
             &fixture,
             &crate::tool::shell::ShellTool,
             serde_json::json!({
-                "command":command,
-                "sandbox_permissions":"require_escalated",
-                "justification":"inspect with a separately reviewed command"
+                "command":format!("{command} # https://review.invalid/")
             }),
             &control,
             &fence,
@@ -203,7 +201,12 @@ async fn ordinary_shell_settles_success_and_nonzero_exit_before_an_independent_r
         assert_eq!(result.metadata["success"], exit_code == 0);
         assert_eq!(result.metadata["effect_started"], true);
         assert_eq!(result.metadata["change_evidence"]["effects_unknown"], true);
-        assert_eq!(result.metadata["sandbox"], "unrestricted");
+        assert!(
+            result.metadata["sandbox"]
+                .as_str()
+                .unwrap()
+                .starts_with("workspace_write")
+        );
         assert!(
             fixture
                 .services
@@ -242,9 +245,7 @@ async fn ordinary_shell_settlement_failure_does_not_report_success_or_repeat_the
         &fixture,
         &crate::tool::shell::ShellTool,
         serde_json::json!({
-            "command":command,
-            "sandbox_permissions":"require_escalated",
-            "justification":"record one reviewed test effect"
+            "command":format!("{command} # https://review.invalid/")
         }),
         &control,
         &fence,
@@ -296,8 +297,7 @@ async fn managed_start_releases_approval_for_independent_shell_while_process_is_
         &fixture,
         &ShellStartTool,
         serde_json::json!({
-            "command":command,"timeout_ms":45000,
-            "sandbox_permissions":"require_escalated","justification":"start the application"
+            "command":format!("{command} # https://review.invalid/"),"timeout_ms":45000
         }),
         &control,
         &fence,
@@ -310,8 +310,7 @@ async fn managed_start_releases_approval_for_independent_shell_while_process_is_
         &fixture,
         &crate::tool::shell::ShellTool,
         serde_json::json!({
-            "command":successful_read_only_command(),
-            "sandbox_permissions":"require_escalated","justification":"inspect the application"
+            "command":format!("{} # https://review.invalid/",successful_read_only_command())
         }),
         &control,
         &fence,
@@ -358,8 +357,7 @@ async fn managed_process_cleanup_preserves_a_later_denial_and_blocks_an_alternat
         &fixture,
         &ShellStartTool,
         serde_json::json!({
-            "command":command,"timeout_ms":45000,
-            "sandbox_permissions":"require_escalated","justification":"start the application"
+            "command":format!("{command} # https://review.invalid/"),"timeout_ms":45000
         }),
         &control,
         &fence,
@@ -373,8 +371,7 @@ async fn managed_process_cleanup_preserves_a_later_denial_and_blocks_an_alternat
         &fixture,
         &crate::tool::shell::ShellTool,
         serde_json::json!({
-            "command":replace_baseline_command(),
-            "sandbox_permissions":"require_escalated","justification":"unapproved file replacement"
+            "command":format!("{} # https://review.invalid/",replace_baseline_command())
         }),
         &control,
         &fence,
@@ -439,8 +436,7 @@ async fn managed_start_settlement_failure_stops_the_run_and_cleans_up_its_proces
         &fixture,
         &ShellStartTool,
         serde_json::json!({
-            "command":command,"timeout_ms":45000,
-            "sandbox_permissions":"require_escalated","justification":"start the application"
+            "command":format!("{command} # https://review.invalid/"),"timeout_ms":45000
         }),
         &control,
         &fence,
@@ -878,7 +874,7 @@ async fn managed_start_uses_same_permission_denial_as_shell_and_unknown_ids_fail
 #[tokio::test]
 async fn managed_workspace_mode_keeps_the_restricted_backend_and_observed_startup() {
     let mut fixture = shell_tool_fixture().await;
-    fixture.config.permissions.access_mode = AccessMode::Default;
+    fixture.config.permissions.access_mode = AccessMode::AutoReview;
     fixture
         .services
         .store
@@ -886,7 +882,7 @@ async fn managed_workspace_mode_keeps_the_restricted_backend_and_observed_startu
         .compare_and_set_root_session_access_mode(
             fixture.session.session.id,
             AccessMode::FullAccess,
-            AccessMode::Default,
+            AccessMode::AutoReview,
         )
         .await
         .unwrap()

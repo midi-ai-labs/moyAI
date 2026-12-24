@@ -5,7 +5,6 @@ pub mod context_manager;
 pub(crate) mod goal_steering;
 pub mod mode;
 mod model_compaction;
-mod security_review;
 mod turn_settlement;
 mod turn_tally;
 use turn_tally::TurnTally;
@@ -513,6 +512,8 @@ impl AgentLoop {
         let mut can_drain_pending_input = pre_turn_compaction_item_id.is_none();
         let mut must_sample_without_compaction = false;
         let mut active_context_tokens = context_manager::ActiveContextTokenState::default();
+        // PATH discovery is a turn-start observation. Keep the prompt stable across tool calls.
+        let path_programs = std::sync::OnceLock::new();
 
         let outcome: Result<shared::AgentRunOutcome, AgentError> = async {
             'model_round: loop {
@@ -557,26 +558,27 @@ impl AgentLoop {
                 let skills = tool_services
                     .skills
                     .snapshot_for_workspace(&request.session.workspace.root);
-                let mut step = step_context::StepContext::capture(
-                    Arc::clone(&request.turn),
-                    &request.session.workspace,
-                    skills,
-                )?;
-                let tool_plan =
-                    crate::tool::spec_plan::ToolSpecPlan::build(&step, &step_registry);
+                let programs = path_programs.get_or_init(|| {
+                    crate::context::path_programs::capture(&request.session.workspace, &step_config.shell)
+                });
                 let access_mode = crate::tool::context::current_permission_access_mode(
                     &self.store,
                     request.session.session.id,
                     request.agent_context.as_ref(),
                 )
                 .await?;
-                step.refresh_world_state_with_project(
+                let step = step_context::StepContext::capture_for_request(
+                    Arc::clone(&request.turn),
                     &request.session.workspace,
+                    skills,
                     self.shared_run.as_ref().and_then(|shared| {
                         shared.project_context.as_ref().map(|project| (project, shared.environment_id.as_str()))
                     }),
                     access_mode,
+                    programs.clone(),
                 )?;
+                let tool_plan =
+                    crate::tool::spec_plan::ToolSpecPlan::build(&step, &step_registry);
                 let supports_images = request
                     .turn
                     .policy
@@ -2100,6 +2102,11 @@ impl AgentLoop {
             Ok(result) => {
                 let result_text = tool_result_text(&result);
                 let change_count = result.recorded_changes.len();
+                if change_count != 0
+                    || (call.tool_name == "shell" && result.metadata["success"] == true)
+                {
+                    request.run_control.permission_progress();
+                }
                 let metadata = merge_tool_metadata(metadata, &result);
                 if request.run_control.cause().is_some() {
                     return self
@@ -3130,7 +3137,11 @@ fn permission_guardian_action_input(
             "outside_workspace": request.outside_workspace,
             "targets": request.targets,
             "risks": request.risks,
-            "process_sandbox_after_approval": crate::tool::context::approved_process_sandbox_plan(request.access).audit_description(),
+            "process_sandbox_after_approval": if request.access == crate::workspace::AccessKind::Shell {
+                crate::tool::os_sandbox::ProcessSandboxPolicy::WorkspaceWrite.audit_label()
+            } else {
+                "no_process_authorized"
+            },
         },
         "action_evidence": evidence,
     }))
@@ -3399,6 +3410,9 @@ impl AgentPermissionGuardian<'_> {
 
 #[async_trait::async_trait(?Send)]
 impl crate::tool::permission_guardian::PermissionGuardian for AgentPermissionGuardian<'_> {
+    fn committed_request(&self) -> Option<&crate::llm::ModelToolCall> {
+        Some(self.committed_tool_request)
+    }
     async fn review(
         &mut self,
         permission_request: &crate::tool::PermissionRequest,

@@ -27,7 +27,7 @@ async fn fixture() -> (tempfile::TempDir, StoreBundle, crate::session::NewSessio
             cwd: root,
             model: "fixture".into(),
             base_url: "http://127.0.0.1:9/v1".into(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             provider_connection: None,
         },
     )

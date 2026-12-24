@@ -169,7 +169,7 @@ const SIDE_CHAT_API_KEY_REFERENCES_VERSION: i64 = 69;
 const CLM_CHECKPOINT_VERSION: i64 = 70;
 /// The last version `run_to_current` applies. Advance it together with that endpoint so
 /// startup keeps taking a backup before every later upgrade.
-const CURRENT_SCHEMA_VERSION: i64 = CLM_CHECKPOINT_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = 72;
 const CODEX_COMPACTION_CHECKPOINT_NAME: &str = "codex_compaction_checkpoint";
 const RECURSIVE_SESSION_SPAWN_EDGES_NAME: &str = "recursive_session_spawn_edges";
 const AGENT_OWNER_RESUME_REQUESTS_NAME: &str = "agent_owner_resume_requests";
@@ -645,7 +645,29 @@ pub(crate) fn run_to_current(connection: &Connection) -> Result<(), StorageError
             run_shared_run_checkpoints(connection)?;
             run_shared_history_files(connection)?;
             run_side_chat_api_key_references(connection)?;
-            return run_clm_checkpoint(connection);
+            run_clm_checkpoint(connection)?;
+            let tx = connection.unchecked_transaction()?;
+            if !schema_migration_applied(&tx, 71)? {
+                tx.execute_batch(include_str!(
+                    "../../migrations/V71__deferred_permissions.sql"
+                ))?;
+            }
+            if !schema_migration_has_exact_name(&tx, 71, "deferred_permissions")? {
+                return Err(StorageError::Message(
+                    "invalid deferred permissions migration".into(),
+                ));
+            }
+            tx.prepare("SELECT id, session_id, identity, operation, purpose, reason, reviewable, resolved FROM deferred_permissions LIMIT 0")?;
+            if !schema_migration_applied(&tx, 72)? {
+                tx.execute_batch(include_str!("../../migrations/V72__unify_access_modes.sql"))?;
+            }
+            if !schema_migration_has_exact_name(&tx, 72, "unify_access_modes")?
+                || !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='access_mode' AND dflt_value=?1 AND [notnull]=1)", ["'auto_review'"], |r| r.get::<_,bool>(0))? {
+                return Err(StorageError::Message("invalid access mode migration".into()));
+            }
+            tx.prepare("SELECT id FROM access_mode_notice LIMIT 0")?;
+            tx.commit()?;
+            return Ok(());
         }
     }
     Err(StorageError::Message(format!(
@@ -4896,9 +4918,14 @@ fn validate_canonical_protocol_schema(connection: &Connection) -> Result<(), Sto
                 .to_string(),
         ));
     }
-    if !table_has_exact_access_mode_domain(connection, "sessions", SESSION_ACCESS_MODE_DOMAIN)? {
+    let modes: &[&str] = if schema_migration_applied(connection, 72)? {
+        &["default", "normal", "auto_review", "full_access"]
+    } else {
+        SESSION_ACCESS_MODE_DOMAIN
+    };
+    if !table_has_exact_access_mode_domain(connection, "sessions", modes)? {
         return Err(StorageError::Message(
-            "V45 access mode marker exists but sessions does not have the exact default/auto_review/full_access domain"
+            "V45 access mode marker exists but sessions does not have the expected access mode domain"
                 .to_string(),
         ));
     }
@@ -9632,6 +9659,31 @@ fn run_foreign_keys_disabled_migration_action(
             cleanup_errors.join("; ")
         ))),
     }
+}
+
+/// Reconstruct the pre-V71 schema for upgrade tests that need a populated session.
+#[cfg(test)]
+pub(crate) fn restore_v70_fixture(db: &Connection) {
+    let trigger: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='shared_run_fixed_access_mode'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute_batch(
+        "DROP TABLE access_mode_notice;
+         DROP TABLE deferred_permissions;
+         DROP TRIGGER shared_run_fixed_access_mode;
+         ALTER TABLE sessions RENAME COLUMN access_mode TO current_mode;
+         ALTER TABLE sessions ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'default'
+             CHECK (access_mode IN ('default', 'auto_review', 'full_access'));
+         UPDATE sessions SET access_mode=current_mode;
+         ALTER TABLE sessions DROP COLUMN current_mode;
+         DELETE FROM moyai_schema_migrations WHERE version IN (71,72);",
+    )
+    .unwrap();
+    db.execute_batch(&trigger).unwrap();
 }
 
 #[cfg(test)]

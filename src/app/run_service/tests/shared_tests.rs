@@ -951,6 +951,14 @@ async fn shared_archive_rejects_foreign_rows_and_changed_history_atomically() {
 async fn shared_archive_v68_forward_migration_preserves_v67_paused_execution() {
     let (_, store, _, _runtime, _, _, yielded) = pause().await;
     let db = rusqlite::Connection::open(&store.paths().database_path).unwrap();
+    let current: u32 = db
+        .query_row(
+            "SELECT MAX(version) FROM moyai_schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    crate::storage::migration::restore_v70_fixture(&db);
     let insert_sql = include_str!("../../../../migrations/V60__provider_connection_profiles.sql");
     let insert_start = insert_sql
         .find("CREATE TRIGGER validate_side_chat_binding_before_insert")
@@ -1003,7 +1011,7 @@ async fn shared_archive_v68_forward_migration_preserves_v67_paused_execution() {
         .export_shared_archive("parent-job", reopened.paths())
         .unwrap()
         .unwrap();
-    assert_eq!(saved["schema_version"], 70);
+    assert_eq!(saved["schema_version"], current);
     let db = rusqlite::Connection::open(&reopened.paths().database_path).unwrap();
     assert_eq!(
         db.query_row(
@@ -1607,7 +1615,7 @@ async fn shared_checkpoint_preserves_fixed_permission_and_rejects_changed_enviro
             .session_repo()
             .compare_and_set_root_session_access_mode(
                 yielded.session_id,
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 crate::config::AccessMode::FullAccess,
             )
             .await
@@ -1620,7 +1628,7 @@ async fn shared_checkpoint_preserves_fixed_permission_and_rejects_changed_enviro
             .await
             .unwrap()
             .access_mode,
-        crate::config::AccessMode::Default
+        crate::config::AccessMode::AutoReview
     );
     config.permissions.access_mode = crate::config::AccessMode::FullAccess;
     assert!(
@@ -1810,7 +1818,7 @@ async fn shared_checkpoint_forward_migration_preserves_preexisting_local_session
             cwd: workspace.cwd,
             model: config.model.model,
             base_url: config.model.base_url,
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             provider_connection: None,
         })
         .await
@@ -1830,7 +1838,7 @@ async fn shared_checkpoint_forward_migration_preserves_preexisting_local_session
             .session_repo()
             .compare_and_set_root_session_access_mode(
                 local.id,
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 crate::config::AccessMode::FullAccess,
             )
             .await

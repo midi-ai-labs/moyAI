@@ -2055,6 +2055,9 @@ impl RunService {
             });
         };
         admitted_run_control.inherit_effect_authority(&request.run_control);
+        if root_agent_execution.is_some() {
+            admitted_run_control.share_root_grants(&request.run_control);
+        }
         request.run_control = admitted_run_control;
         if let Some(route) = &self.hub_route {
             route.bind_run_control(request.run_control.token());
@@ -3473,7 +3476,7 @@ fn app_session_model_parameters_are_runtime_inert_fixture_passes() -> bool {
         cwd: Utf8PathBuf::from("C:/workspace"),
         model: base.model.model.clone(),
         base_url: base.model.base_url.clone(),
-        access_mode: crate::config::AccessMode::Default,
+        access_mode: crate::config::AccessMode::AutoReview,
         provider_connection: None,
         model_parameters: crate::session::SessionModelParameters {
             temperature: Some(0.2),
@@ -3502,7 +3505,7 @@ fn app_config_override_wins_over_session_settings_fixture_passes() -> bool {
     base.model.model = "base-model".to_string();
     base.model.base_url = "http://base:1234".to_string();
     base.model.max_output_tokens = 1024;
-    base.permissions.access_mode = crate::config::AccessMode::Default;
+    base.permissions.access_mode = crate::config::AccessMode::AutoReview;
 
     let session = SessionRecord {
         id: crate::session::SessionId::new(),
@@ -3535,7 +3538,7 @@ fn app_config_override_wins_over_session_settings_fixture_passes() -> bool {
             ..crate::config::model::PartialModelConfig::default()
         }),
         permissions: Some(crate::config::model::PartialPermissionsConfig {
-            access_mode: Some(crate::config::AccessMode::Default),
+            access_mode: Some(crate::config::AccessMode::AutoReview),
             ..crate::config::model::PartialPermissionsConfig::default()
         }),
         ..PartialResolvedConfig::default()
@@ -3547,7 +3550,7 @@ fn app_config_override_wins_over_session_settings_fixture_passes() -> bool {
         && effective.model.base_url == "http://override:1234"
         && effective.model.temperature.is_none()
         && effective.model.max_output_tokens == crate::config::DEFAULT_MODEL_MAX_OUTPUT_TOKENS
-        && effective.permissions.access_mode == crate::config::AccessMode::Default
+        && effective.permissions.access_mode == crate::config::AccessMode::AutoReview
 }
 
 #[cfg(test)]
@@ -4609,7 +4612,7 @@ mod tests {
             cwd: Utf8PathBuf::from("C:/workspace"),
             model: "legacy-model".to_string(),
             base_url: "https://provider-b.example/v1".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: Default::default(),
             provider_connection: None,
             session_settings_revision: 0,
@@ -4705,7 +4708,7 @@ mod tests {
             cwd: Utf8PathBuf::from("C:/workspace"),
             model: "bound-model".to_string(),
             base_url: "https://provider-b.example/v1".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: Default::default(),
             provider_connection: Some(session_connection.clone()),
             session_settings_revision: 0,
@@ -4995,7 +4998,7 @@ mod tests {
                 cwd: data_dir,
                 model: "model".to_string(),
                 base_url: "http://localhost:1234".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -5173,7 +5176,7 @@ mod tests {
                     cwd: data_dir.clone(),
                     model: "model".to_string(),
                     base_url: "http://localhost:1234".to_string(),
-                    access_mode: crate::config::AccessMode::Default,
+                    access_mode: crate::config::AccessMode::AutoReview,
                     provider_connection: None,
                 })
                 .await
@@ -5362,7 +5365,7 @@ mod tests {
                 cwd: data_dir,
                 model: "model".to_string(),
                 base_url: "http://localhost:1234".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -6600,7 +6603,7 @@ mod tests {
                     cwd: data_dir.clone(),
                     model: "model".to_string(),
                     base_url: "http://localhost:1234".to_string(),
-                    access_mode: crate::config::AccessMode::Default,
+                    access_mode: crate::config::AccessMode::AutoReview,
                     provider_connection: None,
                 })
                 .await
@@ -7024,7 +7027,7 @@ mod tests {
                 cwd: data_dir,
                 model: "model".to_string(),
                 base_url: "http://localhost:1234".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await

@@ -84,6 +84,7 @@ import {
 import { normalizeProviderBaseUrl, providerCapabilities } from "./view_state.ts";
 
 import { renderConfirmation, renderLocalConfirmation } from "./render_overlays.ts";
+import { deferredApprovalLabel, deferredOperationLabel, deferredReasonLabel, permissionCardLabel, permissionDetailLabel } from "./permission_copy.ts";
 
 export type { LocalConfirmation } from "./render_overlays.ts";
 export { renderConfirmation, renderLocalConfirmation };
@@ -270,13 +271,13 @@ function renderDesktopContent(model: DesktopRenderModel, options: DesktopMarkupO
         ${renderConversationMain({
           topbar: renderTopbar(state, local),
           activity: `${renderRunStatusStrip(state)}${renderReceiverActivity(local.deviceNetwork, local.sharedWork)}${renderOriginWork(local.deviceNetwork, state.draft_target.sessionId, state.can_cancel_run)}`,
-          thread: renderThreadContent(state, local, options.markdownCache),
+          thread: renderThreadContent(state, local, options.markdownCache) + renderDecisions(state, local),
           composer: renderComposer(state, local),
         })}
         ${renderArtifactPane(state, local)}
       </div>
     </div>
-    ${state.confirmation_visible ? renderConfirmation(state, local.modal.permissionDecision) : ""}
+    ${state.confirmation_visible && state.confirmation?.remote ? renderConfirmation(state, local.modal.permissionDecision) : ""}
     ${!state.confirmation_visible && !localModalObscuresOverlay && state.overlay !== "none" ? renderOverlay(state, local, model) : ""}
     ${
       !state.confirmation_visible && local.modal.localConfirmation
@@ -674,13 +675,11 @@ function renderInitialSetupPermissionsStep(state: DesktopViewState): string {
         <p>新しいチャットで使う承認方法です。チャットを開いた後は「このチャットの設定」で個別に変更できます。</p>
       </div>
       ${renderConfigEnumField(state, "permissions.access_mode", "承認方法", {
-        default: "承認を求める",
         auto_review: "代理で承認",
         full_access: "フルアクセス",
       }, { initialSetup: true })}
       <div class="initial-setup-permission-guide">
-        <div><strong>承認を求める</strong><span>ファイルの変更など、承認が必要な操作を人が判断します。</span></div>
-        <div><strong>代理で承認</strong><span>別のAIが操作を審査します。代理で判断できない場合は、あなたに確認します。禁止された操作は実行せず停止します。</span></div>
+        <div><strong>代理で承認</strong><span>作業フォルダー内の編集や検算は自動で進み、必要な操作は別のAIが審査します。見送った操作は一覧で確認できます。</span></div>
         <div><strong>フルアクセス</strong><span>操作ごとの確認を省き、このPCの現在のユーザー権限で実行します。</span></div>
       </div>
     </section>
@@ -1186,7 +1185,7 @@ export function renderTopbar(
           <button data-action="${modelSettingsAction}" ${sessionSettingsAvailable && !hubRoute ? 'data-session-settings-trigger="model"' : ""} title="${escapeHtml(hubRoute ? "Hubの送信先とモデル選択を確認" : sessionSettingsAvailable ? "このチャットの接続先とモデル" : state.provider_label)}">
             <span>${escapeHtml(hubRoute?.modelLabel ?? state.model_label)}</span><small>${escapeHtml(hubRoute?.endpointLabel ?? state.provider_label)}</small>
           </button>
-          <button data-action="${accessSettingsAction}" ${sessionSettingsAvailable ? 'data-session-settings-trigger="access"' : ""} title="${sessionSettingsAvailable ? "このチャットの承認方法" : "権限モードを切り替え（承認を求める → 代理で承認 → フルアクセス）"}" aria-disabled="${String(!accessSettingsEnabled)}" ${accessSettingsEnabled ? "" : "disabled"}>${escapeHtml(displayAccessLabel(state.access_label))}</button>
+          <button data-action="${accessSettingsAction}" ${sessionSettingsAvailable ? 'data-session-settings-trigger="access"' : ""} title="${sessionSettingsAvailable ? "このチャットの承認方法" : "権限モードを切り替え（代理で承認 ⇄ フルアクセス）"}" aria-disabled="${String(!accessSettingsEnabled)}" ${accessSettingsEnabled ? "" : "disabled"}>${escapeHtml(displayAccessLabel(state.access_label))}</button>
           <button class="icon-button" data-action="export-transcript" title="${exportTitle}" aria-label="${exportTitle}" ${exportDisabled ? "disabled" : ""}>${icon("download")}</button>
           <button class="icon-button responsive-output-toggle" data-action="toggle-artifact-pane" data-focus-key="artifact-pane-toggle" title="${local.artifactPane.collapsed ? "右ペインを表示" : "右ペインを閉じる"}" aria-label="${local.artifactPane.collapsed ? "右ペインを表示" : "右ペインを閉じる"}" aria-expanded="${local.artifactPane.collapsed ? "false" : "true"}">${icon("folder")}</button>
         </div>
@@ -1211,6 +1210,39 @@ export function renderRunStatusStrip(state: DesktopWebState): string {
     </section>
     ${mcpActivity}
   `;
+}
+
+function renderDecisions(state: DesktopWebState, local: Readonly<DesktopRenderLocalPresentation>): string {
+  const items = state.deferred_permissions ?? [];
+  const list = items.length ? `<details class="deferred" data-details-key="deferred:${escapeHtml(state.draft_target.sessionId ?? "")}">
+    <summary>見送った操作（${items.length}件）</summary>
+    ${items.map(item => `<article>
+      <strong>${escapeHtml(permissionDetailLabel(item.purpose))}</strong>
+      <pre>${escapeHtml(deferredOperationLabel(item.operation))}</pre>
+      <p>${escapeHtml(deferredReasonLabel(item.reason))}</p>
+      ${item.reviewable ? `<button data-action="approve-deferred" data-value="${escapeHtml(item.id)}" data-focus-key="allow:${escapeHtml(item.id)}" ${state.confirmation_visible || state.access_label !== "auto_review" ? "disabled" : ""}>この一件を許可して続ける</button>` : ""}
+    </article>`).join("")}</details>` : "";
+  const request = state.confirmation;
+  if (!state.confirmation_visible || !request || request.remote) return list;
+  const decision = local.modal.permissionDecision;
+  const disabled = decision?.phase === "submitting" ? "disabled" : "";
+  const id = escapeHtml(state.confirmation_id ?? "");
+  const input = local.modal.permissionInput;
+  const limited = request.details.some(line => line.startsWith("この操作は許可しても範囲を限定できません"));
+  return list + `<section class="permission-card" role="region" aria-labelledby="permission-title" data-permission-id="${id}">
+    <h2 id="permission-title">続け方を選んでください</h2>
+    ${request.agent_path ? `<p>要求元　${escapeHtml(request.agent_task_name ?? "")} ${escapeHtml(request.agent_path)}</p>` : ""}
+    <strong>${escapeHtml(permissionDetailLabel(request.summary))}</strong>
+    <pre>${escapeHtml(permissionCardLabel(request.targets, request.details))}</pre>
+    <label>作業AIへの質問・指示<textarea id="permission-comment" data-focus-key="permission:${id}:comment" placeholder="この操作を実行せずに返信します" ${disabled}>${escapeHtml(input?.comment ?? "")}</textarea></label>
+    <div class="decision-actions">
+      <button data-action="comment-permission" ${disabled}>返信して続ける</button>
+      <button data-action="abort-permission" ${disabled}>拒否して停止</button>
+      ${limited ? "" : `<button data-action="approve-permission" title="承認するには返信欄を空にしてください" ${disabled}>今回だけ承認</button>`}
+    </div>
+    ${decision?.phase === "failed" ? `<p role="alert">${escapeHtml(decision.error)}</p>` : ""}
+    ${input?.held.length ? `<p role="status">続行後に送る発言（拒否すると入力欄に戻ります）</p><pre>${escapeHtml(input.held.join("\n"))}</pre>` : ""}
+  </section>`;
 }
 
 export function renderThreadContent(
@@ -1304,7 +1336,7 @@ export function renderPendingTurnInputs(inputs: readonly PendingTurnInput[]): st
           data-history-identity="${escapeHtml(input.id)}"
           data-turn-id="${escapeHtml(input.turn_id)}">
           <div class="message-body">
-            <div class="markdown-body">${renderMarkdown(input.text)}</div>
+            <div class="markdown-body">${renderPendingInputText(input.text)}</div>
             ${input.image_count > 0
               ? `<small class="pending-turn-input-images">添付画像 ${input.image_count}件</small>`
               : ""}
@@ -1313,6 +1345,11 @@ export function renderPendingTurnInputs(inputs: readonly PendingTurnInput[]): st
       `).join("")}
     </section>
   `;
+}
+
+function renderPendingInputText(text: string): string {
+  const label = deferredApprovalLabel(text);
+  return label ? escapeHtml(label) : renderMarkdown(text);
 }
 
 function renderEmptyThread(state: DesktopWebState): string {
@@ -1374,6 +1411,7 @@ export function renderComposer(
   const goalHint = goalSlashCommandHint(state.draft_prompt);
   return `
     <section class="composer ${goalHint ? "goal-command" : ""}" data-run-target="${escapeHtml(JSON.stringify(state.run_target))}">
+      ${state.access_mode_notice ? `<div class="hub-help" role="status">${escapeHtml(state.access_mode_notice)}</div>` : ""}
       ${trayVisible ? renderAttachmentTray(state, controlsVisible) : ""}
       ${renderConversationInput({ id: "prompt", value: state.draft_prompt, label: "moyAIへの依頼", placeholder: "moyAI に依頼する", attributes: `aria-describedby="goal-command-hint" ${state.navigation_loading ? "disabled" : ""}` })}
       <div class="goal-command-hint" id="goal-command-hint" ${goalHint ? "" : "hidden"}>
@@ -2035,7 +2073,6 @@ function renderSessionSettingsOverlay(
             <div class="settings-field session-settings-access-field">
               <label for="session-settings-access-mode">承認方法</label>
               <select id="session-settings-access-mode" class="session-settings-control" data-session-setting="access-mode" aria-describedby="session-settings-access-help session-settings-status" ${fieldInvalid("accessMode") ? 'aria-invalid="true"' : ""} ${accessDisabled ? "disabled" : ""}>
-                <option value="default" ${draft.accessMode === "default" ? "selected" : ""}>承認を求める</option>
                 <option value="auto_review" ${draft.accessMode === "auto_review" ? "selected" : ""}>代理で承認</option>
                 <option value="full_access" ${draft.accessMode === "full_access" ? "selected" : ""}>フルアクセス</option>
               </select>
@@ -2381,7 +2418,6 @@ function renderConfigOverlay(
                 <p id="settings-permissions-help">ツール実行時の承認方法を設定します。</p>
               </div>
               ${renderConfigEnumField(state, "permissions.access_mode", "承認の方法", {
-                default: "承認を求める",
                 auto_review: "代理で承認",
                 full_access: "フルアクセス",
               })}

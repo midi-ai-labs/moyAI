@@ -804,7 +804,7 @@ pub(crate) async fn execute_admitted_canonical_side_chat(
                     crate::hub::HubTurnRoute::metrics_model,
                 ),
                 base_url: profile.base_url,
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
             }),
             ..RunMetrics::default()
         },
@@ -1925,7 +1925,7 @@ mod tests {
                 cwd: data_dir,
                 model: "google/gemma-4-12b-qat".to_string(),
                 base_url: "http://provider.local:1234".to_string(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await

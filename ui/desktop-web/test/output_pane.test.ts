@@ -141,7 +141,7 @@ test("the topbar keeps a visible responsive route to the right pane", () => {
     navigation_loading: false,
     background_mutation_pending: false,
     config_draft: { access_mode_mutation_enabled: true },
-    access_label: "default",
+    access_label: "auto_review",
     provider_label: "LM Studio",
     model_label: "model",
     workspace_path: "C:/workspace",

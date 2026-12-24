@@ -713,12 +713,17 @@ fn flush_turn_transcript_group(
         display_root,
     );
     if has_work_summary {
-        let row_kind = turn_work_summary_kind(group, lifecycle_status);
+        // A delivered follow-up splits a turn into segments. Only the last one owns its terminal.
+        let row_kind = if next_user_boundary_id.is_some() && group.terminal_outcome.is_none() {
+            DesktopTranscriptRowKind::WorkSummarySegment
+        } else {
+            turn_work_summary_kind(group, lifecycle_status)
+        };
         let mut row = desktop_transcript_row(
             row_kind,
             String::new(),
             stored_turn_work_summary_title(row_kind, elapsed_ms),
-            turn_work_summary_body(group, &file_changes, lifecycle_status),
+            turn_work_summary_body(group, &file_changes, row_kind),
             Vec::new(),
         );
         row.stable_history_identity = group.turn_id.map(|turn_id| {
@@ -819,6 +824,7 @@ fn stored_turn_work_summary_title(
 ) -> String {
     let base = match row_kind {
         DesktopTranscriptRowKind::WorkSummaryRunning => "作業中",
+        DesktopTranscriptRowKind::WorkSummarySegment => "追加の依頼までの作業履歴",
         DesktopTranscriptRowKind::WorkSummaryIncomplete => "状態未確定の作業履歴",
         DesktopTranscriptRowKind::WorkSummaryFailed => "失敗した作業",
         DesktopTranscriptRowKind::WorkSummaryCancelled => "停止した作業",
@@ -868,12 +874,12 @@ fn primary_assistant_messages_for_turn_group(
 fn turn_work_summary_body(
     group: &TurnTranscriptGroup,
     file_changes: &[DesktopFileChangeRow],
-    lifecycle_status: Option<SessionStatus>,
+    row_kind: DesktopTranscriptRowKind,
 ) -> String {
     let mut sections = Vec::new();
     sections.push(format!(
         "### 作業サマリ\n{}",
-        turn_summary_text(group, file_changes, lifecycle_status)
+        turn_summary_text(group, file_changes, row_kind)
     ));
     if !group.tool_rows.is_empty() || !folded_intermediate_assistant_history_rows(group).is_empty()
     {
@@ -914,7 +920,7 @@ fn folded_intermediate_assistant_history_rows(group: &TurnTranscriptGroup) -> Ve
 fn turn_summary_text(
     group: &TurnTranscriptGroup,
     file_changes: &[DesktopFileChangeRow],
-    lifecycle_status: Option<SessionStatus>,
+    row_kind: DesktopTranscriptRowKind,
 ) -> String {
     let status = group
         .terminal_outcome
@@ -925,15 +931,12 @@ fn turn_summary_text(
                 .map(crate::tui::state::interruption_status_message)
                 .unwrap_or_else(|| terminal_summary_label(outcome.summary()))
         })
-        .unwrap_or_else(|| match lifecycle_status {
-            Some(SessionStatus::Running) => "セッションは実行中です。".to_string(),
-            Some(
-                SessionStatus::Idle
-                | SessionStatus::Completed
-                | SessionStatus::Cancelled
-                | SessionStatus::Failed,
-            )
-            | None => "この turn の完了状態は未確定です。".to_string(),
+        .unwrap_or_else(|| match row_kind {
+            DesktopTranscriptRowKind::WorkSummarySegment => {
+                "この後に追加の依頼を受け取りました。".to_string()
+            }
+            DesktopTranscriptRowKind::WorkSummaryRunning => "セッションは実行中です。".to_string(),
+            _ => "この turn の完了状態は未確定です。".to_string(),
         });
     let mut lines = vec![format!("- 結果: {status}")];
     if !file_changes.is_empty() {
@@ -1307,6 +1310,19 @@ fn work_summary_title(state: &AppState) -> String {
         .and_then(|summary| summary.metrics().elapsed_ms)
         .map(format_duration);
     match state.run_status {
+        RunStatus::Running
+            if cfg!(windows)
+                && state.tool_statuses.iter().any(|t| {
+                    t.tool == crate::tool::ToolName::Shell && t.status == ToolCallStatus::Running
+                })
+                && !state.sessions.iter().any(|s| {
+                    Some(s.id) == state.current_session_id
+                        && s.access_mode == crate::config::AccessMode::FullAccess
+                }) =>
+        {
+            "コマンドの準備・実行中（初回は作業フォルダーの保護に時間がかかります。停止できます）"
+                .to_string()
+        }
         RunStatus::Running => "作業中".to_string(),
         RunStatus::Failed => elapsed
             .map(|value| format!("{value}で失敗しました"))
@@ -1868,7 +1884,7 @@ mod tests {
             cwd: Utf8PathBuf::from(format!("C:/workspace/{title}")),
             model: "test-model".to_string(),
             base_url: "http://127.0.0.1:1234".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: crate::session::SessionModelParameters::default(),
             provider_connection: None,
             session_settings_revision: 0,
@@ -2431,7 +2447,10 @@ mod tests {
                 turn_work_summary_kind(&group, Some(status)),
                 DesktopTranscriptRowKind::WorkSummaryIncomplete
             );
-            assert!(turn_summary_text(&group, &[], Some(status)).contains("完了状態は未確定"));
+            assert!(
+                turn_summary_text(&group, &[], turn_work_summary_kind(&group, Some(status)))
+                    .contains("完了状態は未確定")
+            );
         }
         assert_eq!(
             turn_work_summary_kind(&group, None),
@@ -2720,12 +2739,17 @@ mod tests {
             },
         ];
 
-        let identities = transcript_rows_from_turn_items_with_context(&session, &items)
+        let rows = transcript_rows_from_turn_items_with_context(&session, &items);
+        assert!(
+            rows.iter()
+                .all(|row| !row.body.contains("未確定") && !row.title.contains("未確定"))
+        );
+        let identities = rows
             .into_iter()
             .filter(|row| {
                 matches!(
                     row.row_kind,
-                    DesktopTranscriptRowKind::WorkSummaryIncomplete
+                    DesktopTranscriptRowKind::WorkSummarySegment
                         | DesktopTranscriptRowKind::WorkSummaryCompleted
                 )
             })

@@ -912,7 +912,6 @@ where
 
 fn access_mode_display_label(access_mode: crate::config::AccessMode) -> &'static str {
     match access_mode {
-        crate::config::AccessMode::Default => "承認を求める",
         crate::config::AccessMode::AutoReview => "代理で承認",
         crate::config::AccessMode::FullAccess => "フルアクセス",
     }
@@ -1736,6 +1735,7 @@ impl DesktopController {
         if let Some(intent) = controller.preferences.onboarding_intent {
             controller.show_onboarding_surface(intent);
         }
+        controller.state.access_mode_notice = controller.app.take_access_mode_notice()?;
         if let Some(notice) = restore_notice {
             controller.state.set_status_message(notice);
         }
@@ -1796,6 +1796,17 @@ impl DesktopController {
                 .as_ref()
                 .map(|pending| (pending.confirmation_id, &pending.request)),
         );
+        if let Some(session) = self.state.app_state.current_session_id {
+            projection.deferred_permissions = self
+                .app
+                .store
+                .session_repo()
+                .deferred_permissions(session)
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .filter(|i| !i.resolved)
+                .collect();
+        }
         projection.projection_revision = projection_revision_text(revision);
         projection.exit_requested = self.exit_drain.is_some();
         projection.update_preparation = self
@@ -3385,6 +3396,49 @@ impl DesktopController {
         is_quick_chat_workspace_path(&self.app.workspace.root)
     }
 
+    pub(crate) fn stage_card_input(
+        &mut self,
+        id: u64,
+        decision: ReviewDecision,
+        comment: Option<&str>,
+        held: Option<String>,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<bool>>, String> {
+        self.pending_permission
+            .as_ref()
+            .filter(|r| r.confirmation_id == id && !r.run_control.is_cancelled())
+            .ok_or("回答先のカードが変わりました。")?;
+        if let Some(comment) = comment {
+            if decision != ReviewDecision::Denied || comment.trim().is_empty() {
+                return Err("コメントの内容を確認してください。".into());
+            }
+        } else if decision != ReviewDecision::Approved {
+            return Ok(None);
+        }
+        if let Some(held) = held.filter(|s| !s.trim().is_empty()) {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if !self.launch_active_turn_steer(
+                held,
+                self.current_active_turn_expectation(),
+                None,
+                Some(tx),
+            ) {
+                return Err("追加入力を保存できませんでした。".into());
+            }
+            return Ok(Some(rx));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn attach_card_comment(&self, id: u64, text: String) {
+        if let Some(card) = self
+            .pending_permission
+            .as_ref()
+            .filter(|p| p.confirmation_id == id)
+        {
+            card.run_control.answer_with_comment(text);
+        }
+    }
+
     pub(crate) fn answer_permission(
         &mut self,
         confirmation_id: u64,
@@ -3710,6 +3764,8 @@ impl DesktopController {
         &mut self,
         prompt: String,
         expected_active_turn: ActiveTurnExpectation,
+        grant: Option<(SessionId, String, String)>,
+        saved: Option<tokio::sync::oneshot::Sender<bool>>,
     ) -> bool {
         if !matches!(expected_active_turn, ActiveTurnExpectation::Turn { .. }) {
             self.state
@@ -3726,7 +3782,19 @@ impl DesktopController {
                 .set_status_message("前の追加入力を保存しています。完了後に再度送信してください。");
             return false;
         }
-        let image_paths = self.state.composer.image_attachment_paths.clone();
+        let grant = if let Some(value) = grant {
+            let Some(root) = self.run_lifecycle.root.as_ref() else {
+                return false;
+            };
+            Some((root.run_control.clone(), value))
+        } else {
+            None
+        };
+        let image_paths = if saved.is_some() {
+            Vec::new()
+        } else {
+            self.state.composer.image_attachment_paths.clone()
+        };
         let target = SteerSubmissionTarget {
             operation_id: self.state.begin_steer_submission(),
             workspace_root: self.app.workspace.root.clone(),
@@ -3779,6 +3847,14 @@ impl DesktopController {
                     })
             }))
             .unwrap_or_else(|_| Err("desktop steer worker panicked".to_string()));
+            if result.is_ok()
+                && let Some((control, (session, key, id))) = grant
+            {
+                control.grant_once(session, key, id);
+            }
+            if let Some(done) = saved {
+                let _ = done.send(result.is_ok());
+            }
             let _ = control_tx.send(RuntimeMessage::SteerFinished {
                 target: worker_target,
                 image_paths,

@@ -59,7 +59,7 @@ function liveUser(text){return {type:"message",role:"user",content:[{type:"input
 function taskBody(input){return {model:"qwen/example",instructions:"bounded TEMP write",input,
   tools:[{type:"function",name:"shell",description:"shell",parameters:{}}],tool_choice:"auto",parallel_tool_calls:false,store:false,stream:true};}
 function captures(){const call={type:"function_call",call_id:"call-temp",name:"shell",
-  arguments:JSON.stringify({command:PERMISSION_TEMP_WRITE_COMMAND,sandbox_permissions:"use_default"})};
+  arguments:JSON.stringify({command:PERMISSION_TEMP_WRITE_COMMAND})};
   const output={type:"function_call_output",call_id:call.call_id,output:
     'Command: '+PERMISSION_TEMP_WRITE_COMMAND+'\nExit code: 0\n1 passed in 0.1s'};
   return [{body:taskBody([liveUser(PERMISSION_TEMP_WRITE_LIVE_PROMPT)])},
@@ -91,7 +91,7 @@ test("TEMP write Responses captures accept exactly one ordinary call and one suc
   for(const mutate of [x=>x.push(x[1]),x=>x[1].body.input[1].arguments=JSON.stringify({command:PERMISSION_TEMP_WRITE_COMMAND,sandbox_permissions:"require_escalated"}),
     x=>x[1].body.input[2].call_id="other",x=>x[1].body.input[2].output=x[1].body.input[2].output.replace('Exit code: 0','Exit code: 1'),
     x=>x[1].body.input[2].output+='\nSandbox note: retry',x=>x[1].body.temperature=0,x=>x[1].body.model="other",
-    x=>x[1].body.input[1].arguments=JSON.stringify({command:PERMISSION_TEMP_WRITE_COMMAND+' --basetemp=.',sandbox_permissions:"use_default"})]){
+    x=>x[1].body.input[1].arguments=JSON.stringify({command:PERMISSION_TEMP_WRITE_COMMAND+' --basetemp=.'})]){
     const drift=structuredClone(exact); mutate(drift); assert.notDeepEqual(temp.permissionTempWriteLiveCaptureContract(drift,{model:"qwen/example"}).failures,[]);
   }
   const described=structuredClone(exact); const args=JSON.parse(described[1].body.input[1].arguments); args.description="same command";

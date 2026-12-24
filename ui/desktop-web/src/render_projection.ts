@@ -82,6 +82,7 @@ export interface DesktopRenderLocalPresentation {
     readonly localConfirmation: LocalConfirmation | null;
     readonly localDecisionPending: boolean;
     readonly localDecisionError: string;
+    readonly permissionInput?: { comment: string; held: readonly string[] };
     readonly permissionDecision: PermissionDecisionState | null;
   };
   readonly recoverableError: UiRecoverableError | null;
@@ -283,6 +284,7 @@ function snapshotLocalPresentation(
       localConfirmation: local.modal.localConfirmation,
       localDecisionPending: local.modal.localDecisionPending,
       localDecisionError: local.modal.localDecisionError,
+      permissionInput: local.modal.permissionInput,
       permissionDecision: local.modal.permissionDecision,
     },
     recoverableError: local.recoverableError,

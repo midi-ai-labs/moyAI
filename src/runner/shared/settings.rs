@@ -36,7 +36,7 @@ mod isolation_tests {
         let mapping = |id: &str, directory: Utf8PathBuf| EnvironmentMapping {
             environment_id: id.into(),
             directory,
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             allowed_child_environments: vec![],
         };
         let mut settings = SharedSettings {

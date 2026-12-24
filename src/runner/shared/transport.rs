@@ -314,7 +314,7 @@ impl SharedClient {
             // The new Hub uses it before assigning origin-linked work; an old Runner omits it.
             .header(
                 "X-MoyAI-Runner-Capabilities",
-                MULTI_DEVICE_SESSION_CAPABILITY,
+                format!("{MULTI_DEVICE_SESSION_CAPABILITY},approval_protection_v1"),
             );
             let request = match human {
                 Some(token) => request.bearer_auth(token),

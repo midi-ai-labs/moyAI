@@ -30,7 +30,6 @@ function initialRequest() {
       parameters: { type: "object", required: ["command"], properties: {
         command: { type: "string" }, workdir: { type: "string" },
         timeout_ms: { type: "integer" },
-        sandbox_permissions: { type: "string", enum: ["use_default", "require_escalated"] },
       } },
     } }],
   };
@@ -41,7 +40,7 @@ function continuationRequest(state = "running") {
   body.messages.push({ role: "assistant", tool_calls: [{
     id: SCRIPTED_PROVIDER_MANAGED_SHELL_CALL_ID, type: "function",
     function: { name: "shell_start", arguments: JSON.stringify({
-      command: options.command, sandbox_permissions: "use_default", timeout_ms: 60_000,
+      command: options.command, timeout_ms: 60_000,
       workdir: options.workdir,
     }) },
   }] }, { role: "tool", tool_call_id: SCRIPTED_PROVIDER_MANAGED_SHELL_CALL_ID,
@@ -86,7 +85,6 @@ test("managed shell script emits an exact default-permission call and accepts ob
         assert.equal(call.function.name, "shell_start");
         assert.deepEqual(JSON.parse(call.function.arguments), {
           command: options.command, workdir: options.workdir, timeout_ms: 60_000,
-          sandbox_permissions: "use_default",
         });
         const request = continuationRequest(state);
         assert.ok(Buffer.byteLength(request.messages[3].content, "utf8") > 512);
@@ -127,7 +125,7 @@ test("managed shell script rejects incorrect initial prompt, model, stream, or t
     (body) => { body.tools[0].function.name = "shell"; },
     (body) => { body.tools[0].function.parameters.properties.timeout_ms.type = "string"; },
     (body) => { body.tools[0].function.parameters.required = {}; },
-    (body) => { body.tools[0].function.parameters.properties.sandbox_permissions.enum = {}; },
+    (body) => { body.tools[0].function.parameters.properties.sandbox_permissions = { type: "string" }; },
     (body) => { body.tools.push(structuredClone(body.tools[0])); },
   ];
   for (const mutate of mutations) {

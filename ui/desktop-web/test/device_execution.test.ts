@@ -23,9 +23,9 @@ test("local consent hands off to the administrator without claiming AI or projec
   let html = renderDeviceExecution(local);
   assert.match(html, /data-details-key="device-execution-setup" open/);
   assert.doesNotMatch(html, /このPCの実行設定は保存済みです/);
-  local.execution!.review = { id: "review-a", directory: "C:/NotYetConsented", access_mode: "default" };
+  local.execution!.review = { id: "review-a", directory: "C:/NotYetConsented", access_mode: "auto_review" };
   assert.doesNotMatch(renderDeviceExecution(local), /このPCの実行設定は保存済みです/);
-  local.execution = projection({ state: "not_selected", directory: "C:/Approved", access_mode: "default" });
+  local.execution = projection({ state: "not_selected", directory: "C:/Approved", access_mode: "auto_review" });
   html = renderDeviceExecution(local);
   assert.match(html, /このPCの実行設定は保存済みです/);
   assert.match(html, /次はHub管理者の操作です/);
@@ -59,24 +59,24 @@ async function withInvoke(invoke: (name: string, args: Record<string, unknown>) 
 
 test("execution setup sends one native review and enables only that review with its displayed access", async () => {
   const { local, context } = fixture(), calls: Record<string, unknown>[] = [];
-  const review = { id: "review-a", directory: "C:/Approved", access_mode: "default" as const };
+  const review = { id: "review-a", directory: "C:/Approved", access_mode: "auto_review" as const };
   assert.match(renderDeviceExecution(local), /フォルダーの作成先を選ぶ/);
   assert.doesNotMatch(renderDeviceExecution(local), /Runnerを起動|ひな形をHubに公開|templateId/);
   await withInvoke(async (_name, args) => { calls.push(args); return projection({ revision: String(calls.length + 1), review }); }, async () => {
     await deviceExecutionAction(context, "prepare");
     editDeviceNetworkField(local, "execution_access", "full_access", false);
     await deviceExecutionAction(context, "enable"); assert.equal(calls.length, 1);
-    editDeviceNetworkField(local, "execution_access", "default", false);
+    editDeviceNetworkField(local, "execution_access", "auto_review", false);
     await deviceExecutionAction(context, "enable");
     assert.deepEqual(calls, [
-      { expectedRevision: "1", request: { kind: "prepare", access_mode: "default" } },
+      { expectedRevision: "1", request: { kind: "prepare", access_mode: "auto_review" } },
       { expectedRevision: "2", request: { kind: "enable", review_id: "review-a" } },
     ]);
   });
 });
 
 test("new execution after a connection reset requires a separate local stop and effects confirmation", async () => {
-  const {local, context} = fixture(projection({reset_review_required:true, review:{id:"new-review",directory:"C:/New",access_mode:"default"}}));
+  const {local, context} = fixture(projection({reset_review_required:true, review:{id:"new-review",directory:"C:/New",access_mode:"auto_review"}}));
   assert.equal(deviceExecutionActionEnabled(local,"enable"),false);
   assert.match(renderDeviceExecution(local), /以前の処理の停止と影響を確認した/);
   editDeviceNetworkField(local,"execution_reset_confirmed","",true);
@@ -88,7 +88,7 @@ test("new execution after a connection reset requires a separate local stop and 
 });
 
 test("execution settings point to per-project folders and missing capabilities do not invent Resume", () => {
-  const { local } = fixture(projection({ state: "ready", directory: "C:/Approved", access_mode: "default" }));
+  const { local } = fixture(projection({ state: "ready", directory: "C:/Approved", access_mode: "auto_review" }));
   const html = renderDeviceExecution(local);
   assert.match(html, /この後プロジェクトごとに選びます/);
   assert.match(html, /既存プロジェクトの場所を変える場合は、下の「2\. プロジェクトの作業フォルダー」で選び直してください/);
@@ -125,13 +125,13 @@ test("a missing project mapping gives its own reselection action without blockin
 test("reselecting an unbound folder sends the project mapping target independently of the creation root", async () => {
   const project = { id: "project-a", label: "時計アプリ", can_control: true, can_execute: true,
     environment_id: "clock-env", directory: null, preparation_state: "failed" as const, error: "登録した作業フォルダーが見つかりません。" };
-  const { local, context } = fixture(projection({ state: "ready", directory: "C:/NewFolders", access_mode: "default", projects: [project] }));
+  const { local, context } = fixture(projection({ state: "ready", directory: "C:/NewFolders", access_mode: "auto_review", projects: [project] }));
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   let polls = 0;
   await withInvoke(async (name, args) => {
     calls.push({ name, args });
     if (name === "browse_shared_project_folder") return "C:/RecoveredClock";
-    if (name === "device_execution_projection") return projection({ revision: String(++polls + 1), state: "ready", directory: "C:/NewFolders", access_mode: "default",
+    if (name === "device_execution_projection") return projection({ revision: String(++polls + 1), state: "ready", directory: "C:/NewFolders", access_mode: "auto_review",
       projects: polls === 1 ? [project] : [{ ...project, directory: "C:/RecoveredClock", preparation_state: "ready", error: null }] });
     if (name === "shared_work_projection") return { generation: "7" };
     if (name === "shared_work_command") return { error: null };
@@ -139,7 +139,7 @@ test("reselecting an unbound folder sends the project mapping target independent
   }, async () => { await bindProjectFolder(context, project.id); });
   assert.deepEqual(calls.find(call => call.name === "shared_work_command")?.args, {
     expectedGeneration: "7", request: { kind: "bind_project_folder", project_id: "project-a", environment_id: "clock-env",
-      directory: "C:/RecoveredClock", access_mode: "default", expected_directory: null },
+      directory: "C:/RecoveredClock", access_mode: "auto_review", expected_directory: null },
   });
   assert.equal(local.execution!.directory, "C:/NewFolders");
   assert.equal(local.execution!.projects[0].directory, "C:/RecoveredClock");

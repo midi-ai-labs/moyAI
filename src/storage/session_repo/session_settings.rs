@@ -64,7 +64,7 @@ impl SqliteSessionRepository {
              SET access_mode = ?3, updated_at_ms = ?4,
                  session_settings_revision = session_settings_revision + 1
              WHERE id = ?1
-               AND access_mode = ?2
+               AND (access_mode = ?2 OR (?2 = 'auto_review' AND access_mode IN ('default', 'normal')))
                AND session_settings_revision = ?5
                AND session_settings_revision < 9223372036854775807
                AND NOT EXISTS (

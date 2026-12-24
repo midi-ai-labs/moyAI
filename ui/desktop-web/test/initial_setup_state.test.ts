@@ -47,10 +47,10 @@ const FIELDS: ConfigFieldProjection[] = [
   field("model.model", "qwen-local", "string", true),
   field(
     "permissions.access_mode",
-    "default",
+    "auto_review",
     "enum",
     true,
-    ["default", "auto_review", "full_access"],
+    ["auto_review", "full_access"],
   ),
   field("docling.enabled", "false", "boolean", true),
   field("docling.base_url", "http://127.0.0.1:5001", "string", true),
@@ -351,11 +351,11 @@ test("finish diff is derived from the external config draft and baseline in sche
   const baseline = values();
   const draft = values({
     "model.model": "new-model",
-    "permissions.access_mode": "auto_review",
+    "permissions.access_mode": "full_access",
   });
   assert.deepEqual(initialSetupDiffSummary(FIELDS, baseline, draft), [
     { key: "model.model", before: "qwen-local", after: "new-model" },
-    { key: "permissions.access_mode", before: "default", after: "auto_review" },
+    { key: "permissions.access_mode", before: "auto_review", after: "full_access" },
   ]);
 
   const state = createInitialSetupState();

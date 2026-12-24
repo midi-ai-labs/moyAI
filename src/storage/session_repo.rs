@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod agent_lifecycle;
 mod agent_mailbox;
+mod deferred_permissions;
+pub use deferred_permissions::DeferredPermission;
 mod history_mutation;
 mod origin_guard;
 mod projection;
 mod run_lease;
-mod security_review;
 mod session_settings;
 mod shared_archive;
 mod shared_runs;
@@ -39,10 +40,6 @@ use agent_mailbox::{
 pub(crate) use history_mutation::delete_session_rows;
 use origin_guard::{
     origin_history_revisions_for_tree_in_connection, verify_origin_history_revisions,
-};
-pub(crate) use security_review::{
-    MAX_SECURITY_REVIEW_CHECK_REFERENCE_BYTES, MAX_SECURITY_REVIEW_CHECKS, SecurityReviewCheck,
-    SecurityReviewEvidence, SecurityReviewState,
 };
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
@@ -4560,8 +4557,7 @@ fn ensure_idle_latest_turn_expectation_in_transaction(
 fn parse_access_mode_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<AccessMode> {
     let value = row.get::<_, String>(index)?;
     match value.as_str() {
-        "default" => Ok(AccessMode::Default),
-        "auto_review" => Ok(AccessMode::AutoReview),
+        "default" | "normal" | "auto_review" => Ok(AccessMode::AutoReview),
         "full_access" => Ok(AccessMode::FullAccess),
         _ => Err(rusqlite::Error::FromSqlConversionFailure(
             index,

@@ -83,7 +83,7 @@ mod lifecycle_tests {
             .receiver(
                 false,
                 PublishTarget::Temp {},
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 crate::hub::HubRouteMode::Direct,
                 true,
                 false,
@@ -98,7 +98,7 @@ mod lifecycle_tests {
             .receiver(
                 false,
                 PublishTarget::Temp {},
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 crate::hub::HubRouteMode::Direct,
                 false,
                 true,
@@ -256,7 +256,7 @@ mod lifecycle_tests {
             .receiver(
                 false,
                 PublishTarget::Temp {},
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 crate::hub::HubRouteMode::Hub,
                 false,
                 false,

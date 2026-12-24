@@ -732,7 +732,7 @@ async fn refresh_retains_a_saved_valid_target_outside_the_recent_session_page() 
                 cwd: legacy_target_fields(&fixture.profile).2.clone(),
                 model: "unused-model".to_string(),
                 base_url: "http://127.0.0.1:9/v1".to_string(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -914,7 +914,7 @@ async fn saved_legacy_scope_keeps_canonical_chat_workspace_and_excludes_other_ch
             cwd: nested.clone(),
             model: "unused-model".to_string(),
             base_url: "http://127.0.0.1:9/v1".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             provider_connection: None,
         })
         .await
@@ -1335,7 +1335,7 @@ async fn changing_publication_mode_or_agent_permission_revokes_the_old_credentia
     let mut current = receipt.projection;
     for mode in [
         PublishMode::Agent {
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
         },
         PublishMode::Agent {
             access_mode: crate::config::AccessMode::FullAccess,

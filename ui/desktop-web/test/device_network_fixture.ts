@@ -5,7 +5,7 @@ export function deviceProjection(overrides: Partial<DeviceNetworkProjection> = {
     revision: "3", generation: "7", hub_url: "https://192.168.1.10:9471", device_id: "device-00",
     display_name: "Win00", local_hostname: "DESKTOP-00", enrollment: "active",
     receiver: { profile_id: "receiver-00", enabled: false, status: "stopped", target: { kind: "temp" },
-      access_mode: "default", model_mode: "hub", start_on_launch: false, keep_when_hidden: false,
+      access_mode: "auto_review", model_mode: "hub", start_on_launch: false, keep_when_hidden: false,
       bind_ip: null, port: null, endpoint: null, can_change: true, confirmed: false, reason: null },
     targets: [{ target: { kind: "temp" }, label: "Temp（一時作業用）" },
       { target: { kind: "project", project_id: "project-a", workspace_root: "C:/work/project-a" }, label: "プロジェクトA" }],

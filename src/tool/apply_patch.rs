@@ -494,7 +494,7 @@ fn apply_patch_mutation(
             expected_identity,
             ..
         } => {
-            let guarded = PathGuard::require_path(workspace, path, AccessKind::Edit)?;
+            let guarded = PathGuard::path_for_review(workspace, path, AccessKind::Edit)?;
             PathGuard::revalidate(&guarded)?;
             let identity = write_text_file_conditionally(
                 &guarded,
@@ -509,7 +509,7 @@ fn apply_patch_mutation(
             expected_identity,
             ..
         } => {
-            let guarded = PathGuard::require_path(workspace, path, AccessKind::Edit)?;
+            let guarded = PathGuard::path_for_review(workspace, path, AccessKind::Edit)?;
             PathGuard::revalidate(&guarded)?;
             delete_file_conditionally(&guarded, expected_identity)?;
             Ok(CommittedFileState::Absent)
@@ -809,7 +809,7 @@ fn restore_file_state(
     committed_state: &CommittedFileState,
     workspace: &crate::workspace::Workspace,
 ) -> Result<(), ToolError> {
-    let guarded = PathGuard::require_path(workspace, path, AccessKind::Edit)?;
+    let guarded = PathGuard::path_for_review(workspace, path, AccessKind::Edit)?;
     PathGuard::revalidate(&guarded)?;
     let unchanged = match committed_state {
         CommittedFileState::Present(identity) => crate::edit::EditSafety::default()
@@ -931,7 +931,7 @@ async fn classify_patch_operations_before_side_effects(
                     operation
                 ));
                 saw_non_update = true;
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 validate_patch_formatter_plan_target(
                     formatter_plan,
                     Some(&guarded.absolute),
@@ -970,10 +970,12 @@ async fn classify_patch_operations_before_side_effects(
                     operation
                 ));
                 saw_update = true;
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 let move_guard = move_to
                     .as_ref()
-                    .map(|target| PathGuard::require_path(ctx.workspace, target, AccessKind::Edit))
+                    .map(|target| {
+                        PathGuard::path_for_review(ctx.workspace, target, AccessKind::Edit)
+                    })
                     .transpose()?;
                 let source_path = guarded.absolute.clone();
                 let destination = move_guard
@@ -1027,7 +1029,7 @@ async fn classify_patch_operations_before_side_effects(
                 ));
                 saw_non_update = true;
                 validate_patch_formatter_plan_target(formatter_plan, None, "delete")?;
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 let (original, identity) = read_text_file_with_identity(
                     &guarded,
                     ctx.config.file_guard.max_inline_read_bytes,
@@ -1129,7 +1131,7 @@ fn build_patch_permission_admission(
     for operation in operations {
         match operation {
             PatchOperation::Add { path, .. } => {
-                let guarded = PathGuard::require_path(workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(workspace, path, AccessKind::Edit)?;
                 extend_patch_permission_admission(
                     &mut admission,
                     config,
@@ -1144,10 +1146,10 @@ fn build_patch_permission_admission(
                 push_patch_formatter_plan(&mut admission, formatter_plan);
             }
             PatchOperation::Update { path, move_to, .. } => {
-                let guarded = PathGuard::require_path(workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(workspace, path, AccessKind::Edit)?;
                 let move_guard = move_to
                     .as_ref()
-                    .map(|target| PathGuard::require_path(workspace, target, AccessKind::Edit))
+                    .map(|target| PathGuard::path_for_review(workspace, target, AccessKind::Edit))
                     .transpose()?;
                 let move_or_rename = move_guard
                     .as_ref()
@@ -1172,7 +1174,7 @@ fn build_patch_permission_admission(
                 push_patch_formatter_plan(&mut admission, formatter_plan);
             }
             PatchOperation::Delete { path } => {
-                let guarded = PathGuard::require_path(workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(workspace, path, AccessKind::Edit)?;
                 extend_patch_permission_admission(
                     &mut admission,
                     config,
@@ -1218,14 +1220,15 @@ fn apply_patch_tool_invocation_lock_paths(
     for operation in operations {
         match operation {
             PatchOperation::Add { path, .. } | PatchOperation::Delete { path } => {
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 paths.push(guarded.absolute);
             }
             PatchOperation::Update { path, move_to, .. } => {
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 paths.push(guarded.absolute);
                 if let Some(target) = move_to {
-                    let target = PathGuard::require_path(ctx.workspace, target, AccessKind::Edit)?;
+                    let target =
+                        PathGuard::path_for_review(ctx.workspace, target, AccessKind::Edit)?;
                     paths.push(target.absolute);
                 }
             }
@@ -1256,7 +1259,13 @@ fn extend_patch_permission_admission(
     if let Some(target) = move_guard {
         push_unique_path(&mut admission.targets, target.absolute.clone());
     }
-    admission.outside_workspace |= edit_request_is_outside_workspace(guarded, move_guard);
+    if edit_request_is_outside_workspace(guarded, move_guard) {
+        admission.outside_workspace = true;
+        push_unique_risk(
+            &mut admission.risks,
+            crate::tool::PermissionRisk::ExternalMutation,
+        );
+    }
     for risk in edit_request_risks(
         config,
         workspace,
@@ -1352,7 +1361,7 @@ fn validate_apply_patch_participant_ownership(
     for operation in operations {
         match operation {
             PatchOperation::Add { path, .. } => {
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 claim_apply_patch_participant(
                     &mut owned_participants,
                     guarded.absolute.as_path(),
@@ -1360,14 +1369,15 @@ fn validate_apply_patch_participant_ownership(
                 )?;
             }
             PatchOperation::Update { path, move_to, .. } => {
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 claim_apply_patch_participant(
                     &mut owned_participants,
                     guarded.absolute.as_path(),
                     "update source",
                 )?;
                 if let Some(target) = move_to {
-                    let target = PathGuard::require_path(ctx.workspace, target, AccessKind::Edit)?;
+                    let target =
+                        PathGuard::path_for_review(ctx.workspace, target, AccessKind::Edit)?;
                     if target.absolute != guarded.absolute {
                         claim_apply_patch_participant(
                             &mut owned_participants,
@@ -1378,7 +1388,7 @@ fn validate_apply_patch_participant_ownership(
                 }
             }
             PatchOperation::Delete { path } => {
-                let guarded = PathGuard::require_path(ctx.workspace, path, AccessKind::Edit)?;
+                let guarded = PathGuard::path_for_review(ctx.workspace, path, AccessKind::Edit)?;
                 claim_apply_patch_participant(
                     &mut owned_participants,
                     guarded.absolute.as_path(),
@@ -1568,7 +1578,7 @@ mod tests {
         workspace: &Workspace,
         target: &camino::Utf8Path,
     ) -> ToolFormatterPlan {
-        let guarded = PathGuard::require_path(workspace, target, AccessKind::Edit)
+        let guarded = PathGuard::path_for_review(workspace, target, AccessKind::Edit)
             .expect("guard formatter target");
         ToolFormatterPlan::resolve(config, workspace, &guarded)
             .expect("resolve formatter plan")
@@ -1687,7 +1697,7 @@ mod tests {
                 cwd: root.clone(),
                 model: "model".to_string(),
                 base_url: "http://localhost:1234".to_string(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -1865,7 +1875,7 @@ mod tests {
                 cwd: root.clone(),
                 model: "model".into(),
                 base_url: "http://localhost:1234".into(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -2127,13 +2137,9 @@ mod tests {
         .expect_err("operation and formatter plan targets must remain aligned");
         validate_patch_formatter_plan_target(Some(formatter_plan), None, "delete")
             .expect_err("delete operations cannot retain formatter plans");
-        let decisions = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ]
-        .map(|mode| access_mode_allows_permission(mode, &request));
-        assert_eq!(decisions, [false, false, true]);
+        let decisions = [AccessMode::AutoReview, AccessMode::FullAccess]
+            .map(|mode| access_mode_allows_permission(mode, &request));
+        assert_eq!(decisions, [false, true]);
         assert!(admission.outside_workspace);
         assert!(
             admission
@@ -2170,13 +2176,9 @@ mod tests {
             agent_path: None,
             agent_task_name: None,
         };
-        let decisions = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ]
-        .map(|mode| access_mode_allows_permission(mode, &risky_request));
-        assert_eq!(decisions, [false, false, true]);
+        let decisions = [AccessMode::AutoReview, AccessMode::FullAccess]
+            .map(|mode| access_mode_allows_permission(mode, &risky_request));
+        assert_eq!(decisions, [false, true]);
 
         #[cfg(windows)]
         {
@@ -2206,13 +2208,9 @@ mod tests {
                 agent_task_name: None,
             };
             assert_eq!(
-                [
-                    AccessMode::Default,
-                    AccessMode::AutoReview,
-                    AccessMode::FullAccess,
-                ]
-                .map(|mode| access_mode_allows_permission(mode, &outside_request)),
-                [false, false, true]
+                [AccessMode::AutoReview, AccessMode::FullAccess,]
+                    .map(|mode| access_mode_allows_permission(mode, &outside_request)),
+                [false, true]
             );
         }
 
@@ -2389,7 +2387,7 @@ mod tests {
     }
 
     #[test]
-    fn full_access_permission_does_not_bypass_typed_patch_authority_or_no_clobber() {
+    fn full_access_admits_external_patches_without_bypassing_no_clobber() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root =
             Utf8PathBuf::from_path_buf(temp.path().join("workspace")).expect("utf8 workspace");
@@ -2417,8 +2415,13 @@ mod tests {
             path: outside,
             contents: "agent".to_string(),
         }];
-        build_patch_permission_admission(&config, &workspace, &outside_patch)
-            .expect_err("Full Access cannot widen a typed patch's configured roots");
+        let plan = build_patch_permission_admission(&config, &workspace, &outside_patch)
+            .expect("full access permits external edits");
+        assert!(plan.outside_workspace);
+        assert!(
+            plan.risks
+                .contains(&crate::tool::PermissionRisk::ExternalMutation)
+        );
 
         let existing = root.join("existing.txt");
         std::fs::write(&existing, "alpha").expect("seed existing file");

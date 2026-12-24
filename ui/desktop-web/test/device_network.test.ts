@@ -84,7 +84,7 @@ test("saved receiver consent permits same-authority restart and never grants cha
   assert.equal(deviceCanReceive(local, true), true);
   editDeviceNetworkField(local, "access", "full_access", false);
   assert.equal(deviceCanReceive(local, true), false);
-  editDeviceNetworkField(local, "access", "default", false);
+  editDeviceNetworkField(local, "access", "auto_review", false);
   assert.equal(deviceCanReceive(local, true), true);
   editDeviceNetworkField(local, "model", "direct", false);
   assert.equal(deviceCanReceive(local, true), false);

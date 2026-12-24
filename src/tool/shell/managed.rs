@@ -639,7 +639,7 @@ impl Tool for ShellStartTool {
                 ));
             }
         };
-        let input: ShellInput = serde_json::from_value(raw)?;
+        let input = ShellInput::parse(raw, &ctx)?;
         let owner = Owner::from_context(&ctx)?;
         let timeout_ms = input.timeout_ms;
         if timeout_ms.is_some_and(|timeout| {

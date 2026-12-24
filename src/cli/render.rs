@@ -707,7 +707,7 @@ fn renderer_fixture_session_record(title: &str) -> SessionRecord {
         created_at_ms: 1,
         updated_at_ms: 3,
         completed_at_ms: Some(3),
-        access_mode: crate::config::AccessMode::Default,
+        access_mode: crate::config::AccessMode::AutoReview,
         model_parameters: crate::session::SessionModelParameters::default(),
         provider_connection: None,
         session_settings_revision: 0,

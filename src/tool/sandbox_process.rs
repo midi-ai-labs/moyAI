@@ -139,6 +139,13 @@ pub(crate) fn execute_brokered(
 }
 
 #[cfg(windows)]
+pub(crate) fn release_labels(
+    owner: Option<(&str, &camino::Utf8Path)>,
+) -> Result<Vec<camino::Utf8PathBuf>, SandboxExecutionError> {
+    windows::brokered::integrity::release(owner)
+}
+
+#[cfg(windows)]
 mod windows {
     pub(super) mod brokered;
     use std::ffi::{OsStr, c_void};
@@ -193,8 +200,8 @@ mod windows {
         CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
         CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
         GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList,
-        PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-        UpdateProcThreadAttribute, WaitForSingleObject,
+        PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
     use super::{
@@ -234,10 +241,10 @@ mod windows {
     }
 
     impl ProcessObjectSecurity {
-        fn system_only() -> Result<Self, SandboxExecutionError> {
+        fn new(process_query_sid: Option<&LocalSid>) -> Result<Self, SandboxExecutionError> {
             let mut system = system_sid()?;
-            let entry = EXPLICIT_ACCESS_W {
-                grfAccessPermissions: GENERIC_ALL,
+            let allow = |sid, mask| EXPLICIT_ACCESS_W {
+                grfAccessPermissions: mask,
                 grfAccessMode: GRANT_ACCESS,
                 grfInheritance: 0,
                 Trustee: TRUSTEE_W {
@@ -245,11 +252,22 @@ mod windows {
                     MultipleTrusteeOperation: 0,
                     TrusteeForm: TRUSTEE_IS_SID,
                     TrusteeType: TRUSTEE_IS_UNKNOWN,
-                    ptstrName: system.as_mut_ptr().cast(),
+                    ptstrName: sid,
                 },
             };
+            let mut entries = vec![allow(system.as_mut_ptr().cast(), GENERIC_ALL)];
+            if let Some(sid) = process_query_sid {
+                entries.push(allow(sid.raw().cast(), PROCESS_QUERY_INFORMATION));
+            }
             let mut dacl = null_mut();
-            let status = unsafe { SetEntriesInAclW(1, &entry, null_mut(), &mut dacl) };
+            let status = unsafe {
+                SetEntriesInAclW(
+                    entries.len() as u32,
+                    entries.as_ptr(),
+                    null_mut(),
+                    &mut dacl,
+                )
+            };
             if status != ERROR_SUCCESS {
                 return Err(SandboxExecutionError::Initialization(format!(
                     "failed to build sandbox process-object DACL with {status}"
@@ -677,6 +695,13 @@ mod windows {
         }
         let mut roots = Vec::with_capacity(profile.writable_roots.len());
         for root in &profile.writable_roots {
+            if !is_fixed_local_windows_path(&root.requested)
+                || !canonical_windows_path_is_local(&root.canonical)
+            {
+                return Err(SandboxExecutionError::InvalidProfile(
+                    "sandbox requires a local writable root".into(),
+                ));
+            }
             let handle = open_verified_acl_path(root)?;
             let sid = LocalSid::from_string(&capability_sid_for_root(root))?;
             let is_effect_temp = profile.effect_temp_directory.as_ref() == Some(root);
@@ -714,8 +739,8 @@ mod windows {
             }
             protected_handles.push(handle);
         }
-        let audit_handles =
-            apply_world_writable_capability_denies(cwd, environment, &roots, cancel)?;
+        let _ = (cwd, environment, cancel);
+        let audit_handles = Vec::new();
         Ok(PreparedSandbox {
             roots,
             _protected_handles: protected_handles,
@@ -1512,21 +1537,21 @@ mod windows {
             )));
         }
         let new_dacl = LocalAcl(new_dacl);
-        let status = unsafe {
-            SetSecurityInfo(
-                handle,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                new_dacl.0,
-                null_mut(),
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(SandboxExecutionError::Initialization(format!(
-                "SetSecurityInfo failed for `{path}` with {status}"
-            )));
+        // Propagation by SetSecurityInfo could modify an outside hard link
+        // before a descendant has been opened and checked as the caller.
+        let mut sd: SECURITY_DESCRIPTOR = unsafe { zeroed() };
+        let raw = (&mut sd as *mut SECURITY_DESCRIPTOR).cast();
+        if unsafe { InitializeSecurityDescriptor(raw, 1) } == 0
+            || unsafe { SetSecurityDescriptorDacl(raw, 1, new_dacl.0, 0) } == 0
+            || unsafe {
+                windows_sys::Win32::Security::SetKernelObjectSecurity(
+                    handle,
+                    DACL_SECURITY_INFORMATION,
+                    raw,
+                )
+            } == 0
+        {
+            return Err(brokered::win32("apply capability to pinned object"));
         }
         drop(descriptor);
         Ok(())
@@ -1927,6 +1952,7 @@ mod windows {
         request: SandboxedProcessRequest,
         started: Option<super::ProcessStarted>,
         desktop_name: &str,
+        owner_sid: &str,
         caller: HANDLE,
     ) -> Result<SandboxedProcessOutput, SandboxExecutionError> {
         let (child_stdin, parent_stdin) = create_pipe_pair("stdin")?;
@@ -1955,9 +1981,13 @@ mod windows {
         let cwd = to_wide(request.cwd.as_str());
         let environment = environment_block(&request.environment);
         let mut process_info: PROCESS_INFORMATION = unsafe { zeroed() };
-        let mut object_security = ProcessObjectSecurity::system_only()?;
-        let mut process_security = object_security.attributes();
-        let mut thread_security = object_security.attributes();
+        // Windows PowerShell 5.1 queries its own process during startup. Only this
+        // execution has the fresh owner SID, even when two runs share a workspace.
+        let owner = LocalSid::from_string(owner_sid)?;
+        let mut process_descriptor = ProcessObjectSecurity::new(Some(&owner))?;
+        let mut thread_descriptor = ProcessObjectSecurity::new(None)?;
+        let mut process_security = process_descriptor.attributes();
+        let mut thread_security = thread_descriptor.attributes();
         let mut creation_flags = CREATE_UNICODE_ENVIRONMENT
             | EXTENDED_STARTUPINFO_PRESENT
             | CREATE_SUSPENDED
@@ -3145,7 +3175,7 @@ mod integration_tests {
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
             ProcessSandboxPlan::for_access_mode_with_config(
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 &workspace,
                 &config,
             )
@@ -3280,7 +3310,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -3592,7 +3622,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -3747,7 +3777,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -3812,7 +3842,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -3914,7 +3944,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -3975,7 +4005,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4049,7 +4079,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4093,6 +4123,15 @@ mod integration_tests {
 
     #[tokio::test]
     async fn separate_workspace_child_cannot_open_victim_process_with_injection_rights() {
+        check_process_isolation(false).await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_executions_in_one_workspace_cannot_query_each_other() {
+        check_process_isolation(true).await;
+    }
+
+    async fn check_process_isolation(shared_workspace: bool) {
         std::fs::create_dir_all("target").expect("target directory");
         let fixture = tempfile::Builder::new()
             .prefix("moyai-sandbox-process-dacl-")
@@ -4101,7 +4140,11 @@ mod integration_tests {
         let fixture =
             Utf8PathBuf::from_path_buf(fixture.path().to_path_buf()).expect("utf8 fixture");
         let victim_root = fixture.join("victim");
-        let attacker_root = fixture.join("attacker");
+        let attacker_root = if shared_workspace {
+            victim_root.clone()
+        } else {
+            fixture.join("attacker")
+        };
         std::fs::create_dir_all(&victim_root).expect("victim workspace");
         std::fs::create_dir_all(&attacker_root).expect("attacker workspace");
         let config = ResolvedConfig::default();
@@ -4110,13 +4153,13 @@ mod integration_tests {
         let attacker_workspace = WorkspaceDiscovery::discover_fixed_root(&attacker_root, &config)
             .expect("attacker workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(victim_profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &victim_workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &victim_workspace)
                 .expect("victim sandbox profile")
         else {
             panic!("default must resolve workspace-write");
         };
         let ProcessSandboxPlan::WorkspaceWrite(attacker_profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &attacker_workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &attacker_workspace)
                 .expect("attacker sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4169,21 +4212,41 @@ mod integration_tests {
             let _ = tokio::time::timeout(Duration::from_secs(10), victim).await;
             panic!("victim process must publish a readable numeric PID");
         };
-        let attacker_script = format!(
-            concat!(
-                "Add-Type -TypeDefinition @'\n",
-                "using System; using System.Runtime.InteropServices; ",
-                "public static class Native {{ ",
-                "[DllImport(\"kernel32.dll\", SetLastError=true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid); ",
-                "[DllImport(\"kernel32.dll\")] public static extern bool CloseHandle(IntPtr handle); }}\n",
-                "'@; ",
-                "$control=[Native]::OpenProcess(0x1F0FFF,$false,{}); ",
-                "if ($control -eq [IntPtr]::Zero) {{ Write-Output control-blocked }} else {{ [Native]::CloseHandle($control) | Out-Null; Write-Output control-opened }}; ",
-                "$read=[Native]::OpenProcess(0x410,$false,{}); ",
-                "if ($read -eq [IntPtr]::Zero) {{ Write-Output read-blocked }} else {{ [Native]::CloseHandle($read) | Out-Null; Write-Output read-opened }}"
-            ),
-            victim_pid, victim_pid
-        );
+        // Request each right independently. Refusal of a combined mask says
+        // nothing about an individual right. Never use any returned handle.
+        let attacker_script = format!("$other = {victim_pid}\n")
+            + r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ProcessAccess {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    public static int Check(uint pid, uint mask) {
+        IntPtr h = OpenProcess(mask, false, pid);
+        if (h == IntPtr.Zero) return Marshal.GetLastWin32Error();
+        CloseHandle(h);
+        return 0;
+    }
+}
+'@
+foreach ($mask in 0x400, 0x1000) {
+    $result = [ProcessAccess]::Check($other, $mask)
+    if ($result -ne 5) { throw "other process query $mask returned $result" }
+}
+$result = [ProcessAccess]::Check($PID, 0x0400)
+if ($result -ne 0) { throw "own process query 0x0400 returned $result" }
+foreach ($mask in 0x10, 0x20, 0x08, 0x01, 0x40, 0x410, 0x1F0FFF) {
+    foreach ($target in $PID, $other) {
+        $result = [ProcessAccess]::Check($target, $mask)
+        if ($result -ne 5) { throw "process $target access $mask returned $result" }
+    }
+}
+Write-Output 'isolated'
+"#;
         let attacker = execute_workspace_write(
             attacker_profile,
             SandboxedProcessRequest {
@@ -4214,14 +4277,19 @@ mod integration_tests {
         let attacker = attacker.expect("attacker sandbox execution");
 
         assert!(victim_result.cancelled);
-        assert!(
-            String::from_utf8_lossy(&attacker.stdout.bytes).contains("control-blocked")
-                && String::from_utf8_lossy(&attacker.stdout.bytes).contains("read-blocked"),
+        assert!(victim_result.cleanup_errors.is_empty());
+        assert!(attacker.cleanup_errors.is_empty());
+        assert_eq!(
+            attacker.exit_code,
+            Some(0),
             "stdout={} stderr={}",
             String::from_utf8_lossy(&attacker.stdout.bytes),
             String::from_utf8_lossy(&attacker.stderr.bytes)
         );
-        assert!(!String::from_utf8_lossy(&attacker.stdout.bytes).contains("opened"));
+        assert_eq!(
+            String::from_utf8_lossy(&attacker.stdout.bytes).trim(),
+            "isolated"
+        );
     }
 
     #[tokio::test]
@@ -4252,7 +4320,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4320,7 +4388,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4399,7 +4467,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4466,7 +4534,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4523,7 +4591,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4630,7 +4698,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");
@@ -4704,7 +4772,7 @@ mod integration_tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let ProcessSandboxPlan::WorkspaceWrite(profile) =
-            ProcessSandboxPlan::for_access_mode(AccessMode::Default, &workspace)
+            ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
                 .expect("sandbox profile")
         else {
             panic!("default must resolve workspace-write");

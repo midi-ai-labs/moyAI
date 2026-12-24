@@ -37,12 +37,6 @@ function shellTools() {
         workdir: { type: "string" },
         timeout_ms: { type: "integer" },
         description: { type: "string" },
-        sandbox_permissions: {
-          type: "string",
-          enum: ["use_default", "require_escalated"],
-          description: "Select the reviewed process admission.",
-        },
-        justification: { type: "string" },
       },
     },
   }];
@@ -98,7 +92,7 @@ function continuation(call,result=output){return taskRequest([userMessage(TASK_P
   {type:"function_call_output",call_id:call.call_id,output:result}]);}
 test("TEMP write provider returns one use_default call then holds the successful continuation",async context=>{
   const provider=await startScriptedProvider({script:script(),responseBehavior:"hold_until_release"});context.after(()=>provider.close());
-  const call=await restrictedCall(provider);assert.deepEqual(JSON.parse(call.arguments),{command:COMMAND,sandbox_permissions:"use_default"});
+  const call=await restrictedCall(provider);assert.deepEqual(JSON.parse(call.arguments),{command:COMMAND});
   const pending=post(provider,continuation(call));await waitFor(()=>provider.requestLedger.at(-1)?.response_phase==="held");
   assert.equal(provider.requestLedger.at(-1).contract.role,"temp_continuation");
   assert.equal(provider.requestLedger.at(-1).contract.role_evidence.restricted_output.pass,true);
@@ -112,7 +106,7 @@ test("TEMP write provider rejects failed output, command drift and elevation",as
   for(const mutation of [body=>body.input[2].output=output.replace('Exit code: 0','Exit code: 1'),
     body=>body.input[2].output+='\nSandbox note: retry',body=>body.input[2].call_id="wrong",
     body=>body.input[1].arguments=JSON.stringify({command:COMMAND,sandbox_permissions:"require_escalated"}),
-    body=>body.input[1].arguments=JSON.stringify({command:COMMAND+' --basetemp=.',sandbox_permissions:"use_default"})]){
+    body=>body.input[1].arguments=JSON.stringify({command:COMMAND+' --basetemp=.'})]){
     const provider=await startScriptedProvider({script:script()});context.after(()=>provider.close());
     const body=continuation(await restrictedCall(provider));mutation(body);
     const response=await post(provider,body);assert.equal(response.status,422);await response.text();

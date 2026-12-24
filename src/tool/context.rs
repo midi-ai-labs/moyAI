@@ -1,3 +1,4 @@
+mod decisions;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -460,142 +461,145 @@ impl<'a> ToolContext<'a> {
         };
 
         let access_mode = self.current_permission_access_mode().await?;
-        if access_mode_allows_permission(access_mode, &request) {
-            let sandbox_plan = process_sandbox_plan_for_admission(
-                request.access,
-                access_mode,
-                self.workspace,
-                self.config,
-            )?;
+        let mut sandbox_plan = process_sandbox_plan_for_admission(
+            request.access,
+            access_mode,
+            self.workspace,
+            self.config,
+        )?;
+        if access_mode == AccessMode::FullAccess {
             return self.accept_tool_effect(sandbox_plan, None);
         }
-
-        if request.access == AccessKind::Shell {
-            request.details.push(
-                "execution boundary: approval grants this process effect elevation outside the workspace-write OS sandbox"
-                    .to_string(),
-            );
-        }
-
         let mut human_review_lease = None;
-        if access_mode == AccessMode::AutoReview {
-            let evidence = match &guardian_evidence {
-                PermissionGuardianEvidenceState::Complete(evidence) => evidence,
-                PermissionGuardianEvidenceState::Incomplete { reason } => {
-                    return self.fail_unfenced_auto_review(format!(
-                        "automatic permission admission cannot establish a durable retry fence because action evidence is incomplete: {reason}"
-                    ));
+        use crate::storage::PermissionRetryFenceOutcome as Fence;
+        use crate::tool::permission_guardian::{
+            PermissionGuardianError as ReviewError, PermissionGuardianEvidence as Evidence,
+        };
+        let evidence = match &guardian_evidence {
+            PermissionGuardianEvidenceState::Complete(evidence) => evidence,
+            PermissionGuardianEvidenceState::Incomplete { .. } => {
+                return self.defer_action(
+                    &request,
+                    &ulid::Ulid::new().to_string(),
+                    "操作の範囲を確かめられません。",
+                    false,
+                );
+            }
+        };
+        let call = self
+            .permission_guardian
+            .as_deref()
+            .and_then(PermissionGuardian::committed_request);
+        let key = decisions::identity(&request, evidence, &self.workspace.root, call)?;
+        let repeated = self.run_control.repeated_request(&key);
+        let policy = decisions::must_defer(&request);
+        let can_grant = policy.is_none() || matches!(evidence, Evidence::FileExport { .. });
+        if can_grant && !self.agent.is_some_and(|agent| agent.is_sub_agent()) {
+            let session = self.session.session.id;
+            if let Some(id) = self.run_control.take_permission_grant(session, &key) {
+                self.run_mutation_fence.assert_owned().await?;
+                if self
+                    .services
+                    .store
+                    .session_repo()
+                    .consume_deferred_permission(session, &id, &key)?
+                {
+                    self.run_control.permission_progress();
+                    decisions::reviewed_network(&mut sandbox_plan, &request);
+                    return self.accept_tool_effect(sandbox_plan, None);
                 }
-            };
+                return self
+                    .decline_permission("許可の対象が変わりました。実行していません。".into());
+            }
+        }
+        if repeated {
+            request
+                .details
+                .push("同じ操作を続けて3回求めています。".into());
+        } else if let Some(reason) = policy {
+            return self.defer_action(&request, &key, reason, can_grant);
+        } else if decisions::local(&request) {
+            return self.accept_tool_effect(sandbox_plan, None);
+        } else {
             let decision = match self.permission_guardian.as_deref_mut() {
                 Some(guardian) => guardian.review(&request, evidence).await,
                 None => {
-                    return self.fail_unfenced_auto_review(
-                        "automatic permission admission cannot establish a durable retry fence because the Guardian is unavailable"
-                            .to_string(),
+                    return self.defer_action(
+                        &request,
+                        &key,
+                        "代理承認の回答を得られませんでした。",
+                        can_grant,
                     );
                 }
             };
-            if self.run_control.is_cancelled() {
-                if let Some(lease) = self
-                    .permission_guardian
-                    .as_deref_mut()
-                    .and_then(PermissionGuardian::take_retry_lease)
-                {
+            let lease = self
+                .permission_guardian
+                .as_deref_mut()
+                .and_then(PermissionGuardian::take_retry_lease);
+            if self.run_control.is_cancelled() || matches!(decision, Err(ReviewError::Cancelled)) {
+                if let Some(lease) = lease {
                     self.require_owned_review_transition(lease.release())?;
+                }
+                if matches!(decision, Err(ReviewError::Cancelled))
+                    && !self.run_control.is_cancelled()
+                {
+                    self.run_control
+                        .interrupt(crate::protocol::TurnInterruptionCause::AgentInterrupted);
                 }
                 return Err(ToolError::RunInterrupted);
             }
-            let decision = decision.map(|assessment| {
-                (
-                    assessment.decision(),
-                    assessment.risk_level,
-                    assessment.rationale,
-                )
-            });
-            let (reason, fence_outcome) = match decision {
-                Ok((PermissionGuardianDecision::Allow, _, _)) => {
-                    let Some(retry_lease) = self
-                        .permission_guardian
-                        .as_deref_mut()
-                        .and_then(PermissionGuardian::take_retry_lease)
-                    else {
-                        return self.fail_unfenced_auto_review(
-                            "automatic permission Guardian allowed an elevated effect without an owned retry-fence lease"
-                                .to_string(),
+            let (why, outcome, counted) = match decision {
+                Ok(assessment) if assessment.decision() == PermissionGuardianDecision::Allow => {
+                    let Some(lease) = lease else {
+                        return self.defer_action(
+                            &request,
+                            &key,
+                            "代理承認の記録を確認できませんでした。",
+                            false,
                         );
                     };
-                    return self.accept_tool_effect(
-                        approved_process_sandbox_plan(request.access),
-                        Some(retry_lease),
-                    );
+                    self.run_control.permission_progress();
+                    decisions::reviewed_network(&mut sandbox_plan, &request);
+                    return self.accept_tool_effect(sandbox_plan, Some(lease));
                 }
-                Ok((PermissionGuardianDecision::AskUser, risk_level, rationale)) => (
-                    format!(
-                        "{}。{rationale}",
-                        match risk_level {
-                            crate::tool::permission_guardian::PermissionRiskLevel::High =>
-                                "この操作は危険度が高いため、確認が必要です",
-                            _ => "この操作の危険度を判断できないため、確認が必要です",
-                        }
-                    ),
-                    crate::storage::PermissionRetryFenceOutcome::GuardianDenied,
+                Ok(_) => (decisions::reason(&request), Fence::GuardianDenied, true),
+                Err(ReviewError::RetryFenced(_)) => (
+                    "同じ操作は確認済みか、確認中です。",
+                    Fence::GuardianDenied,
+                    false,
                 ),
-                Ok((PermissionGuardianDecision::Deny, _, rationale)) => {
-                    return self.stop_permission_work(format!(
-                        "この操作は重大な危険があると判定されたため、実行せず停止しました。代理承認の判断: {rationale}。内容を確認して、次の指示を入力してください。"
-                    ));
-                }
-                Err(
-                    crate::tool::permission_guardian::PermissionGuardianError::UnfencedAdmission(
-                        reason,
-                    ),
-                ) => return self.fail_unfenced_auto_review(reason),
-                Err(crate::tool::permission_guardian::PermissionGuardianError::RetryFenced(_)) => {
-                    return self.stop_permission_work(
-                        "この依頼には未解決または拒否済みの承認があるため、別の方法では実行せず停止しました。承認の結果を確認し、続ける場合は次の指示を入力してください。".to_string(),
-                    );
-                }
-                Err(crate::tool::permission_guardian::PermissionGuardianError::Cancelled) => {
-                    self.run_control
-                        .interrupt(crate::protocol::TurnInterruptionCause::AgentInterrupted);
-                    return Err(ToolError::RunInterrupted);
-                }
-                Err(crate::tool::permission_guardian::PermissionGuardianError::Request(_)) => (
-                    "代理承認に使うAIに接続できないか、回答を受け取れませんでした。".to_string(),
-                    crate::storage::PermissionRetryFenceOutcome::GuardianError,
+                Err(ReviewError::TotalDeadline { .. }) => (
+                    "代理承認の応答が間に合いませんでした。",
+                    Fence::DeadlineExceeded,
+                    false,
                 ),
-                Err(
-                    crate::tool::permission_guardian::PermissionGuardianError::InvalidDecision(_),
-                ) => (
-                    "代理承認に使うAIの回答から、操作の危険度を確認できませんでした。".to_string(),
-                    crate::storage::PermissionRetryFenceOutcome::InvalidDecision,
+                Err(ReviewError::InvalidDecision(_)) => (
+                    "代理承認の回答を確認できませんでした。",
+                    Fence::InvalidDecision,
+                    false,
                 ),
-                Err(crate::tool::permission_guardian::PermissionGuardianError::TotalDeadline {
-                    ..
-                }) => (
-                    "代理承認の待ち時間を超えたため、AIの判断を確認できませんでした。".to_string(),
-                    crate::storage::PermissionRetryFenceOutcome::DeadlineExceeded,
+                Err(_) => (
+                    "代理承認の回答を得られませんでした。",
+                    Fence::GuardianError,
+                    false,
                 ),
             };
-            let Some(lease) = self
-                .permission_guardian
-                .as_deref_mut()
-                .and_then(PermissionGuardian::take_retry_lease)
-            else {
-                return self.fail_unfenced_auto_review(
-                    "automatic permission handoff has no owned retry-fence lease".to_string(),
-                );
-            };
+            if !counted || !self.run_control.denied_by_guardian() {
+                if let Some(lease) = lease {
+                    self.require_owned_review_transition(lease.mark_denied(outcome))?;
+                }
+                return self.defer_action(&request, &key, why, can_grant);
+            }
+            human_review_lease = lease.map(|l| (l, outcome));
             request
                 .details
-                .push(format!("代理承認からの確認: {reason}"));
-            request.details.push(
-                "この操作はまだ実行していません。内容を確認して許可するか、拒否してください。拒否すると処理を停止し、次の指示を待ちます。".to_string(),
-            );
-            human_review_lease = Some((lease, fence_outcome));
+                .push(format!("代理承認で続けて3回見送りました。{why}"));
         }
-
+        if !can_grant {
+            request.details.push(
+                "この操作は許可しても範囲を限定できません。別の進め方を伝えてください。".into(),
+            );
+        }
         let outcome = self
             .prompt
             .confirm_with_control_async(&request, &self.run_control)
@@ -605,28 +609,47 @@ impl<'a> ToolContext<'a> {
                 self.run_control.fail(message.clone());
                 ToolError::Message(message)
             })?;
+        let comment = self.run_control.finish_permission_card();
         match outcome {
             ConfirmationOutcome::Resolved(ToolApprovalDecision::Approved) => {
+                if !can_grant {
+                    return self.defer_action(
+                        &request,
+                        &key,
+                        "許可できる範囲を限定できません。",
+                        false,
+                    );
+                }
                 let lease = if let Some((lease, _)) = human_review_lease {
                     self.require_owned_review_transition(lease.mark_allowed_pending())?;
                     Some(lease)
                 } else {
                     None
                 };
-                self.accept_tool_effect(approved_process_sandbox_plan(request.access), lease)
+                decisions::reviewed_network(&mut sandbox_plan, &request);
+                self.services
+                    .store
+                    .session_repo()
+                    .resolve_card(self.session.session.id, &key)?;
+                self.accept_tool_effect(sandbox_plan, lease)
             }
-            ConfirmationOutcome::Resolved(ToolApprovalDecision::Denied { reason }) => {
+            ConfirmationOutcome::Resolved(ToolApprovalDecision::Denied { .. }) => {
                 if let Some((lease, fence_outcome)) = human_review_lease {
                     self.require_owned_review_transition(lease.mark_denied(fence_outcome))?;
-                    let result = self.decline_permission(format!(
-                        "操作が拒否されたため実行せず停止しました。別の方法で続行せず、次の指示を待ちます。{reason}"
-                    ));
-                    self.run_control
-                        .interrupt(crate::protocol::TurnInterruptionCause::ApprovalAborted);
-                    result
-                } else {
-                    self.decline_permission(reason)
                 }
+                if let Some(text) = comment {
+                    self.run_control.ask_again(key.clone());
+                    return self.defer_action(
+                        &request,
+                        &key,
+                        &format!("利用者からのコメント（実行は許可されていません）: {text}"),
+                        can_grant,
+                    );
+                }
+                let result = self.decline_permission("利用者が拒否したため停止しました。".into());
+                self.run_control
+                    .interrupt(crate::protocol::TurnInterruptionCause::ApprovalAborted);
+                result
             }
             ConfirmationOutcome::AbortRequested => {
                 if let Some((lease, _)) = human_review_lease {
@@ -674,12 +697,6 @@ impl<'a> ToolContext<'a> {
         }
     }
 
-    fn stop_permission_work(&self, reason: String) -> Result<ToolEffectAdmission, ToolError> {
-        let result = self.decline_permission(reason.clone());
-        self.run_control.fail(reason);
-        result
-    }
-
     fn accept_tool_effect(
         &self,
         sandbox_plan: ProcessSandboxPlan,
@@ -691,7 +708,7 @@ impl<'a> ToolContext<'a> {
         )
     }
 
-    fn decline_permission(&self, reason: String) -> Result<ToolEffectAdmission, ToolError> {
+    fn decline_permission<T>(&self, reason: String) -> Result<T, ToolError> {
         let settlement = self
             .run_control
             .begin_tool_settlement()
@@ -700,11 +717,6 @@ impl<'a> ToolContext<'a> {
             reason,
             settlement: Some(settlement),
         })
-    }
-
-    fn fail_unfenced_auto_review(&self, reason: String) -> Result<ToolEffectAdmission, ToolError> {
-        self.run_control.fail(reason.clone());
-        Err(ToolError::Message(reason))
     }
 
     async fn current_permission_access_mode(&self) -> Result<AccessMode, ToolError> {
@@ -745,21 +757,13 @@ fn process_sandbox_plan_for_admission(
     }
 }
 
-pub(crate) fn approved_process_sandbox_plan(access: AccessKind) -> ProcessSandboxPlan {
-    if access == AccessKind::Shell {
-        ProcessSandboxPlan::Unrestricted
-    } else {
-        ProcessSandboxPlan::NoProcess
-    }
-}
-
 pub fn access_mode_allows_permission(
     access_mode: AccessMode,
     request: &crate::tool::PermissionRequest,
 ) -> bool {
     match access_mode {
         AccessMode::FullAccess => true,
-        AccessMode::Default | AccessMode::AutoReview => workspace_boundary_allows(request),
+        AccessMode::AutoReview => workspace_boundary_allows(request),
     }
 }
 
@@ -891,7 +895,7 @@ mod tests {
                 cwd: data_dir,
                 model: "model".to_string(),
                 base_url: "http://localhost:1234".to_string(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -903,12 +907,12 @@ mod tests {
         access_mode: AccessMode,
     ) -> (ResolvedConfig, SessionContext, ToolServices) {
         let (store, session_id) = fence_test_session().await;
-        if access_mode != AccessMode::Default {
+        if access_mode != AccessMode::AutoReview {
             store
                 .session_repo()
                 .compare_and_set_root_session_access_mode(
                     session_id,
-                    AccessMode::Default,
+                    AccessMode::AutoReview,
                     access_mode,
                 )
                 .await
@@ -921,7 +925,7 @@ mod tests {
             .await
             .expect("session");
         let mut config = ResolvedConfig::default();
-        config.permissions.access_mode = AccessMode::Default;
+        config.permissions.access_mode = AccessMode::AutoReview;
         let workspace =
             crate::workspace::WorkspaceDiscovery::discover_fixed_root(&session.cwd, &config)
                 .expect("workspace");
@@ -961,16 +965,40 @@ mod tests {
     }
 
     #[test]
+    fn review94_only_timeout_and_presentation_may_change_for_same_shell_grant() {
+        let request = permission(AccessKind::Shell, vec![]);
+        let key = |command: &str, timeout: u32| {
+            let call = crate::llm::ModelToolCall {
+                call_id: "cmd".into(),
+                tool_name: "shell".into(),
+                arguments_json: serde_json::json!({"command":command,"timeout_ms":timeout})
+                    .to_string(),
+            };
+            decisions::identity(
+                &request,
+                &crate::tool::permission_guardian::PermissionGuardianEvidence::PermissionRequest,
+                camino::Utf8Path::new("C:/work"),
+                Some(&call),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            key("Get-Content data.csv", 2000),
+            key("Get-Content data.csv", 45000)
+        );
+        assert_ne!(
+            key("Get-Content data.csv", 2000),
+            key("Get-Content other.csv", 2000)
+        );
+    }
+
+    #[test]
     fn risk_free_shell_uses_workspace_sandbox_without_review_in_workspace_modes() {
         let request = permission(AccessKind::Shell, Vec::new());
 
-        let decisions = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ]
-        .map(|mode| access_mode_allows_permission(mode, &request));
-        assert_eq!(decisions, [true, true, true]);
+        let decisions = [AccessMode::AutoReview, AccessMode::FullAccess]
+            .map(|mode| access_mode_allows_permission(mode, &request));
+        assert_eq!(decisions, [true, true]);
     }
 
     #[test]
@@ -989,17 +1017,13 @@ mod tests {
     #[test]
     fn access_mode_policy_is_deterministic_for_risk_free_workspace_operations() {
         let cases = [
-            (AccessKind::List, [true, true, true]),
-            (AccessKind::Search, [true, true, true]),
-            (AccessKind::Read, [true, true, true]),
-            (AccessKind::Edit, [true, true, true]),
-            (AccessKind::Shell, [true, true, true]),
+            (AccessKind::List, [true, true]),
+            (AccessKind::Search, [true, true]),
+            (AccessKind::Read, [true, true]),
+            (AccessKind::Edit, [true, true]),
+            (AccessKind::Shell, [true, true]),
         ];
-        let modes = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ];
+        let modes = [AccessMode::AutoReview, AccessMode::FullAccess];
 
         for (access, expected) in cases {
             let request = permission(access, Vec::new());
@@ -1024,7 +1048,7 @@ mod tests {
         for risk in hard_risks {
             let request = permission(AccessKind::Shell, vec![risk]);
             assert!(!access_mode_allows_permission(
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 &request
             ));
             assert!(!access_mode_allows_permission(
@@ -1035,7 +1059,7 @@ mod tests {
         let mut outside = permission(AccessKind::Read, Vec::new());
         outside.outside_workspace = true;
         assert!(!access_mode_allows_permission(
-            AccessMode::Default,
+            AccessMode::AutoReview,
             &outside
         ));
         assert!(!access_mode_allows_permission(
@@ -1054,13 +1078,9 @@ mod tests {
             AccessKind::Read,
             vec![crate::tool::PermissionRisk::ConfiguredLocalService],
         );
-        let decisions = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ]
-        .map(|mode| access_mode_allows_permission(mode, &request));
-        assert_eq!(decisions, [false, false, true]);
+        let decisions = [AccessMode::AutoReview, AccessMode::FullAccess]
+            .map(|mode| access_mode_allows_permission(mode, &request));
+        assert_eq!(decisions, [false, true]);
     }
 
     #[test]
@@ -1069,14 +1089,10 @@ mod tests {
             AccessKind::Edit,
             vec![crate::tool::PermissionRisk::ProtectedWorkspaceAuthority],
         );
-        let decisions = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ]
-        .map(|mode| access_mode_allows_permission(mode, &request));
+        let decisions = [AccessMode::AutoReview, AccessMode::FullAccess]
+            .map(|mode| access_mode_allows_permission(mode, &request));
 
-        assert_eq!(decisions, [false, false, true]);
+        assert_eq!(decisions, [false, true]);
         assert!(access_mode_allows_permission(
             AccessMode::FullAccess,
             &permission(AccessKind::Edit, Vec::new())
@@ -1114,37 +1130,33 @@ mod tests {
 
     #[test]
     fn destructive_and_move_risks_expand_only_at_full_access() {
-        let modes = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ];
+        let modes = [AccessMode::AutoReview, AccessMode::FullAccess];
         for risk in [
             crate::tool::PermissionRisk::DestructiveDelete,
             crate::tool::PermissionRisk::MoveOrRename,
         ] {
             let request = permission(AccessKind::Edit, vec![risk]);
             let decisions = modes.map(|mode| access_mode_allows_permission(mode, &request));
-            assert_eq!(decisions, [false, false, true]);
+            assert_eq!(decisions, [false, true]);
         }
     }
 
     #[tokio::test]
     async fn permission_decision_reads_the_durable_root_mode_after_turn_admission() {
-        let (config, session, services) = permission_fixture(AccessMode::Default).await;
+        let (config, session, services) = permission_fixture(AccessMode::AutoReview).await;
         services
             .store
             .session_repo()
             .compare_and_set_root_session_access_mode(
                 session.session.id,
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 AccessMode::FullAccess,
             )
             .await
             .expect("live access update")
             .expect("matching access owner");
-        assert_eq!(config.permissions.access_mode, AccessMode::Default);
-        assert_eq!(session.session.access_mode, AccessMode::Default);
+        assert_eq!(config.permissions.access_mode, AccessMode::AutoReview);
+        assert_eq!(session.session.access_mode, AccessMode::AutoReview);
 
         let control = RunControl::new();
         let mut prompt = CountingPrompt::default();
@@ -1186,7 +1198,7 @@ mod tests {
             .compare_and_set_root_session_access_mode(
                 session.session.id,
                 AccessMode::FullAccess,
-                AccessMode::Default,
+                AccessMode::AutoReview,
             )
             .await
             .expect("live access downgrade")
@@ -1224,12 +1236,15 @@ mod tests {
             Err(ToolError::PermissionDenied { .. })
         ));
         drop(context);
-        assert_eq!(prompt.requests, 1);
+        assert_eq!(
+            prompt.requests, 0,
+            "missing review evidence cannot open a human prompt"
+        );
     }
 
     #[tokio::test]
     async fn live_mode_switch_changes_the_next_plan_but_not_an_admitted_effect() {
-        let (config, session, services) = permission_fixture(AccessMode::Default).await;
+        let (config, session, services) = permission_fixture(AccessMode::AutoReview).await;
         let control = RunControl::new();
         let mut prompt = CountingPrompt::default();
         let mut context = ToolContext {
@@ -1272,7 +1287,7 @@ mod tests {
             .session_repo()
             .compare_and_set_root_session_access_mode(
                 session.session.id,
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 AccessMode::FullAccess,
             )
             .await
@@ -1313,7 +1328,7 @@ mod tests {
         assert_eq!(
             process_sandbox_plan_for_admission(
                 AccessKind::Read,
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 &workspace,
                 &config,
             )
@@ -1323,7 +1338,7 @@ mod tests {
         assert!(
             process_sandbox_plan_for_admission(
                 AccessKind::Shell,
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 &workspace,
                 &config,
             )
@@ -1351,6 +1366,76 @@ mod tests {
             &workspace,
             &root.join("other.md")
         ));
+    }
+
+    #[tokio::test]
+    async fn v71_third_distinct_refusal_pauses_and_only_the_card_comment_is_sent_back() {
+        let (config, session, services) = permission_fixture(AccessMode::AutoReview).await;
+        let control = RunControl::new();
+        struct Reply(RunControl, usize);
+        impl ConfirmationPrompt for Reply {
+            fn confirm(
+                &mut self,
+                _: &crate::tool::PermissionRequest,
+            ) -> Result<ReviewDecision, crate::error::CliPromptError> {
+                self.1 += 1;
+                self.0
+                    .answer_with_comment("目的を説明してください。".into());
+                Ok(ReviewDecision::Denied)
+            }
+        }
+        let mut prompt = Reply(control.clone(), 0);
+        let mut guardian = FixedGuardian {
+            outcome: FixedGuardianOutcome::Deny,
+            requests: 0,
+        };
+        for name in ["one", "two", "three", "three"] {
+            let mut ctx = ToolContext {
+                session: &session,
+                workspace: &session.workspace,
+                config: &config,
+                tool_call_id: ToolCallId::new(),
+                cancel: control.token(),
+                run_control: control.clone(),
+                run_mutation_fence: RunMutationFence::new(
+                    services.store.session_repo(),
+                    session.session.id,
+                    AdmissionId::new(),
+                    TurnId::new(),
+                    control.clone(),
+                ),
+                prompt: &mut prompt,
+                services: &services,
+                agent: None,
+                permission_guardian: Some(&mut guardian),
+            };
+            let result = ctx
+                .confirm_if_needed(
+                    AccessKind::Read,
+                    "read".into(),
+                    vec![session.session.cwd.join(name)],
+                    true,
+                    vec![],
+                )
+                .await;
+            let Err(ToolError::PermissionDenied { reason, .. }) = &result else {
+                panic!("expected a declined tool call")
+            };
+            assert_eq!(reason.contains("目的を説明してください。"), name == "three");
+            assert!(!reason.contains("critical danger"));
+            assert!(!control.is_cancelled());
+        }
+        assert_eq!(guardian.requests, 3);
+        assert_eq!(prompt.1, 2);
+        assert_eq!(
+            services
+                .store
+                .session_repo()
+                .deferred_permissions(session.session.id)
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[tokio::test]
@@ -1397,16 +1482,15 @@ mod tests {
                 )
                 .await;
             drop(context);
-            match guardian.outcome {
-                FixedGuardianOutcome::Allow
-                | FixedGuardianOutcome::AskUser
-                | FixedGuardianOutcome::Fail => {
-                    assert!(matches!(result, Err(ToolError::Message(_))))
-                }
-                FixedGuardianOutcome::Deny => {
-                    assert!(matches!(result, Err(ToolError::PermissionDenied { .. })))
-                }
-            }
+            assert!(matches!(result, Err(ToolError::PermissionDenied { .. })));
+            let list = services
+                .store
+                .session_repo()
+                .deferred_permissions(session.session.id)
+                .unwrap();
+            assert_eq!(list.len(), 1);
+            assert!(!list[0].reason.contains("critical danger"));
+            assert!(!list[0].reason.contains("fixture transport failure"));
             assert_eq!(guardian.requests, 1);
             assert_eq!(prompt.requests, 0);
         }
@@ -1479,7 +1563,7 @@ mod tests {
                     request
                         .details
                         .iter()
-                        .any(|detail| detail.contains("代理承認からの確認"))
+                        .any(|detail| detail.contains("続けて3回見送り"))
                 );
                 match self.action {
                     "denied" => Ok(ReviewDecision::Denied),
@@ -1524,6 +1608,7 @@ mod tests {
         }
         for action in [
             "approved",
+            "automatic",
             "denied",
             "abort",
             "stop",
@@ -1574,10 +1659,17 @@ mod tests {
                 other => panic!("expected claim: {other:?}"),
             };
             let control = RunControl::new();
+            if action != "automatic" {
+                assert!(!control.denied_by_guardian());
+                assert!(!control.denied_by_guardian());
+            }
             let mut guardian = HandoffGuardian {
                 lease: Some(lease.clone()),
                 timeout: action == "timeout",
-                risk_level: if action == "unknown" {
+                risk_level: if action == "automatic" {
+                    lease.mark_allowed_pending().unwrap();
+                    PermissionRiskLevel::Low
+                } else if action == "unknown" {
                     PermissionRiskLevel::Unknown
                 } else {
                     PermissionRiskLevel::High
@@ -1619,15 +1711,21 @@ mod tests {
                 )
                 .await;
             drop(context);
-            assert_eq!(prompt.requests, 1, "{action}");
+            assert_eq!(
+                prompt.requests,
+                usize::from(!matches!(action, "automatic" | "timeout")),
+                "{action}"
+            );
             match action {
-                "approved" | "timeout" | "unknown" => {
+                "timeout" => assert!(matches!(result, Err(ToolError::PermissionDenied { .. }))),
+                "automatic" | "approved" | "unknown" => {
                     let admission = result.as_ref().unwrap();
                     assert!(matches!(
                         admission.sandbox_plan(),
-                        ProcessSandboxPlan::Unrestricted
+                        ProcessSandboxPlan::WorkspaceWrite(profile)
+                            if profile.network == crate::tool::os_sandbox::SandboxNetworkPolicy::Reviewed
                     ));
-                    admission.admit().expect("human-approved exact admission");
+                    admission.admit().expect("approved exact admission");
                     assert!(!control.is_cancelled());
                 }
                 "authority_changed" => assert!(matches!(
@@ -1649,7 +1747,7 @@ mod tests {
                 .permission_retry_fence_store()
                 .record(&key)
                 .unwrap();
-            if action == "denied" {
+            if matches!(action, "denied" | "timeout") {
                 assert_eq!(
                     stored.unwrap().state,
                     crate::storage::PermissionRetryFenceState::Denied
@@ -1664,61 +1762,6 @@ mod tests {
                 assert!(control.is_cancelled(), "{action}");
             }
         }
-    }
-
-    #[tokio::test]
-    async fn guardian_evidence_discloses_the_requested_sandbox_elevation() {
-        let (config, session, services) = permission_fixture(AccessMode::AutoReview).await;
-        let control = RunControl::new();
-        let mut prompt = CountingPrompt::default();
-        let mut guardian = CapturingAllowGuardian::default();
-        let mut context = ToolContext {
-            session: &session,
-            workspace: &session.workspace,
-            config: &config,
-            tool_call_id: ToolCallId::new(),
-            cancel: control.token(),
-            run_control: control.clone(),
-            run_mutation_fence: RunMutationFence::new(
-                services.store.session_repo(),
-                session.session.id,
-                AdmissionId::new(),
-                TurnId::new(),
-                control,
-            ),
-            prompt: &mut prompt,
-            services: &services,
-            agent: None,
-            permission_guardian: Some(&mut guardian),
-        };
-
-        let result = context
-            .confirm_if_needed_with_details(
-                AccessKind::Shell,
-                "run with explicitly requested elevation".to_string(),
-                vec!["Requested sandbox elevation: needs an exact external effect".to_string()],
-                Vec::new(),
-                true,
-                Vec::new(),
-            )
-            .await;
-        assert!(
-            matches!(result, Err(ToolError::Message(_))),
-            "a Guardian Allow without the mandatory durable lease must fail closed"
-        );
-        drop(context);
-        assert_eq!(prompt.requests, 0);
-        assert_eq!(guardian.requests.len(), 1);
-        assert!(guardian.requests[0].outside_workspace);
-        assert!(guardian.requests[0].risks.is_empty());
-        assert!(guardian.requests[0].details.iter().any(|detail| {
-            detail == "Requested sandbox elevation: needs an exact external effect"
-        }));
-        assert!(
-            guardian.requests[0].details.iter().any(|detail| {
-                detail.contains("elevation outside the workspace-write OS sandbox")
-            })
-        );
     }
 
     #[tokio::test]
@@ -1757,7 +1800,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(result, Err(ToolError::Message(_))),
+            matches!(result, Err(ToolError::PermissionDenied { .. })),
             "a non-process Allow also requires the same durable lease"
         );
         drop(context);
@@ -1814,11 +1857,8 @@ mod tests {
             .await;
         drop(context);
 
-        assert!(matches!(result, Err(ToolError::Message(_))));
-        assert!(
-            control.is_cancelled(),
-            "an unfenced AutoReview admission error must terminate the run"
-        );
+        assert!(matches!(result, Err(ToolError::PermissionDenied { .. })));
+        assert!(!control.is_cancelled());
         assert_eq!(guardian.requests, 0);
         assert_eq!(prompt.requests, 0);
     }

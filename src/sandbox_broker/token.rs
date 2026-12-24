@@ -752,18 +752,19 @@ fn set_default_dacl(token: HANDLE, caller_sid: &str, owner_sid: &str) -> Result<
     )
 }
 
-fn set_medium_integrity(token: HANDLE) -> Result<(), String> {
-    let sid = local_sid(MEDIUM_SID)?;
+fn set_low_integrity(token: HANDLE) -> Result<(), String> {
+    const LOW_SID: &str = "S-1-16-4096";
+    let sid = local_sid(LOW_SID)?;
     let sid_length = unsafe { windows_sys::Win32::Security::GetLengthSid(sid.0) };
     if sid_length == 0 {
-        return Err(win32_error("size medium integrity SID"));
+        return Err(win32_error("size low integrity SID"));
     }
     let header = size_of::<SID_AND_ATTRIBUTES>();
     let mut data = InformationBuffer::new(header + sid_length as usize);
     let embedded = unsafe { data.pointer_mut().cast::<u8>().add(header).cast() };
     check(
         unsafe { CopySid(sid_length, embedded, sid.0) },
-        "copy medium integrity SID",
+        "copy low integrity SID",
     )?;
     unsafe {
         data.pointer_mut()
@@ -775,10 +776,10 @@ fn set_medium_integrity(token: HANDLE) -> Result<(), String> {
     };
     check(
         unsafe { SetTokenInformation(token, 25, data.pointer(), data.bytes as u32) },
-        "lower broker token integrity to medium",
+        "lower broker token integrity to low",
     )?;
-    if integrity_sid(token)? != MEDIUM_SID {
-        return Err("broker token integrity did not become exactly medium".into());
+    if integrity_sid(token)? != LOW_SID {
+        return Err("broker token integrity did not become exactly low".into());
     }
     Ok(())
 }
@@ -1104,7 +1105,7 @@ pub fn mint_token(
         },
         "set broker caller session",
     )?;
-    set_medium_integrity(token.raw())?;
+    set_low_integrity(token.raw())?;
     set_default_dacl(token.raw(), &identity.user_sid, owner_sid)?;
     enable_only_change_notify(token.raw())?;
     let owner_data = information(token.raw(), 4)?;

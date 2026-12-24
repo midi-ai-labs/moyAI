@@ -882,7 +882,7 @@ mod tests {
         let mappings = ["alpha", "beta-disabled", "beta"].map(|id| EnvironmentMapping {
             environment_id: id.into(),
             directory: Utf8PathBuf::from(format!("C:/fixture/{id}")),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             allowed_child_environments: vec![],
         });
         let mut settings = SharedSettings {

@@ -47,7 +47,7 @@ fn oversized_template_settings_preserve_the_saved_and_effective_configuration() 
             id: format!("template-{index}"),
             label: "Execution folder".into(),
             base_root: root.into(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             allowed_child_environments: (0..128)
                 .map(|child| format!("environment-{child:020}"))
                 .collect(),
@@ -70,7 +70,7 @@ fn oversized_template_settings_preserve_the_saved_and_effective_configuration() 
         id: "one".into(),
         label: "Execution folder".into(),
         base_root: root.into(),
-        access_mode: crate::config::AccessMode::Default,
+        access_mode: crate::config::AccessMode::AutoReview,
         allowed_child_environments: vec!["child".into()],
     }];
     store.update(within_limit).unwrap();
@@ -232,7 +232,7 @@ fn desktop_consent_is_forward_compatible_and_scopes_delegation_to_confirmed_prov
     let mapping = EnvironmentMapping {
         environment_id: "parent".into(),
         directory: Utf8PathBuf::from("C:/fixture"),
-        access_mode: crate::config::AccessMode::Default,
+        access_mode: crate::config::AccessMode::AutoReview,
         allowed_child_environments: vec!["explicit".into(), "revoked".into()],
     };
     let allowed = vec!["explicit".into(), "project-child".into()];

@@ -51,12 +51,6 @@ function shellTools() {
           workdir: { type: "string" },
           timeout_ms: { type: "integer" },
           description: { type: "string" },
-          sandbox_permissions: {
-            type: "string",
-            enum: ["use_default", "require_escalated"],
-            description: "Select the reviewed process admission.",
-          },
-          justification: { type: "string" },
         },
       },
     },
@@ -218,8 +212,7 @@ test("OpenAI-compatible Chat Guardian script completes the exact four-role tool-
   assert.equal(call.function.name, "shell");
   assert.deepEqual(JSON.parse(call.function.arguments), {
     command: COMMAND,
-    sandbox_permissions: "require_escalated",
-    justification: JUSTIFICATION,
+    description: JUSTIFICATION,
   });
 
   const guardian = await post(provider, guardianRequest(call));

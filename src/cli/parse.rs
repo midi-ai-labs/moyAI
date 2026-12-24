@@ -711,7 +711,7 @@ pub fn parse() -> Result<CliCommand, CliUsageError> {
 fn parse_cli_access_mode(value: &str) -> Result<AccessMode, CliUsageError> {
     AccessMode::parse(value).ok_or_else(|| {
         CliUsageError::Message(format!(
-            "invalid access mode `{value}`; expected default, auto_review, or full_access"
+            "invalid access mode `{value}`; expected auto_review or full_access"
         ))
     })
 }
@@ -1214,8 +1214,8 @@ mod tests {
     #[test]
     fn cli_access_mode_parser_accepts_canonical_keys_and_legacy_aliases() {
         for (value, expected) in [
-            ("default", AccessMode::Default),
-            ("normal", AccessMode::Default),
+            ("default", AccessMode::AutoReview),
+            ("normal", AccessMode::AutoReview),
             ("auto_review", AccessMode::AutoReview),
             ("auto-review", AccessMode::AutoReview),
             ("auto", AccessMode::AutoReview),

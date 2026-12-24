@@ -1096,19 +1096,13 @@ function shellToolSchemaPass(tool) {
     && exactKeys(properties, [
       "command",
       "description",
-      "justification",
-      "sandbox_permissions",
       "timeout_ms",
       "workdir",
     ])
     && properties.command?.type === "string"
     && properties.description?.type === "string"
-    && properties.justification?.type === "string"
     && properties.timeout_ms?.type === "integer"
-    && properties.workdir?.type === "string"
-    && properties.sandbox_permissions?.type === "string"
-    && JSON.stringify(properties.sandbox_permissions.enum)
-      === JSON.stringify(["use_default", "require_escalated"]);
+    && properties.workdir?.type === "string";
 }
 
 function shellToolsContract(tools) {
@@ -1352,7 +1346,6 @@ function chatToolContinuationRequestContract(body, modelId, script) {
 function managedShellArguments(script) {
   return JSON.stringify({
     command: script.command,
-    sandbox_permissions: "use_default",
     timeout_ms: script.timeoutMs,
     workdir: script.workdir,
   });
@@ -1400,8 +1393,8 @@ function managedShellRequestContract(body, modelId, script) {
     && schema?.properties?.command?.type === "string"
     && schema?.properties?.workdir?.type === "string"
     && schema?.properties?.timeout_ms?.type === "integer"
-    && Array.isArray(schema?.properties?.sandbox_permissions?.enum)
-    && schema.properties.sandbox_permissions.enum.includes("use_default");
+    && !Object.hasOwn(schema.properties, "sandbox_permissions")
+    && !Object.hasOwn(schema.properties, "justification");
   const contract = {
     script_kind: script.kind, role,
     model_matches: body?.model === modelId, stream_true: body?.stream === true,
@@ -2284,8 +2277,7 @@ function permissionRestartGuardianExpected(script) {
   return {
     shellArguments: JSON.stringify({
       command: script.command,
-      sandbox_permissions: "require_escalated",
-      justification: script.justification,
+      description: script.justification,
     }),
   };
 }
@@ -2735,7 +2727,7 @@ function permissionRestartGuardianChatRequestContract(body, modelId, script) {
 }
 
 function permissionTempWriteExpected(script) {
-  return { restrictedArguments: JSON.stringify({ command: script.command, sandbox_permissions: "use_default" }) };
+  return { restrictedArguments: JSON.stringify({ command: script.command }) };
 }
 
 function permissionTempWriteCallMatches(item, callId, argumentsJson) {

@@ -178,7 +178,7 @@ fn wide(value: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
     Ok(result)
 }
 
-fn program_files() -> Result<PathBuf, String> {
+pub(crate) fn program_files() -> Result<PathBuf, String> {
     let id = Guid {
         a: 0x905e63b6,
         b: 0xc1bf,

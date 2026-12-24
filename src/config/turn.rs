@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn turn_capture_freezes_the_admission_access_snapshot_and_multi_agent_settings() {
         let mut effective = ResolvedConfig::default();
-        effective.permissions.access_mode = crate::config::AccessMode::Default;
+        effective.permissions.access_mode = crate::config::AccessMode::AutoReview;
         effective.multi_agent.enabled = false;
         let turn = ResolvedTurnConfig::capture(effective.clone()).expect("valid endpoint");
 
@@ -730,7 +730,7 @@ mod tests {
 
         assert_eq!(
             turn.runtime_config().permissions.access_mode,
-            crate::config::AccessMode::Default
+            crate::config::AccessMode::AutoReview
         );
         assert!(!turn.runtime_config().multi_agent.enabled);
     }

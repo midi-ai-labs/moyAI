@@ -159,6 +159,11 @@ impl StoreBundle {
         self.device_network.lock().ok()?.as_ref()?.upgrade()
     }
 
+    pub(crate) fn take_access_mode_notice(&self) -> Result<bool, StorageError> {
+        self.store
+            .take_access_mode_notice(crate::config::loader::used_legacy_access_mode())
+    }
+
     pub fn active_runs(&self) -> &ActiveRunRegistry {
         &self.active_runs
     }

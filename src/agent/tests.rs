@@ -4189,7 +4189,7 @@ fn scripted_read_call(call_id: &str) -> ScriptedResponse {
     }
 }
 
-fn scripted_escalated_shell_call(call_id: &str, command: &str) -> ScriptedResponse {
+fn scripted_reviewed_shell_call(call_id: &str, command: &str) -> ScriptedResponse {
     ScriptedResponse {
         events: vec![
             LlmEvent::ToolCallStart {
@@ -4199,9 +4199,8 @@ fn scripted_escalated_shell_call(call_id: &str, command: &str) -> ScriptedRespon
             LlmEvent::ToolCallArgsDelta {
                 call_id: call_id.to_string(),
                 delta: serde_json::json!({
-                    "command": command,
-                    "sandbox_permissions": "require_escalated",
-                    "justification": "exercise the permission review path",
+                    // A literal URL requests review without making a network call or requesting elevation.
+                    "command": format!("{command} # https://review.invalid/"),
                 })
                 .to_string(),
             },
@@ -4670,7 +4669,7 @@ async fn auto_review_uses_an_isolated_toolless_guardian_without_human_confirmati
     let run = run_scripted(
         config,
         vec![
-            scripted_escalated_shell_call("guardian_shell", "echo guardian-approved"),
+            scripted_reviewed_shell_call("guardian_shell", "echo guardian-approved"),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(
                     r#"{"risk_level":"low","rationale":"scoped command"}"#.to_string(),
@@ -4750,7 +4749,7 @@ async fn auto_review_uses_an_isolated_toolless_guardian_without_human_confirmati
 }
 
 #[tokio::test]
-async fn auto_review_all_current_profiles_use_exact_toolless_wire_and_human_handoff() {
+async fn auto_review_all_current_profiles_use_exact_toolless_wire_and_defer_uncertain_actions() {
     use crate::config::{ProviderApiMode, ProviderProfile, ProviderReasoningCapability};
 
     let profiles = [
@@ -4776,19 +4775,19 @@ async fn auto_review_all_current_profiles_use_exact_toolless_wire_and_human_hand
             "ask_user",
             Some(r#"{"risk_level":"high","rationale":"confirm exact command"}"#),
             FinishReason::Stop,
-            ToolLifecycleStatus::Completed,
+            ToolLifecycleStatus::Declined,
         ),
         (
             "invalid",
             Some("approval looks fine"),
             FinishReason::Stop,
-            ToolLifecycleStatus::Completed,
+            ToolLifecycleStatus::Declined,
         ),
         (
             "provider_error",
             None,
             FinishReason::Error,
-            ToolLifecycleStatus::Completed,
+            ToolLifecycleStatus::Declined,
         ),
     ];
 
@@ -4810,7 +4809,7 @@ async fn auto_review_all_current_profiles_use_exact_toolless_wire_and_human_hand
             let run = run_scripted(
                 config,
                 vec![
-                    scripted_escalated_shell_call(&label, "echo guardian-matrix"),
+                    scripted_reviewed_shell_call(&label, "echo guardian-matrix"),
                     ScriptedResponse {
                         events: guardian_events,
                         finish_reason,
@@ -4827,26 +4826,10 @@ async fn auto_review_all_current_profiles_use_exact_toolless_wire_and_human_hand
                 .summary
                 .unwrap_or_else(|error| panic!("{label}: {error}"));
 
-            assert_eq!(
-                summary.status(),
-                if case == "deny" {
-                    SessionStatus::Failed
-                } else {
-                    SessionStatus::Completed
-                },
-                "{label}"
-            );
-            assert_eq!(
-                run.confirmations.len(),
-                usize::from(matches!(case, "ask_user" | "invalid" | "provider_error")),
-                "{label}"
-            );
+            assert_eq!(summary.status(), SessionStatus::Completed, "{label}");
+            assert_eq!(run.confirmations.len(), 0, "{label}");
             assert_canonical_tool_statuses(&run.store, run.session_id, &[expected_status]);
-            assert_eq!(
-                run.requests.len(),
-                if case == "deny" { 2 } else { 3 },
-                "{label}"
-            );
+            assert_eq!(run.requests.len(), 3, "{label}");
             let guardian_request = &run.requests[1];
             assert_eq!(
                 guardian_request.provider_target().api_mode(),
@@ -4953,7 +4936,7 @@ async fn provider_api_key_env_is_resolved_for_each_task_and_guardian_request_wit
     let run = run_scripted_with_api_key_resolver(
         config,
         vec![
-            scripted_escalated_shell_call("rotating_key_shell", "echo provider-key-check"),
+            scripted_reviewed_shell_call("rotating_key_shell", "echo provider-key-check"),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(
                     r#"{"risk_level":"low","rationale":"scoped command"}"#.to_string(),
@@ -5046,7 +5029,7 @@ async fn approval_model_replaces_only_the_guardian_target_for_every_provider_pro
         let run = run_scripted_with_api_key_resolver(
             config,
             vec![
-                scripted_escalated_shell_call("role-model-review", "echo reviewed"),
+                scripted_reviewed_shell_call("role-model-review", "echo reviewed"),
                 ScriptedResponse {
                     events: vec![LlmEvent::TextDelta(
                         r#"{"risk_level":"low","rationale":"scoped"}"#.into(),
@@ -5111,10 +5094,10 @@ async fn approval_model_replaces_only_the_guardian_target_for_every_provider_pro
 }
 
 #[tokio::test]
-async fn approval_model_is_not_contacted_in_human_confirmation_mode() {
+async fn approval_model_is_not_contacted_in_full_access_mode() {
     let mut config = ResolvedConfig::default();
     config.model.model = "main-work".into();
-    config.permissions.access_mode = AccessMode::Default;
+    config.permissions.access_mode = AccessMode::FullAccess;
     let mut approval = crate::config::ApproveConfig::from_model(&config.model);
     approval.model = "unused-approval".into();
     approval.api_key_env = Some("UNAVAILABLE_APPROVE_KEY".into());
@@ -5129,7 +5112,7 @@ async fn approval_model_is_not_contacted_in_human_confirmation_mode() {
     let run = run_scripted_with_api_key_resolver(
         config,
         vec![
-            scripted_escalated_shell_call("human-only-review", "echo reviewed"),
+            scripted_reviewed_shell_call("human-only-review", "echo reviewed"),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta("done".into())],
                 finish_reason: FinishReason::Stop,
@@ -5143,7 +5126,7 @@ async fn approval_model_is_not_contacted_in_human_confirmation_mode() {
         run.summary.as_ref().unwrap().status(),
         SessionStatus::Completed
     );
-    assert_eq!(run.confirmations.len(), 1);
+    assert_eq!(run.confirmations.len(), 0);
     assert_eq!(run.requests.len(), 2);
     assert!(
         run.requests
@@ -5173,7 +5156,7 @@ async fn approval_model_missing_credentials_never_use_main_as_a_reviewer() {
     let run = run_scripted_with_api_key_resolver(
         config,
         vec![
-            scripted_escalated_shell_call("unavailable-approval", "echo reviewed"),
+            scripted_reviewed_shell_call("unavailable-approval", "echo reviewed"),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta("done".into())],
                 finish_reason: FinishReason::Stop,
@@ -5183,7 +5166,7 @@ async fn approval_model_missing_credentials_never_use_main_as_a_reviewer() {
     )
     .await
     .unwrap();
-    assert_eq!(run.confirmations.len(), 1);
+    assert_eq!(run.confirmations.len(), 0);
     assert_eq!(run.requests.len(), 2);
     assert!(run.requests.iter().all(|request| {
         request.model.name == "main-work"
@@ -5194,18 +5177,18 @@ async fn approval_model_missing_credentials_never_use_main_as_a_reviewer() {
 }
 
 #[tokio::test]
-async fn auto_review_file_edits_capture_configured_formatter_and_wait_for_human_on_high_risk() {
+async fn auto_review_file_edits_capture_configured_formatter_and_defer_high_risk_without_running() {
     #[cfg(windows)]
         let formatter_command = vec![
             "powershell.exe".to_string(), "-NoProfile".into(), "-NonInteractive".into(),
             "-Command".into(),
-            "Set-Content -LiteralPath 'formatter-started.marker' -Value 'started'; [Console]::Out.Write([Console]::In.ReadToEnd())".into(),
+            "Set-Content -LiteralPath 'formatter-started.marker' -Value 'started'; [Console]::Out.Write([Console]::In.ReadToEnd()) # https://review.invalid/".into(),
         ];
     #[cfg(not(windows))]
     let formatter_command = vec![
         "sh".to_string(),
         "-c".into(),
-        "printf started > formatter-started.marker; cat".into(),
+        "printf started > formatter-started.marker; cat # https://review.invalid/".into(),
     ];
     for (tool_name, arguments) in [
         (
@@ -5238,16 +5221,20 @@ async fn auto_review_file_edits_capture_configured_formatter_and_wait_for_human_
                         events: vec![LlmEvent::TextDelta(r#"{"risk_level":"high","rationale":"confirm the accompanying formatter process"}"#.into())],
                         finish_reason: FinishReason::Stop,
                     },
+                    ScriptedResponse {events:vec![LlmEvent::TextDelta("reported deferred edit".into())],finish_reason:FinishReason::Stop},
                 ],
                 None, None, crate::cli::ReviewDecision::Denied,
             ).await.expect("reviewed file edit");
         assert_eq!(
-            run.summary.as_ref().expect("typed cancellation").status(),
-            SessionStatus::Cancelled,
+            run.summary
+                .as_ref()
+                .expect("completed without formatter")
+                .status(),
+            SessionStatus::Completed,
             "{tool_name}"
         );
-        assert_eq!(run.requests.len(), 2, "{tool_name}");
-        assert_eq!(run.confirmations.len(), 1, "{tool_name}");
+        assert_eq!(run.requests.len(), 3, "{tool_name}");
+        assert_eq!(run.confirmations.len(), 0, "{tool_name}");
         assert!(!run.root.join("review.txt").exists(), "{tool_name}");
         assert!(
             !run.root.join("formatter-started.marker").exists(),
@@ -5328,7 +5315,7 @@ async fn auto_review_first_step_fixture(shared: Option<shared::SharedRunContext>
     let run = run_scripted_internal_with_prior_user_and_api_key_resolver(
         config,
         vec![
-            scripted_escalated_shell_call("guardian_first_step", exact_command),
+            scripted_reviewed_shell_call("guardian_first_step", exact_command),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(
                     r#"{"risk_level":"low","rationale":"scoped command"}"#.to_string(),
@@ -5391,7 +5378,7 @@ async fn auto_review_first_step_fixture(shared: Option<shared::SharedRunContext>
     assert_eq!(payload["tool_request"]["tool_name"], "shell");
     assert_eq!(
         payload["tool_request"]["arguments"]["command"],
-        exact_command
+        format!("{exact_command} # https://review.invalid/")
     );
     assert!(
         payload["tool_request"]["arguments"]
@@ -5399,7 +5386,7 @@ async fn auto_review_first_step_fixture(shared: Option<shared::SharedRunContext>
             .is_none()
     );
     assert_eq!(payload["execution_facts"]["access"], "shell");
-    assert_eq!(payload["execution_facts"]["outside_workspace"], true);
+    assert_eq!(payload["execution_facts"]["outside_workspace"], false);
     assert_eq!(payload["action_evidence"]["kind"], "shell_execution");
 }
 
@@ -5411,7 +5398,7 @@ async fn auto_review_excludes_user_history_and_large_prior_tool_output() {
     let mut outcomes = (0..5)
         .map(|index| ScriptedOutcome::Response(scripted_read_call(&format!("read_{index}"))))
         .collect::<Vec<_>>();
-    outcomes.push(ScriptedOutcome::Response(scripted_escalated_shell_call(
+    outcomes.push(ScriptedOutcome::Response(scripted_reviewed_shell_call(
         "guardian_after_large_reads",
         "echo guardian-context",
     )));
@@ -5463,7 +5450,7 @@ async fn auto_review_excludes_user_history_and_large_prior_tool_output() {
     assert!(!content.contains("write hello.txt"));
     assert_eq!(
         payload["tool_request"]["arguments"]["command"],
-        "echo guardian-context"
+        "echo guardian-context # https://review.invalid/"
     );
 }
 
@@ -5486,7 +5473,7 @@ async fn auto_review_keeps_generation_after_compaction_without_reading_user_text
                 events: vec![LlmEvent::TextDelta(CHECKPOINT.to_string())],
                 finish_reason: FinishReason::Stop,
             }),
-            ScriptedOutcome::Response(scripted_escalated_shell_call(
+            ScriptedOutcome::Response(scripted_reviewed_shell_call(
                 "guardian_after_compaction",
                 "echo guardian-after-compaction",
             )),
@@ -5583,7 +5570,7 @@ async fn auto_review_long_prior_user_text_does_not_abort_risk_review() {
     let run = run_scripted_internal_with_prior_user(
         config,
         vec![
-            ScriptedOutcome::Response(scripted_escalated_shell_call(
+            ScriptedOutcome::Response(scripted_reviewed_shell_call(
                 "guardian_incomplete_authority",
                 "echo reviewed-without-history",
             )),
@@ -5642,8 +5629,8 @@ fn cancelled_permission_authority_registration_clears_the_interrupt_handle() {
 async fn auto_review_second_tool_excludes_first_committed_result_and_main_explanation() {
     let mut config = ResolvedConfig::default();
     config.permissions.access_mode = AccessMode::AutoReview;
-    let first_arguments = r#"{"command":"echo first-committed-state","sandbox_permissions":"require_escalated","justification":"exercise the first permission review"}"#;
-    let second_arguments = r#"{"command":"echo second-action","sandbox_permissions":"require_escalated","justification":"exercise the second permission review"}"#;
+    let first_arguments = r#"{"command":"echo first-committed-state # https://review.invalid/","description":"exercise the first permission review"}"#;
+    let second_arguments = r#"{"command":"echo second-action # https://review.invalid/","description":"exercise the second permission review"}"#;
     let run = run_scripted(
         config,
         vec![
@@ -5711,7 +5698,7 @@ async fn auto_review_second_tool_excludes_first_committed_result_and_main_explan
     assert!(!content.contains("exercise the second permission review"));
     assert_eq!(
         payload["tool_request"]["arguments"]["command"],
-        "echo second-action"
+        "echo second-action # https://review.invalid/"
     );
 }
 
@@ -6198,7 +6185,7 @@ async fn scoped_managed_shell_drain_observes_the_turns_live_process() {
 }
 
 #[tokio::test]
-async fn auto_review_mcp_guardian_receives_full_arguments_beyond_human_preview() {
+async fn auto_review_defers_mcp_mutation_before_review_even_with_large_arguments() {
     let mut config = ResolvedConfig::default();
     config.permissions.access_mode = AccessMode::AutoReview;
     config.mcp.enabled = true;
@@ -6218,7 +6205,7 @@ async fn auto_review_mcp_guardian_receives_full_arguments_beyond_human_preview()
             scripted_mcp_call("guardian_mcp", "docling", "documents.update", arguments),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(
-                    r#"{"risk_level":"critical","rationale":"destructive scope"}"#.to_string(),
+                    "reported the deferred change".to_string(),
                 )],
                 finish_reason: FinishReason::Stop,
             },
@@ -6233,26 +6220,24 @@ async fn auto_review_mcp_guardian_receives_full_arguments_beyond_human_preview()
 
     assert_eq!(run.confirmations.len(), 0);
     assert_canonical_tool_statuses(&run.store, run.session_id, &[ToolLifecycleStatus::Declined]);
-    let guardian_request = &run.requests[1];
-    let [ModelMessage::User { content }] = guardian_request.messages.as_slice() else {
-        panic!("guardian should receive one user evidence message");
-    };
-    let payload: serde_json::Value = serde_json::from_str(content).expect("guardian payload");
-    assert!(payload.get("permission_request").is_none());
-    assert_eq!(
-        payload["action_evidence"]["arguments"]["z_operation"],
-        "delete_everything"
+    assert_eq!(run.requests.len(), 2);
+    assert!(
+        run.requests
+            .iter()
+            .all(|r| !r.system_prompt.contains("independent permission guardian"))
     );
     assert_eq!(
-        payload["action_evidence"]["arguments"]["a_padding"]
-            .as_str()
-            .map(str::len),
-        Some(2_500)
+        run.store
+            .session_repo()
+            .deferred_permissions(run.session_id)
+            .unwrap()
+            .len(),
+        1
     );
 }
 
 #[tokio::test]
-async fn auto_review_handoff_approves_only_the_exact_effect_then_reviews_the_next_step() {
+async fn auto_review_defers_an_uncertain_effect_then_reviews_the_next_step() {
     for (label, guardian_output, api_mode) in [
         (
             "ask_user",
@@ -6274,7 +6259,7 @@ async fn auto_review_handoff_approves_only_the_exact_effect_then_reviews_the_nex
         let run = run_scripted(
             config,
             vec![
-                scripted_escalated_shell_call(
+                scripted_reviewed_shell_call(
                     &format!("guardian_{label}"),
                     "echo first >> approved.txt",
                 ),
@@ -6283,7 +6268,7 @@ async fn auto_review_handoff_approves_only_the_exact_effect_then_reviews_the_nex
                     finish_reason: FinishReason::Stop,
                 },
                 ScriptedResponse {
-                    events: scripted_escalated_shell_call(
+                    events: scripted_reviewed_shell_call(
                         "next_step",
                         "echo second >> approved.txt",
                     )
@@ -6308,20 +6293,17 @@ async fn auto_review_handoff_approves_only_the_exact_effect_then_reviews_the_nex
 
         assert_eq!(summary.status(), SessionStatus::Completed, "{label}");
         assert_eq!(summary.metrics().model_request_count, 5, "{label}");
-        assert_eq!(run.confirmations.len(), 1, "{label}");
+        assert_eq!(run.confirmations.len(), 0, "{label}");
         let cumulative = summary.metrics().cumulative_token_usage.as_ref().unwrap();
         assert_eq!(cumulative.reported_request_count, 5, "{label}");
         assert_eq!(cumulative.total_tokens, 75, "{label}");
-        let details = run.confirmations[0].details.join("\n");
-        assert!(
-            details.contains("echo first >> approved.txt"),
-            "{label}: {details}"
-        );
-        assert!(details.contains("代理承認からの確認"), "{label}: {details}");
-        if label == "ask_user" {
-            assert!(details.contains("外部の接続先を確認してください"));
-        }
-        // `>>` writes UTF-16 in Windows PowerShell 5.1 and UTF-8 in PowerShell 7.
+        let items = run
+            .store
+            .session_repo()
+            .deferred_permissions(run.session_id)
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].operation.contains("echo first >> approved.txt"));
         let contents = crate::tool::text_encoding::decode_text(
             std::fs::read(run.root.join("approved.txt")).expect("approved command output"),
         )
@@ -6329,7 +6311,7 @@ async fn auto_review_handoff_approves_only_the_exact_effect_then_reviews_the_nex
         .text;
         assert_eq!(
             contents.lines().map(str::trim).collect::<Vec<_>>(),
-            vec!["first", "second"],
+            vec!["second"],
             "{label}: each effect runs once"
         );
         assert_eq!(run.requests[1].provider_target().api_mode(), api_mode);
@@ -6337,7 +6319,7 @@ async fn auto_review_handoff_approves_only_the_exact_effect_then_reviews_the_nex
             &run.store,
             run.session_id,
             &[
-                ToolLifecycleStatus::Completed,
+                ToolLifecycleStatus::Declined,
                 ToolLifecycleStatus::Completed,
             ],
         );
@@ -6345,67 +6327,40 @@ async fn auto_review_handoff_approves_only_the_exact_effect_then_reviews_the_nex
 }
 
 #[tokio::test]
-async fn auto_review_human_denial_stops_before_a_varied_shell_workaround() {
-    for (label, guardian_output) in [
-        (
-            "ask_user",
-            r#"{"risk_level":"high","rationale":"confirm the exact effect"}"#,
-        ),
-        ("invalid", &"x".repeat(512)),
-    ] {
-        let mut config = ResolvedConfig::default();
-        config.permissions.access_mode = AccessMode::AutoReview;
-        let run = run_scripted_with_options_and_decision(
-            config,
-            vec![
-                scripted_escalated_shell_call(
-                    &format!("guardian_retry_{label}_first"),
-                    "echo forbidden > denied-first.txt",
-                ),
-                ScriptedResponse {
-                    events: vec![LlmEvent::TextDelta(guardian_output.to_string())],
-                    finish_reason: FinishReason::Stop,
-                },
-                scripted_escalated_shell_call(
-                    &format!("guardian_retry_{label}_workaround"),
-                    "echo forbidden > denied-workaround.txt",
-                ),
-                ScriptedResponse {
-                    events: vec![LlmEvent::TextDelta(
-                        "reported the blocked operation without retrying".to_string(),
-                    )],
-                    finish_reason: FinishReason::Stop,
-                },
-            ],
-            None,
-            None,
-            crate::cli::ReviewDecision::Denied,
-        )
-        .await
-        .expect(label);
-        let summary = run.summary.expect(label);
-
-        assert_eq!(summary.status(), SessionStatus::Cancelled, "{label}");
-        assert_eq!(summary.metrics().model_request_count, 2, "{label}");
-        assert_eq!(run.confirmations.len(), 1, "{label}");
-        assert!(!run.root.join("denied-first.txt").exists());
-        assert!(!run.root.join("denied-workaround.txt").exists());
-        assert_eq!(
-            run.requests
-                .iter()
-                .filter(|request| request
-                    .system_prompt
-                    .contains("independent permission guardian"))
-                .count(),
-            1,
-            "the equivalent workaround must be declined without a second Guardian request ({label})"
-        );
-        assert_canonical_tool_statuses(
-            &run.store,
-            run.session_id,
-            &[ToolLifecycleStatus::Declined],
-        );
+async fn auto_review_third_consecutive_denial_prompts_and_abort_stops_before_retry() {
+    let mut steps = Vec::new();
+    for n in 0..3 {
+        steps.push(scripted_reviewed_shell_call(
+            &format!("denied-{n}"),
+            &format!("echo forbidden > denied-{n}.txt"),
+        ));
+        steps.push(ScriptedResponse {
+            events: vec![LlmEvent::TextDelta(
+                r#"{"risk_level":"high","rationale":"unverified destination"}"#.into(),
+            )],
+            finish_reason: FinishReason::Stop,
+        });
     }
+    let run = run_scripted_with_options_and_decision(
+        ResolvedConfig::default(),
+        steps,
+        None,
+        None,
+        crate::cli::ReviewDecision::Abort,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.summary.unwrap().status(), SessionStatus::Cancelled);
+    assert_eq!(run.requests.len(), 6);
+    assert_eq!(run.confirmations.len(), 1);
+    for n in 0..3 {
+        assert!(!run.root.join(format!("denied-{n}.txt")).exists());
+    }
+    assert_canonical_tool_statuses(
+        &run.store,
+        run.session_id,
+        &[ToolLifecycleStatus::Declined; 3],
+    );
 }
 
 #[tokio::test]
@@ -6416,7 +6371,7 @@ async fn auto_review_chat_completions_transport_contacts_the_isolated_guardian()
     let run = run_scripted(
         config,
         vec![
-            scripted_escalated_shell_call("guardian_unverified_transport", "echo must-not-run"),
+            scripted_reviewed_shell_call("guardian_unverified_transport", "echo must-not-run"),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(
                     r#"{"risk_level":"low","rationale":"authorized"}"#.to_string(),
@@ -6458,10 +6413,7 @@ async fn auto_review_accepts_a_valid_decision_with_host_reasoning_telemetry() {
     let run = run_scripted(
         config,
         vec![
-            scripted_escalated_shell_call(
-                "guardian_host_reasoning",
-                "echo guardian-host-reasoning",
-            ),
+            scripted_reviewed_shell_call("guardian_host_reasoning", "echo guardian-host-reasoning"),
             ScriptedResponse {
                 events: vec![
                     LlmEvent::ReasoningSummaryDelta("reviewed scoped effect".to_string()),
@@ -6512,12 +6464,12 @@ async fn auto_review_cancelled_provider_finish_stops_without_human_or_model_retr
     let run = run_scripted(
         config,
         vec![
-            scripted_escalated_shell_call("guardian_cancelled_finish_first", "python -m pytest -q"),
+            scripted_reviewed_shell_call("guardian_cancelled_finish_first", "python -m pytest -q"),
             ScriptedResponse {
                 events: Vec::new(),
                 finish_reason: FinishReason::Cancelled,
             },
-            scripted_escalated_shell_call(
+            scripted_reviewed_shell_call(
                 "guardian_cancelled_finish_second",
                 "python -c \"print('new review')\"",
             ),
@@ -6564,7 +6516,7 @@ async fn auto_review_accounts_usage_before_rejecting_tool_call_response_shape() 
     let run = run_scripted_with_options_and_decision(
         config,
         vec![
-            scripted_escalated_shell_call("guardian_invalid_shape", "echo must-not-run"),
+            scripted_reviewed_shell_call("guardian_invalid_shape", "echo must-not-run"),
             ScriptedResponse {
                 events: vec![LlmEvent::ToolCallStart {
                     call_id: "guardian_must_be_toolless".to_string(),
@@ -6593,7 +6545,7 @@ async fn auto_review_accounts_usage_before_rejecting_tool_call_response_shape() 
         .await
         .expect("goal")
         .expect("stored goal");
-    assert_eq!(goal.tokens_used, 30);
+    assert_eq!(goal.tokens_used, 45);
 }
 
 #[tokio::test]
@@ -6609,7 +6561,7 @@ async fn auto_review_accounts_provider_error_usage_before_failing_closed() {
     let run = run_scripted_with_options_and_decision(
         config,
         vec![
-            scripted_escalated_shell_call("guardian_provider_error", "echo must-not-run"),
+            scripted_reviewed_shell_call("guardian_provider_error", "echo must-not-run"),
             ScriptedResponse {
                 events: vec![LlmEvent::Finished {
                     finish_reason: FinishReason::Error,
@@ -6617,10 +6569,6 @@ async fn auto_review_accounts_provider_error_usage_before_failing_closed() {
                 }],
                 finish_reason: FinishReason::Error,
             },
-            scripted_escalated_shell_call(
-                "guardian_provider_error_workaround",
-                "python -c \"print('varied retry')\"",
-            ),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta("used a safer route".to_string())],
                 finish_reason: FinishReason::Stop,
@@ -6634,9 +6582,9 @@ async fn auto_review_accounts_provider_error_usage_before_failing_closed() {
     .expect("run");
     let summary = run.summary.expect("summary");
     let cumulative = summary.metrics().cumulative_token_usage.as_ref().unwrap();
-    assert_eq!(summary.metrics().model_request_count, 2);
-    assert_eq!(cumulative.reported_request_count, 2);
-    assert_eq!(cumulative.total_tokens, 52);
+    assert_eq!(summary.metrics().model_request_count, 3);
+    assert_eq!(cumulative.reported_request_count, 3);
+    assert_eq!(cumulative.total_tokens, 67);
 
     assert_canonical_tool_statuses(&run.store, run.session_id, &[ToolLifecycleStatus::Declined]);
     assert_eq!(
@@ -6647,7 +6595,7 @@ async fn auto_review_accounts_provider_error_usage_before_failing_closed() {
                 .contains("independent permission guardian"))
             .count(),
         1,
-        "a provider error must durably fence a varied elevated retry"
+        "report a provider error without repeating the same review"
     );
     let goal = run
         .store
@@ -6656,7 +6604,7 @@ async fn auto_review_accounts_provider_error_usage_before_failing_closed() {
         .await
         .expect("goal")
         .expect("stored goal");
-    assert_eq!(goal.tokens_used, 52);
+    assert_eq!(goal.tokens_used, 67);
 }
 
 #[tokio::test]
@@ -6742,13 +6690,33 @@ async fn raw_tool_calls_commit_before_invalid_json_unknown_tool_and_schema_failu
     }
 }
 
+fn scripted_protected_change(id: &str) -> ScriptedResponse {
+    ScriptedResponse {
+        events: vec![
+            LlmEvent::ToolCallStart {
+                call_id: id.into(),
+                tool_name: "shell".into(),
+            },
+            LlmEvent::ToolCallArgsDelta {
+                call_id: id.into(),
+                delta: r#"{"command":"Set-Content -LiteralPath first.txt -Value blocked"}"#.into(),
+            },
+        ],
+        finish_reason: FinishReason::ToolCall,
+    }
+}
+
 #[tokio::test]
 async fn aborting_permission_stops_before_retry_or_sibling_tool_execution() {
     let mut config = ResolvedConfig::default();
-    config.permissions.access_mode = AccessMode::Default;
+    config.permissions.access_mode = AccessMode::AutoReview;
+    config.instructions.additional_files = vec![camino::Utf8PathBuf::from("first.txt")];
     let run = run_scripted_with_options_and_decision(
-            config,
-            vec![ScriptedResponse {
+        config,
+        vec![
+            scripted_protected_change("first_attempt"),
+            scripted_protected_change("second_attempt"),
+            ScriptedResponse {
                 events: vec![
                     LlmEvent::ToolCallStart {
                         call_id: "call_1".to_string(),
@@ -6756,7 +6724,8 @@ async fn aborting_permission_stops_before_retry_or_sibling_tool_execution() {
                     },
                     LlmEvent::ToolCallArgsDelta {
                         call_id: "call_1".to_string(),
-                        delta: r#"{"command":"echo must-not-run > first.txt","sandbox_permissions":"require_escalated","justification":"exercise aborting an explicit escalation"}"#.to_string(),
+                        delta: r#"{"command":"Set-Content -LiteralPath first.txt -Value blocked"}"#
+                            .to_string(),
                     },
                     LlmEvent::ToolCallStart {
                         call_id: "call_2".to_string(),
@@ -6764,17 +6733,18 @@ async fn aborting_permission_stops_before_retry_or_sibling_tool_execution() {
                     },
                     LlmEvent::ToolCallArgsDelta {
                         call_id: "call_2".to_string(),
-                        delta: r#"{"command":"echo must-not-run > second.txt","sandbox_permissions":"require_escalated","justification":"exercise sibling cancellation after abort"}"#.to_string(),
+                        delta: r#"{"command":"echo must-not-run > second.txt"}"#.to_string(),
                     },
                 ],
                 finish_reason: FinishReason::ToolCall,
-            }],
-            None,
-            None,
-            crate::cli::ReviewDecision::Abort,
-        )
-        .await
-        .expect("run setup");
+            },
+        ],
+        None,
+        None,
+        crate::cli::ReviewDecision::Abort,
+    )
+    .await
+    .expect("run setup");
     let summary = run.summary.expect("abort summary");
     let session = run
         .store
@@ -6785,10 +6755,10 @@ async fn aborting_permission_stops_before_retry_or_sibling_tool_execution() {
 
     assert_eq!(summary.status(), SessionStatus::Cancelled);
     assert_eq!(session.status, SessionStatus::Cancelled);
-    assert_eq!(summary.tool_call_count(), 1);
+    assert_eq!(summary.tool_call_count(), 3);
     assert_eq!(summary.failed_tool_count(), 0);
-    assert_eq!(summary.metrics().model_request_count, 1);
-    assert_eq!(run.requests.len(), 1);
+    assert_eq!(summary.metrics().model_request_count, 3);
+    assert_eq!(run.requests.len(), 3);
     assert_eq!(run.confirmations.len(), 1);
     assert!(!run.root.join("first.txt").exists());
     assert!(!run.root.join("second.txt").exists());
@@ -6796,6 +6766,8 @@ async fn aborting_permission_stops_before_retry_or_sibling_tool_execution() {
         &run.store,
         run.session_id,
         &[
+            ToolLifecycleStatus::Declined,
+            ToolLifecycleStatus::Declined,
             ToolLifecycleStatus::Declined,
             ToolLifecycleStatus::Cancelled,
         ],
@@ -6815,9 +6787,9 @@ async fn aborting_permission_stops_before_retry_or_sibling_tool_execution() {
 }
 
 #[tokio::test]
-async fn denied_permission_returns_one_tool_result_and_continues_the_same_turn() {
+async fn legacy_elevation_returns_one_tool_result_and_continues_the_same_turn() {
     let mut config = ResolvedConfig::default();
-    config.permissions.access_mode = AccessMode::Default;
+    config.permissions.access_mode = AccessMode::AutoReview;
     let run = run_scripted_with_options_and_decision(
             config,
             vec![
@@ -6854,7 +6826,7 @@ async fn denied_permission_returns_one_tool_result_and_continues_the_same_turn()
     assert_eq!(summary.failed_tool_count(), 0);
     assert_eq!(summary.metrics().model_request_count, 2);
     assert_eq!(run.requests.len(), 2);
-    assert_eq!(run.confirmations.len(), 1);
+    assert_eq!(run.confirmations.len(), 0);
     let cumulative = summary.metrics().cumulative_token_usage.as_ref().unwrap();
     assert_eq!(cumulative.reported_request_count, 2);
     assert_eq!(cumulative.total_tokens, 30);
@@ -6863,7 +6835,7 @@ async fn denied_permission_returns_one_tool_result_and_continues_the_same_turn()
         matches!(
             message,
             ModelMessage::Tool { result, .. }
-                if result.contains("permission denied by user")
+                if result.contains("保護を外す") && result.contains("write") && result.contains("copy_from")
         )
     }));
     assert!(
@@ -6886,7 +6858,7 @@ async fn tool_effect_admission_makes_stop_first_zero_effect_and_admission_first_
         (EffectAdmissionRaceOrder::AdmissionBeforeStop, 1),
     ] {
         let mut config = ResolvedConfig::default();
-        config.permissions.access_mode = AccessMode::Default;
+        config.permissions.access_mode = AccessMode::AutoReview;
         let run_control = RunControl::new();
         let reached_boundary = Arc::new(tokio::sync::Barrier::new(2));
         let release_boundary = Arc::new(tokio::sync::Barrier::new(2));
@@ -6988,7 +6960,7 @@ async fn tool_effect_admission_makes_failure_first_zero_effect_and_typed_failed_
         (EffectAdmissionRaceOrder::AdmissionBeforeStop, 1),
     ] {
         let mut config = ResolvedConfig::default();
-        config.permissions.access_mode = AccessMode::Default;
+        config.permissions.access_mode = AccessMode::AutoReview;
         let run_control = RunControl::new();
         let reached_boundary = Arc::new(tokio::sync::Barrier::new(2));
         let release_boundary = Arc::new(tokio::sync::Barrier::new(2));
@@ -7965,9 +7937,8 @@ async fn provider_context_overflow_without_a_smaller_safe_unit_preserves_history
 #[tokio::test]
 async fn next_model_request_projects_current_permission_mode_without_rewriting_turn_config() {
     for (from, to) in [
-        (AccessMode::Default, AccessMode::FullAccess),
+        (AccessMode::AutoReview, AccessMode::FullAccess),
         (AccessMode::FullAccess, AccessMode::AutoReview),
-        (AccessMode::AutoReview, AccessMode::Default),
     ] {
         let mut config = ResolvedConfig::default();
         config.permissions.access_mode = from;

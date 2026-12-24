@@ -583,7 +583,7 @@ async fn fixture() -> (tempfile::TempDir, StoreBundle, NewSession) {
             cwd: root,
             model: "fixture-model".into(),
             base_url: "http://127.0.0.1:9/v1".into(),
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             provider_connection: None,
         },
     )
@@ -852,7 +852,7 @@ async fn remote_sessions_are_excluded_from_human_discovery_and_root_setting_cas(
         repository
             .compare_and_set_root_session_access_mode(
                 job.session_id,
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 AccessMode::FullAccess
             )
             .await
@@ -876,7 +876,7 @@ async fn remote_sessions_are_excluded_from_human_discovery_and_root_setting_cas(
             .contains("remote job session")
     );
     let session = repository.get_session(job.session_id).await.unwrap();
-    assert_eq!(session.access_mode, AccessMode::Default);
+    assert_eq!(session.access_mode, AccessMode::AutoReview);
     assert_eq!(session.session_settings_revision, 0);
 }
 

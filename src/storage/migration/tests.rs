@@ -8836,6 +8836,89 @@ fn v69_fresh_schema_rejects_marker_and_ownership_trigger_tampering() {
 }
 
 #[test]
+fn v72_defaults_to_review_and_preserves_checkpointed_legacy_modes() {
+    let db = Connection::open_in_memory().unwrap();
+    for _ in 0..=SIDE_CHAT_SYSTEM_PROMPT_VERSION {
+        run(&db).unwrap();
+        if schema_migration_applied(&db, SIDE_CHAT_SYSTEM_PROMPT_VERSION).unwrap() {
+            break;
+        }
+    }
+    run_remote_agent_jobs(&db).unwrap();
+    run_device_outgoing_references(&db).unwrap();
+    run_remote_network_receipts(&db).unwrap();
+    run_remote_artifacts(&db).unwrap();
+    run_side_chat_route_kind(&db).unwrap();
+    run_shared_run_checkpoints(&db).unwrap();
+    run_shared_history_files(&db).unwrap();
+    run_side_chat_api_key_references(&db).unwrap();
+    run_clm_checkpoint(&db).unwrap();
+    db.execute_batch(include_str!(
+        "../../../migrations/V71__deferred_permissions.sql"
+    ))
+    .unwrap();
+    insert_v46_compaction_parent(&db);
+    assert_eq!(
+        text_snapshot(&db, "SELECT access_mode FROM sessions"),
+        "default"
+    );
+    db.execute_batch("INSERT INTO shared_run_checkpoints VALUES('job','v46-project','host','v46-session','turn','admission','active',NULL);").unwrap();
+    run_to_current(&db).unwrap();
+    run_to_current(&db).unwrap();
+    assert_eq!(
+        text_snapshot(&db, "SELECT access_mode FROM sessions"),
+        "default"
+    );
+    assert!(
+        db.execute("UPDATE sessions SET access_mode='full_access'", [])
+            .is_err()
+    );
+    assert_eq!(
+        text_snapshot(
+            &db,
+            "SELECT dflt_value FROM pragma_table_info('sessions') WHERE name='access_mode'"
+        ),
+        "'auto_review'"
+    );
+    assert_eq!(
+        text_snapshot(&db, "SELECT session_id FROM shared_run_checkpoints"),
+        "v46-session"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn v71_preserves_old_sessions_and_does_not_replay_permissions_on_reopen() {
+    let db = Connection::open_in_memory().unwrap();
+    run_to_current(&db).unwrap();
+    db.execute_batch(
+        "DROP TABLE deferred_permissions; DELETE FROM moyai_schema_migrations WHERE version=71;",
+    )
+    .unwrap();
+    insert_v46_compaction_parent(&db);
+    run_to_current(&db).unwrap();
+    assert!(schema_migration_has_exact_name(&db, 71, "deferred_permissions").unwrap());
+    db.execute_batch("INSERT INTO deferred_permissions(session_id,id,identity,operation,purpose,reason,reviewable,resolved)
+        VALUES ('v46-session','one','key','copy','file','external',1,1);").unwrap();
+    run_to_current(&db).unwrap();
+    let state:(String,bool)=db.query_row("SELECT s.title,p.resolved FROM sessions s JOIN deferred_permissions p ON s.id=p.session_id WHERE p.id='one'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(state, ("session".to_string(), true));
+    db.execute(
+        "UPDATE moyai_schema_migrations SET name='wrong' WHERE version=71",
+        [],
+    )
+    .unwrap();
+    assert!(run_to_current(&db).is_err());
+}
+
+#[test]
 fn v70_checkpoint_marker_is_forward_only_and_idempotent() {
     let connection = Connection::open_in_memory().unwrap();
     run_to_current(&connection).unwrap();

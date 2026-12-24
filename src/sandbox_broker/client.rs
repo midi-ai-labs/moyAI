@@ -425,6 +425,29 @@ impl Drop for LaunchGuard {
     }
 }
 
+pub(crate) fn release_workspace(workspace: camino::Utf8PathBuf) -> Result<(), String> {
+    let endpoint = active()?;
+    let (_pin, hash) = pin_helper(&helper_path()?)?;
+    let (pipe, server) = connect(&endpoint, &hash)?;
+    native::write_frame(
+        pipe.0,
+        &Request::Release { workspace },
+        native::deadline_check(Instant::now() + Duration::from_secs(10)),
+    )?;
+    let response = native::read_frame(pipe.0, || {
+        if unsafe { WaitForSingleObject(server.0, 0) } != WAIT_TIMEOUT {
+            return Err("sandbox service exited before releasing workspace".into());
+        }
+        Ok(())
+    })?;
+    acknowledge(pipe.0);
+    match response {
+        Response::Released => Ok(()),
+        Response::Error { message } => Err(message),
+        _ => Err("unexpected workspace release response".into()),
+    }
+}
+
 pub(crate) fn execute(
     profile: WorkspaceWriteSandboxProfile,
     request: SandboxedProcessRequest,

@@ -9,7 +9,7 @@ use crate::tool::sandbox_process::{
     SandboxExecutionError, SandboxedProcessOutput, SandboxedProcessRequest,
 };
 
-pub(super) const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 3;
 pub(super) const MAX_FRAME: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -88,6 +88,7 @@ impl Run {
 pub(super) enum Request {
     Hello { version: u32, session: String },
     Run { request: Box<Run> },
+    Release { workspace: Utf8PathBuf },
     Cancel {},
     Attach {},
     Detach {},
@@ -113,6 +114,7 @@ pub(super) enum Response {
     Error {
         message: String,
     },
+    Released,
     Stopping,
     Attached,
 }
@@ -127,6 +129,7 @@ mod tests {
     fn request() -> Run {
         Run {
             profile: WorkspaceWriteSandboxProfile {
+                workspace_root: r"C:\workspace".into(),
                 writable_roots: Vec::new(),
                 read_only_roots: Vec::new(),
                 effect_temp_base: None,

@@ -518,7 +518,7 @@ impl ConfigField {
             "openai_responses",
             "lm_studio_chat_completions",
         ];
-        const ACCESS_MODES: &[&str] = &["default", "auto_review", "full_access"];
+        const ACCESS_MODES: &[&str] = &["auto_review", "full_access"];
         const MULTI_AGENT_MODES: &[&str] = &["explicit_request_only", "proactive"];
 
         let (value_type, integer_min, integer_max, options) = match self {
@@ -1780,7 +1780,7 @@ mod tests {
 
         let access = ConfigField::AccessMode.descriptor();
         assert_eq!(access.value_type(), ConfigFieldValueType::Enum);
-        assert_eq!(access.options(), &["default", "auto_review", "full_access"]);
+        assert_eq!(access.options(), &["auto_review", "full_access"]);
 
         let profile = ConfigField::ProviderProfile.descriptor();
         assert_eq!(profile.value_type(), ConfigFieldValueType::Enum);

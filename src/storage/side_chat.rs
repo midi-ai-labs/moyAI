@@ -468,7 +468,7 @@ impl SqliteSideChatRepository {
                 cwd: owner.cwd,
                 model: target.model.clone(),
                 base_url: target.base_url.clone(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: Some(provider_connection.clone()),
             };
             insert_session_in_transaction(&transaction, conversation_session_id, &draft, now_ms)?;

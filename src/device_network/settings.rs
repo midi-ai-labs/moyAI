@@ -65,7 +65,7 @@ impl Default for ReceiverSettings {
         Self {
             profile_id: PublishProfileId(ulid::Ulid::new()),
             target: PublishTarget::Temp {},
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             model_mode: crate::hub::HubRouteMode::Hub,
             confirmed: false,
             enabled: false,

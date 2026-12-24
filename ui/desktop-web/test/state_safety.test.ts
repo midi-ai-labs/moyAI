@@ -612,9 +612,10 @@ test("local modal identity preserves the exact side-chat delete owner and local-
   assert.equal(localModalIdentity(false, null), null);
 });
 
-test("permission modal identity changes by request without changing outer modal lifecycle", () => {
-  const requestA = { confirmation_visible: true, confirmation_id: "A", overlay: "none" };
-  const requestB = { confirmation_visible: true, confirmation_id: "B", overlay: "none" };
+test("remote permission modal identity changes by request without changing outer modal lifecycle", () => {
+  const confirmation = { remote: { job_id: "job" } };
+  const requestA = { confirmation_visible: true, confirmation_id: "A", confirmation, overlay: "none" };
+  const requestB = { confirmation_visible: true, confirmation_id: "B", confirmation, overlay: "none" };
   assert.equal(modalIdentity(requestA), "permission:A");
   assert.equal(modalIdentity(requestB), "permission:B");
   assert.notEqual(modalIdentity(requestA), modalIdentity(requestB));

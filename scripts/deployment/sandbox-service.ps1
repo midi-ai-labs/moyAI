@@ -654,6 +654,28 @@ function Remove-MoyaiSandboxPayloadDirectory([string]$Path, $Files) {
     Remove-Item -LiteralPath $Path
 }
 
+function Restore-MoyaiWorkspaceLabels([string]$Helper) {
+    # The caller verifies the installed inventory before executing this helper.
+    $process = [Diagnostics.Process]::new()
+    try {
+        $process.StartInfo.FileName = $Helper
+        $process.StartInfo.Arguments = '--restore-labels'
+        $process.StartInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($Helper)
+        $process.StartInfo.UseShellExecute = $false
+        $process.StartInfo.CreateNoWindow = $true
+        $process.StartInfo.WindowStyle = 'Hidden'
+        $process.StartInfo.RedirectStandardOutput = $true
+        $process.StartInfo.StandardOutputEncoding = [Text.Encoding]::UTF8
+        if (-not $process.Start()) { throw '復元処理を開始できませんでした。' }
+        $report = $process.StandardOutput.ReadToEnd().Trim()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0 -or -not $report.StartsWith('[')) { throw '復元結果を確認できませんでした。' }
+        foreach ($path in ($report | ConvertFrom-Json -ErrorAction Stop)) {
+            if ($path) { Write-Output "低い整合性の印が一部残っている可能性があります。対象は $path です。" }
+        }
+    } finally { $process.Dispose() }
+}
+
 function Invoke-MoyaiSandboxUninstall($Location) {
     $command = '"' + $Location.helper + '" --service'
     if (-not (Test-Path -LiteralPath $Location.parent)) {
@@ -675,6 +697,7 @@ function Invoke-MoyaiSandboxUninstall($Location) {
         $exists = Test-Path -LiteralPath $Location.root
         # An unverifiable fixed folder is moved aside intact and reported, not deleted.
         if ($exists) { [void](Read-MoyaiSandboxInstallationState $Location) }
+        $labelWarnings = @()
         $leftovers = @(Get-MoyaiSandboxLeftoverDirectories $Location)
         if ($null -eq $service -and -not $exists -and -not $leftovers.Count) {
             if ($pending) { New-MoyaiSandboxRetainedItem (Get-MoyaiSandboxPendingRemovalNotice) }
@@ -703,6 +726,16 @@ function Invoke-MoyaiSandboxUninstall($Location) {
             }
             if ($exists) {
                 Assert-MoyaiSandboxPayloadUnused $Location.root
+                $register = Join-Path $Location.parent 'MoyAISandbox.labels'
+                if (Test-Path -LiteralPath $register) {
+                    try {
+                        if ($null -eq $service) { throw '実行補助サービスの登録を確認できません。' }
+                        [void](Read-MoyaiSandboxInstallation $Location)
+                        $labelWarnings = @(Restore-MoyaiWorkspaceLabels $Location.helper)
+                    } catch {
+                        $labelWarnings = @("作業フォルダーの印をすべて戻せたか確認できません。登録情報の保存先は $register です。$($_.Exception.Message)")
+                    }
+                }
                 Move-MoyaiStoppedSandboxToBackup $Location.root $backup
                 $movedOld = $true
             }
@@ -724,12 +757,13 @@ function Invoke-MoyaiSandboxUninstall($Location) {
         # Collect plain text; the retained type is attached on output because .NET
         # collections drop the PowerShell type name.
         $retained = [Collections.Generic.List[string]]::new()
+        foreach ($warning in $labelWarnings) { $retained.Add([string]$warning) }
         foreach ($item in @(Remove-MoyaiSandboxLeftovers $Location)) { $retained.Add([string]$item) }
         if (($removed -or $pending) -and -not (Wait-MoyaiSandboxRemoval)) { $retained.Add((Get-MoyaiSandboxPendingRemovalNotice)) }
         if ($retained.Count) {
             Write-Output 'PC共通の実行補助サービスの削除を、一部を残して完了しました。残した対象と次の操作は次のとおりです。'
             foreach ($message in $retained) { New-MoyaiSandboxRetainedItem $message }
-        } else { Write-Output 'PC共通の実行補助サービスを削除しました。利用者の設定・会話・作業フォルダーは変更していません。' }
+        } else { Write-Output 'PC共通の実行補助サービスを削除しました。利用者の設定・会話・作業フォルダーのファイルは削除していません。' }
     } finally { $lock.Dispose() }
 }
 

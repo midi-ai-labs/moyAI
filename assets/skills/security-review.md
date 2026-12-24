@@ -13,14 +13,6 @@ Check the areas that apply:
 
 Read the current material after the latest change. Distinguish observed findings, hypotheses, completed checks, and unexamined areas. If a check fails, report the failure. Do not invent tool results or claim that a review proves the absence of vulnerabilities.
 
-Before the final response, call `security_review` using its advertised schema. Record scope, findings, limitations, and the IDs of checks actually completed. Explain why an area does not apply based on the task and its effects. If further work changes the reviewed result, inspect that result and record a new review.
-
-If a check's ID is absent from the visible text, retrieve it before recording the review:
-
-1. Call `read_history` with `query` set to distinctive text from the check command or its tool name, such as `shell`. Search is case-sensitive and matches string values; `tool_call` can find call records. Follow `next_after` until the relevant record is found or the search ends.
-2. Select the match for the exact operation you ran with `current_turn: true`. Pass its `matches[].item_id` to `read_history` as `item_id`. Read the returned `text` as JSON; follow `next` if incomplete. Copy that record's `call_id` unchanged into `check_tool_call_ids`. An `item_id` is not a `call_id`.
-3. A match with `current_turn: false` is an older run, even of the same command; do not cite it or treat it as a new request. A call record alone is not a successful result. Do not invent an ID or infer success. If the operation cannot be identified, leave it unverified and explain the missing evidence in `limitations`.
-
 Further references, when useful:
 - https://owasp.org/www-project-application-security-verification-standard/
 - https://cheatsheetseries.owasp.org/

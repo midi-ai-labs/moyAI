@@ -233,7 +233,11 @@ impl OpenSessionView {
         }
         if !matches!(app_state.run_status, RunStatus::Running)
             && stored_lifecycle_matches_live(self.read.session.status, app_state.run_status)
-            && stored_transcript_covers_live_conversation(&self.stored_detail, &detail)
+            && stored_transcript_covers_live_conversation(
+                &self.stored_detail,
+                &detail,
+                &self.read.turns.items,
+            )
         {
             detail.thread_empty = self.stored_detail.thread_empty;
             detail.transcript_text = self.stored_detail.transcript_text.clone();
@@ -352,7 +356,7 @@ fn canonical_suffix_boundary(
         let mut invalid = false;
         for (live_index, row) in &live_primary {
             if let Some(matched) =
-                canonical_conversation_match(expected, expected_index, row.row_kind, &row.body)
+                canonical_conversation_match(expected, expected_index, row.row_kind, &row.body, &[])
             {
                 expected_index = matched + 1;
                 boundary = Some(*live_index);
@@ -444,6 +448,7 @@ fn is_work_summary_kind(kind: super::models::DesktopTranscriptRowKind) -> bool {
     matches!(
         kind,
         WorkSummaryRunning
+            | super::models::DesktopTranscriptRowKind::WorkSummarySegment
             | WorkSummaryIncomplete
             | WorkSummaryCompleted
             | WorkSummaryFailed
@@ -467,8 +472,13 @@ fn transcript_text_from_rows(rows: &[super::models::DesktopTranscriptRow]) -> St
 fn stored_transcript_covers_live_conversation(
     stored: &DesktopSessionDetail,
     live: &DesktopSessionDetail,
+    items: &[crate::protocol::TurnItem],
 ) -> bool {
-    let stored_rows = primary_conversation_rows(stored);
+    let (stored_rows, indices): (Vec<_>, Vec<_>) =
+        primary_conversation_rows_with_indices(&stored.transcript_rows)
+            .into_iter()
+            .map(|(kind, body, index)| ((kind, body), index))
+            .unzip();
     let live_rows = primary_conversation_rows(live);
     if stored_rows.ends_with(&live_rows) {
         return true;
@@ -477,26 +487,48 @@ fn stored_transcript_covers_live_conversation(
         return false;
     }
 
-    // A provider response is committed to canonical history before the Desktop
-    // renderer necessarily projects that AgentMessage. A later turn can append
-    // another User row while that earlier Assistant is absent or still partial
-    // in live state. Prefer the complete canonical suffix only when every live
-    // primary row remains exact, except for a non-empty Assistant prefix, and
-    // the only canonical gaps are Assistant or durable Error rows. A failed
-    // ToolStatus can be committed as an Error without reaching the live
-    // renderer before terminal projection settles.
-    canonical_suffix_covers_live_conversation(&stored_rows, &live_rows)
+    // The live renderer can miss a delivered steer, just as it can miss a final
+    // answer or a tool error. Never skip an ordinary user request or queued input.
+    let delivered = items
+        .iter()
+        .filter_map(|item| {
+            if matches!(
+                item.payload,
+                crate::protocol::TurnItemPayload::SteerMessage { .. }
+            ) {
+                item.source_item_id.map(|id| id.to_string())
+            } else {
+                None
+            }
+        })
+        .collect::<std::collections::HashSet<_>>();
+    let steers: Vec<_> = indices
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let row = &stored.transcript_rows[*row];
+            if row.row_kind != super::models::DesktopTranscriptRowKind::User {
+                return None;
+            }
+            let source = row.stable_history_identity.as_ref()?;
+            delivered.contains(source).then_some(index)
+        })
+        .collect();
+    canonical_suffix_covers_live_conversation(&stored_rows, &live_rows, &steers)
 }
 
 fn canonical_suffix_covers_live_conversation(
     stored: &[(super::models::DesktopTranscriptRowKind, String)],
     live: &[(super::models::DesktopTranscriptRowKind, String)],
+    steers: &[usize],
 ) -> bool {
     for suffix_start in 0..stored.len() {
         let mut stored_index = suffix_start;
         let mut valid = true;
         for (kind, body) in live {
-            if let Some(matched) = canonical_conversation_match(stored, stored_index, *kind, body) {
+            if let Some(matched) =
+                canonical_conversation_match(stored, stored_index, *kind, body, steers)
+            {
                 stored_index = matched + 1;
             } else {
                 valid = false;
@@ -506,7 +538,11 @@ fn canonical_suffix_covers_live_conversation(
         if valid
             && stored[stored_index..]
                 .iter()
-                .all(|row| canonical_row_may_be_missing_live(row.0))
+                .enumerate()
+                .all(|(offset, row)| {
+                    canonical_row_may_be_missing_live(row.0)
+                        || steers.contains(&(stored_index + offset))
+                })
         {
             return true;
         }
@@ -522,6 +558,7 @@ fn canonical_conversation_match(
     start: usize,
     live_kind: super::models::DesktopTranscriptRowKind,
     live_body: &str,
+    steers: &[usize],
 ) -> Option<usize> {
     use super::models::DesktopTranscriptRowKind::Assistant;
     for (index, (kind, body)) in stored.iter().enumerate().skip(start) {
@@ -531,7 +568,7 @@ fn canonical_conversation_match(
         {
             return Some(index);
         }
-        if !canonical_row_may_be_missing_live(*kind) {
+        if !canonical_row_may_be_missing_live(*kind) && !steers.contains(&index) {
             return None;
         }
     }
@@ -563,40 +600,7 @@ fn stored_lifecycle_matches_live(stored: crate::session::SessionStatus, live: Ru
 fn primary_conversation_rows(
     detail: &DesktopSessionDetail,
 ) -> Vec<(super::models::DesktopTranscriptRowKind, String)> {
-    use super::models::DesktopTranscriptRowKind::{Assistant, Error, User};
-
-    let mut rows = Vec::new();
-    let mut user: Option<String> = None;
-    let mut errors: Vec<String> = Vec::new();
-    let mut final_assistant: Option<String> = None;
-    let flush = |rows: &mut Vec<_>,
-                 user: &mut Option<String>,
-                 errors: &mut Vec<String>,
-                 final_assistant: &mut Option<String>| {
-        if let Some(body) = user.take() {
-            rows.push((User, body));
-        }
-        rows.extend(errors.drain(..).map(|body| (Error, body)));
-        if let Some(body) = final_assistant.take() {
-            rows.push((Assistant, body));
-        }
-    };
-
-    for row in &detail.transcript_rows {
-        match row.row_kind {
-            User => {
-                flush(&mut rows, &mut user, &mut errors, &mut final_assistant);
-                user = Some(row.body.clone());
-            }
-            Assistant if !row.body.trim().is_empty() => {
-                final_assistant = Some(row.body.clone());
-            }
-            Error => errors.push(row.body.clone()),
-            _ => {}
-        }
-    }
-    flush(&mut rows, &mut user, &mut errors, &mut final_assistant);
-    rows
+    primary_conversation_rows_from_rows(&detail.transcript_rows)
 }
 
 fn merge_contiguous_turn_pages(
@@ -696,7 +700,7 @@ mod tests {
             cwd: "C:/workspace".into(),
             model: "model".to_string(),
             base_url: "http://127.0.0.1:1234".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: Default::default(),
             provider_connection: None,
             session_settings_revision: 0,
@@ -2214,6 +2218,65 @@ mod tests {
     }
 
     #[test]
+    fn terminal_refresh_recovers_only_durable_steers_missing_from_live_rows() {
+        let session = session();
+        let turn = TurnId::new();
+        let mut live = AppState::default();
+        live.current_session_id = Some(session.id);
+        live.run_status = RunStatus::Completed;
+        live.transcript_entries = vec![TranscriptEntry {
+            kind: TranscriptKind::User,
+            title: "User".to_string(),
+            body: "original request".to_string(),
+            response_id: None,
+            tool_call_id: None,
+        }];
+        let render = |payload, source| {
+            let mut extra = turn_item(session.id, turn, 2, payload);
+            extra.source_item_id = source;
+            let items = vec![
+                turn_item(
+                    session.id,
+                    turn,
+                    1,
+                    TurnItemPayload::UserMessage {
+                        text: "original request".into(),
+                    },
+                ),
+                extra,
+                turn_item(
+                    session.id,
+                    turn,
+                    3,
+                    TurnItemPayload::AgentMessage {
+                        text: "result".into(),
+                    },
+                ),
+            ];
+            let read = canonical_read(&session, 0, 3, 3, items);
+            OpenSessionView::from_loaded(&read).live_detail(&live, None)
+        };
+        let steer = || TurnItemPayload::SteerMessage {
+            text: "additional instruction".into(),
+        };
+        let id = Some(HistoryItemId::new());
+        let detail = render(steer(), id);
+        assert_eq!(
+            detail
+                .transcript_text
+                .matches("additional instruction")
+                .count(),
+            1
+        );
+        assert!(detail.transcript_text.contains("result"));
+        assert!(!render(steer(), None).transcript_text.contains("result"));
+        let other = TurnItemPayload::UserMessage {
+            text: "additional instruction".into(),
+        };
+        assert!(!render(other, id).transcript_text.contains("result"));
+    }
+
+    #[test]
     fn terminal_reconciliation_rejects_divergent_primary_content() {
         let stored = vec![
             (DesktopTranscriptRowKind::User, "first request".to_string()),
@@ -2236,6 +2299,7 @@ mod tests {
                     "canonical error".to_string()
                 ),
             ],
+            &[],
         ));
         assert!(!canonical_suffix_covers_live_conversation(
             &stored,
@@ -2251,6 +2315,7 @@ mod tests {
                     "canonical error".to_string()
                 ),
             ],
+            &[],
         ));
         assert!(!canonical_suffix_covers_live_conversation(
             &stored,
@@ -2263,6 +2328,7 @@ mod tests {
                     "canonical error".to_string()
                 ),
             ],
+            &[],
         ));
         assert!(!canonical_suffix_covers_live_conversation(
             &stored,
@@ -2275,6 +2341,7 @@ mod tests {
                     "different error".to_string()
                 ),
             ],
+            &[],
         ));
     }
 

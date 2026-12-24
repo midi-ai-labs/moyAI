@@ -73,8 +73,8 @@ test("shared chat rename, delete and local departure send exact Hub identities",
 test("an execution device chooses its existing project folder once and carries the previous path for a safe change", async () => {
   const device = createDeviceNetworkUiState();
   const execution: DeviceExecutionProjection = { revision: "3", state: "ready", projects: [{ id: "project-a", label: "TODO アプリ", can_control: true,
-    can_execute: true, environment_id: "environment-a", preparation_state: "ready", error: null, directory: "C:\\old", access_mode: "default" }],
-    review: null, directory: "C:\\base", access_mode: "default", accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
+    can_execute: true, environment_id: "environment-a", preparation_state: "ready", error: null, directory: "C:\\old", access_mode: "auto_review" }],
+    review: null, directory: "C:\\base", access_mode: "auto_review", accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
   device.execution = execution;
   assert.match(renderDeviceExecution(device), /data-action="bind-project-folder" data-value="project-a"/);
   const calls: Array<{name: string; args: unknown}> = [];
@@ -91,7 +91,7 @@ test("an execution device chooses its existing project folder once and carries t
     await bindProjectFolder(context, "project-a");
     assert.deepEqual(calls.find(call => call.name === "shared_work_command")?.args, { expectedGeneration: "1", request: {
       kind: "bind_project_folder", project_id: "project-a", environment_id: "environment-a", directory: "C:\\new",
-      access_mode: "default", expected_directory: "C:\\old",
+      access_mode: "auto_review", expected_directory: "C:\\old",
     } });
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });
@@ -100,9 +100,9 @@ test("an execution-only device can bind its folder without a controller project 
   const device = createDeviceNetworkUiState();
   const project = { id: "project-a", label: "TODO アプリ", can_control: false, can_execute: true,
     environment_id: "environment-b", preparation_state: "pending" as const, error: null,
-    directory: null, access_mode: "default" as const };
+    directory: null, access_mode: "auto_review" as const };
   const before: DeviceExecutionProjection = { revision: "3", state: "ready", projects: [project],
-    review: null, directory: "C:\\base", access_mode: "default", accepting: true, can_pause: true,
+    review: null, directory: "C:\\base", access_mode: "auto_review", accepting: true, can_pause: true,
     can_resume: false, error: null, unknown_attempts: [] };
   device.execution = before;
   assert.match(renderDeviceExecution(device), /data-action="bind-project-folder" data-value="project-a"/);
@@ -123,7 +123,7 @@ test("an execution-only device can bind its folder without a controller project 
     await bindProjectFolder(context, "project-a");
     assert.deepEqual(calls.find(call => call.name === "shared_work_command")?.args, { expectedGeneration: "1", request: {
       kind: "bind_project_folder", project_id: "project-a", environment_id: "environment-b", directory: "C:\\existing",
-      access_mode: "default", expected_directory: null,
+      access_mode: "auto_review", expected_directory: null,
     } });
     assert.equal(device.executionError, "");
     assert.equal(device.execution?.projects[0].directory, "\\\\?\\C:\\existing");
@@ -134,7 +134,7 @@ test("folder binding explains a returned command failure", async () => {
   const device = createDeviceNetworkUiState();
   const execution: DeviceExecutionProjection = { revision: "3", state: "ready", projects: [{ id: "project-a", label: "TODO アプリ",
     can_control: false, can_execute: true, environment_id: "environment-b", preparation_state: "pending", error: null,
-    directory: null, access_mode: "default" }], review: null, directory: "C:\\base", access_mode: "default",
+    directory: null, access_mode: "auto_review" }], review: null, directory: "C:\\base", access_mode: "auto_review",
     accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
   device.execution = execution;
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -157,8 +157,8 @@ test("an execution-only PC can confirm leaving from Settings and retains the dur
   const shared = sharedUiFixture();
   const execution: DeviceExecutionProjection = { revision: "3", state: "ready", projects: [{ id: "project-a", label: "TODO アプリ",
     can_control: false, can_execute: true, environment_id: "environment-b", preparation_state: "ready", error: null,
-    directory: "C:\\existing", access_mode: "default", participation_generation: 7 }],
-    review: null, directory: "C:\\base", access_mode: "default", accepting: true, can_pause: true,
+    directory: "C:\\existing", access_mode: "auto_review", participation_generation: 7 }],
+    review: null, directory: "C:\\base", access_mode: "auto_review", accepting: true, can_pause: true,
     can_resume: false, error: null, unknown_attempts: [] };
   device.execution = execution;
   const context = { uiState: { deviceNetwork: device, sharedWork: shared }, getViewState: () => ({ overlay: "hub" }), rerender() {} } as unknown as ActionContext;
@@ -194,8 +194,8 @@ test("an execution-only PC can confirm leaving from Settings and retains the dur
 test("a folder choice made against a changed mapping does not submit and explains the conflict", async () => {
   const device = createDeviceNetworkUiState();
   const before: DeviceExecutionProjection = { revision: "3", state: "ready", projects: [{ id: "project-a", label: "TODO アプリ", can_control: true,
-    can_execute: true, environment_id: "environment-a", preparation_state: "ready", error: null, directory: "C:\\old", access_mode: "default" }],
-    review: null, directory: "C:\\base", access_mode: "default", accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
+    can_execute: true, environment_id: "environment-a", preparation_state: "ready", error: null, directory: "C:\\old", access_mode: "auto_review" }],
+    review: null, directory: "C:\\base", access_mode: "auto_review", accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
   device.execution = before;
   const calls: string[] = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");

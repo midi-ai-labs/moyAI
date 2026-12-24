@@ -545,7 +545,7 @@ async fn tls_script_connections(
                     .map(|(_, value)| value.trim());
                 assert_eq!(
                     capabilities,
-                    Some(super::protocol::MULTI_DEVICE_SESSION_CAPABILITY),
+                    Some("multi_device_session_v2,approval_protection_v1"),
                     "Runner must advertise its exact protocol before assignment delivery"
                 );
             }
@@ -698,7 +698,7 @@ async fn project_folder_binding_uses_existing_contents_and_reports_current_parti
                 "project",
                 "fresh-env",
                 selected.clone(),
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 None,
             )
             .await
@@ -723,7 +723,7 @@ async fn project_folder_binding_uses_existing_contents_and_reports_current_parti
                 "project",
                 "next-env",
                 selected.clone(),
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 None,
             )
             .await
@@ -746,7 +746,7 @@ async fn project_folder_binding_uses_existing_contents_and_reports_current_parti
                 "project",
                 "next-env",
                 moved.clone(),
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 None,
             )
             .await
@@ -1325,7 +1325,7 @@ async fn legacy_missing_folder_rebind_keeps_authority_guards_and_recovers_a_lost
     );
     assert!(!selected.exists());
     assert!(controller.settings.mapping("environment").is_err());
-    let access = crate::config::AccessMode::Default;
+    let access = crate::config::AccessMode::AutoReview;
     assert!(
         controller
             .bind_project_folder("project", "environment", moved.clone(), access, None)
@@ -1798,7 +1798,7 @@ async fn lost_yield_ack_then_admission_denial_reconciles_the_original_over_real_
             environments: vec![EnvironmentMapping {
                 environment_id: "environment".into(),
                 directory: root.clone(),
-                access_mode: crate::config::AccessMode::Default,
+                access_mode: crate::config::AccessMode::AutoReview,
                 allowed_child_environments: vec!["solver".into()],
             }],
         };

@@ -46,7 +46,7 @@ For team use, an administrator [prepares Hub](https://github.com/midi-ai-labs/mo
 
 New prose, revisions and explanatory comments use moyAI's own built-in writing guidance, informed by the editing principles of [yomiyasu](https://github.com/nanaism/yomiyasu). It asks the AI to respect the requested reader, purpose and genre, preserve meaning and conditions, and check factual writing against provided sources while retaining deliberate voice and ambiguity in creative work. No setup or skill installation is required.
 
-Security review uses original guidance informed by OWASP, a built-in Skill, and checks against actual operation records. Missing or outdated reviews and remaining findings appear in conversation feedback. Task completion is not a security certification; see [the review workflow and its limits](docs/security-review.md).
+The agent is instructed to check the final deliverables against your request. Ask for a security review to have it inspect a specific area using the built-in guide. See [what the review covers and its limits](docs/security-review.md).
 
 ## Quick Start
 

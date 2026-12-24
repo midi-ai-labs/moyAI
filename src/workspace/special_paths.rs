@@ -69,7 +69,14 @@ pub fn is_skill_file(root: &Utf8Path, path: &Utf8Path) -> bool {
 }
 
 pub(super) fn is_protected_workspace_authority_path(root: &Utf8Path, path: &Utf8Path) -> bool {
-    is_instruction_file(path) || is_rule_file(root, path) || is_skill_file(root, path)
+    is_instruction_file(path)
+        || is_rule_file(root, path)
+        || is_skill_file(root, path)
+        || relative_workspace_path(root, path).is_some_and(|relative| {
+            relative
+                .components()
+                .any(|part| authority_component_eq(part.as_str(), ".git"))
+        })
 }
 
 fn relative_workspace_path(root: &Utf8Path, path: &Utf8Path) -> Option<Utf8PathBuf> {

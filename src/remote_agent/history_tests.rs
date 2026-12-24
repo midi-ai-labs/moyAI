@@ -37,7 +37,7 @@ async fn fixture() -> (tempfile::TempDir, App, NewSession) {
         cwd: workspace,
         model: "fixture-model".into(),
         base_url: "http://127.0.0.1:9/v1".into(),
-        access_mode: AccessMode::Default,
+        access_mode: AccessMode::AutoReview,
         provider_connection: None,
     };
     (temp, app, draft)

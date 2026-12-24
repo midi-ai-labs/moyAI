@@ -21,12 +21,9 @@ Run a PowerShell command in a fresh, non-profile shell.
   this task; an execution-policy rejection is evidence to report, not permission
   to bypass it.
 
-Workspace modes use the native workspace-write OS sandbox. Keep
-`sandbox_permissions=use_default` unless this exact command is known to require
-unrestricted execution or a prior default run shows a sandbox-caused OS access
-denial, including a Windows child-created protected-DACL temp path; a nonzero
-exit alone is not sufficient. `require_escalated` starts a new reviewed execution,
-requires concise justification, and never replays the failed command automatically.
-Approved elevation and Full Access run without the sandbox.
+In workspace modes, shell approval preserves file protection. Only Full Access removes it. To deliver a finished
+file outside the workspace, use `write` once per file with `copy_from`
+(workspace source) and `path` (destination). After an access denial, use a
+writable workspace path or report the blocked step and continue independent work.
 
 Shell side effects have no typed file-change owner; current edit baselines are retained and revalidated per path against current contents before the next whole-file write.

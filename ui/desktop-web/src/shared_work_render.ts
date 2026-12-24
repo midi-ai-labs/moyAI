@@ -33,22 +33,22 @@ function renderApprovalOperation(request: ApprovalRequest): string {
     if (detail.startsWith(guardianReasonPrefix)) return [];
     if ((operation && detail === `操作: ${operation}`) || (target && detail === `対象: ${target}`)) return [];
     if (shell) {
-      for (const [prefix, label] of [["Command: ", "実行コマンド"], ["Workdir: ", "実行するフォルダー"], ["Requested sandbox elevation: ", "保護を外す理由（AIの説明）"]]) {
+      for (const [prefix, label] of [["Command: ", "実行コマンド"], ["Workdir: ", "実行するフォルダー"], ["Requested sandbox elevation: ", "承認を求める理由（AIの説明）"]]) {
         if (detail.startsWith(prefix)) {
           const value = detail.slice(prefix.length);
           return [`<p><strong>${label}</strong></p><pre>${esc(prefix === "Workdir: " ? displayPath(value) : value)}</pre>`];
         }
       }
       if (detail.startsWith("Canonical executable candidate (identity pinned): ")
-        || detail === "execution boundary: approval grants this process effect elevation outside the workspace-write OS sandbox"
-        || detail === "Workspace modes run this process in the native workspace-write OS sandbox; an approved elevation or Full Access runs it unrestricted under the current user account. The unelevated Windows backend uses advisory network controls rather than firewall enforcement.") return [];
+        || detail === "execution boundary: approval keeps the workspace-write OS sandbox active"
+        || detail === "Workspace modes run this process in the native workspace-write OS sandbox; approval keeps file protection active. Only Full Access runs unrestricted. Windows network controls are advisory.") return [];
     }
     return [`<pre>${esc(detail)}</pre>`];
   });
   const risks = request.risks.map(permissionRiskLabel);
-  const permission = shell ? '<p class="shared-error"><strong>許可すると、このコマンドを作業フォルダー内に限定する保護を外して実行します。</strong>実行PCのユーザー権限で、表示された対象以外のファイル操作や外部通信も可能になります。</p>' : "";
+  const permission = shell ? '<p class="shared-error"><strong>許可後もファイルの保護は続きます。</strong>外部との通信は可能です。</p>' : "";
   const summary = shell ? "次のコマンドを実行しようとしています。" : request.summary;
-  const outside = request.outside_workspace ? `<p class="shared-error">${shell ? "作業フォルダー外への操作、または保護を外した実行の要求を含みます。" : "実行環境の作業フォルダー外への操作を含みます。"}</p>` : "";
+  const outside = request.outside_workspace ? `<p class="shared-error">${shell ? "作業フォルダー外への操作または個別の確認を求める操作を含みます。" : "実行環境の作業フォルダー外への操作を含みます。"}</p>` : "";
   const targets = request.targets.map(item => esc(displayPath(item))).join("、") || esc(target ?? "指定なし");
   const targetList = `<p><strong>対象:</strong> ${targets}</p>`;
   return `<p>${esc(summary)}</p>${shell ? "" : targetList}<div class="shared-approval-operation" aria-label="実行する操作">${details.join("") || (shell ? "<p>具体的な操作内容が記載されていません。元の承認データを確認してください。</p>" : "")}</div>${shell ? targetList : ""}${reviewReason ? `<p><strong>確認が必要な理由</strong><br>${esc(reviewReason)}</p>` : ""}${outside}${permission}${risks.length ? `<p>操作前の確認事項: ${risks.map(esc).join("、")}</p>${shell ? '<p class="shared-secondary">コマンドに含まれる文字列からの判定です。実際に行う操作は、上のコマンドを確認してください。</p>' : ""}` : ""}`;

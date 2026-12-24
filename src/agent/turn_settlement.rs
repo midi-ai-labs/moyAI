@@ -16,14 +16,6 @@ impl AgentLoop {
         sink: &mut dyn RunEventSink,
     ) -> Result<shared::AgentRunOutcome, AgentError> {
         let repo = self.store.session_repo();
-        let review_state =
-            repo.security_review_state(request.session.session.id, request.turn_id())?;
-        if let Some(feedback) = security_review::completion_feedback(&review_state) {
-            sink.emit(RunEvent::RecoverableRuntimeFeedback {
-                session_id: request.session.session.id,
-                feedback,
-            })?;
-        }
         let terminal = DurableTurnTerminal {
             outcome: crate::protocol::TurnTerminalOutcome::Completed,
             final_response_id: tally.last_model_response_id,

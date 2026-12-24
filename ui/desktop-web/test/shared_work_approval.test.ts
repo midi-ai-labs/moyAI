@@ -17,8 +17,8 @@ function approval(request: Partial<Request> = {}) {
         "Command: & './Summarize-Numbers.ps1'\nGet-Content './onboarding-result.md'",
         "Workdir: C:/Approved",
         "Canonical executable candidate (identity pinned): C:/Windows/powershell.exe",
-        "Workspace modes run this process in the native workspace-write OS sandbox; an approved elevation or Full Access runs it unrestricted under the current user account. The unelevated Windows backend uses advisory network controls rather than firewall enforcement.",
-        "execution boundary: approval grants this process effect elevation outside the workspace-write OS sandbox",
+        "Workspace modes run this process in the native workspace-write OS sandbox; approval keeps file protection active. Only Full Access runs unrestricted. Windows network controls are advisory.",
+        "execution boundary: approval keeps the workspace-write OS sandbox active",
       ],
       outside_workspace: false, risks: ["network", "external_connection", "unclassified_shell"],
       ...request,
@@ -37,8 +37,8 @@ test("shell approval presents the exact command and real permission effect befor
   assert.ok(visible.indexOf("実行するフォルダー") < visible.indexOf("実行コマンド"));
   assert.ok(visible.indexOf("Get-Content &#039;./onboarding-result.md&#039;") < visible.indexOf("<strong>対象:</strong>"), "shell targets must not push the actual command below the first review screen");
   assert.match(visible, /C:\/Approved/);
-  assert.match(visible, /作業フォルダー内に限定する保護を外して実行/);
-  assert.match(visible, /対象以外のファイル操作や外部通信も可能/);
+  assert.match(visible, /許可後もファイルの保護は続きます/);
+  assert.match(visible, /外部との通信は可能です/);
   assert.match(visible, /ネットワーク通信/);
   assert.match(visible, /影響を自動で判定できないコマンド/);
   assert.match(visible, /ネットワーク通信を含む可能性/);
@@ -90,7 +90,7 @@ test("missing command details do not imply that a shell request is safe or speci
   const { visible, section } = approval({ details: [], targets: [], risks: [] });
   assert.match(visible, /指定なし/);
   assert.match(visible, /具体的な操作内容が記載されていません/);
-  assert.match(visible, /保護を外して実行/);
+  assert.match(visible, /許可後もファイルの保護は続きます/);
   assert.match(section, /Run the CSV aggregation script/);
 });
 

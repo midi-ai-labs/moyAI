@@ -196,6 +196,7 @@ macro_rules! desktop_command_manifest {
             toggle_access_mode,
             preview_window_opacity,
             set_window_opacity,
+            approve_deferred,
             answer_permission,
             start_window_drag,
             minimize_window,
@@ -7167,12 +7168,30 @@ fn apply_windows_window_opacity(window: &tauri::WebviewWindow, percent: i32) -> 
 }
 
 #[tauri::command]
+async fn approve_deferred(
+    controller: State<'_, SharedController>,
+    session_id: String,
+    permission_id: String,
+    expected_run_target: DesktopRunMutationTarget,
+) -> Result<DesktopWebState, DesktopCommandError> {
+    mutate_controller_checked(controller, |controller| {
+        let turn = ensure_run_mutation_target(controller, &expected_run_target)?;
+        controller
+            .approve_deferred(&session_id, &permission_id, turn)
+            .map_err(DesktopCommandConflict::new)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn answer_permission(
     controller: State<'_, SharedController>,
     decision: ReviewDecision,
     confirmation_id: String,
     remote_job_id: Option<String>,
     remote_profile_id: Option<String>,
+    comment: Option<String>,
+    held: Option<String>,
 ) -> Result<DesktopWebState, DesktopCommandError> {
     if remote_job_id.is_some() || remote_profile_id.is_some() {
         let mut controller = controller.lock().await;
@@ -7217,6 +7236,22 @@ async fn answer_permission(
         .map_err(DesktopCommandError::internal)?;
     let mut controller = controller.lock().await;
     controller.drain_runtime_messages();
+    let saved = controller
+        .stage_card_input(confirmation_id, decision, comment.as_deref(), held)
+        .map_err(|message| {
+            command_conflict_error(&mut controller, DesktopCommandConflict::new(message))
+        })?;
+    if let Some(saved) = saved
+        && !saved.await.unwrap_or(false)
+    {
+        return Err(command_conflict_error(
+            &mut controller,
+            DesktopCommandConflict::new("追加入力を保存できませんでした。"),
+        ));
+    }
+    if let Some(text) = comment {
+        controller.attach_card_comment(confirmation_id, text);
+    }
     match controller.answer_permission(confirmation_id, decision) {
         PendingPermissionResolution::Resolved => {
             controller.drain_runtime_messages();
@@ -7949,7 +7984,7 @@ mod tests {
                 api_key_env: None,
                 extra_headers: Default::default(),
             }),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: crate::session::SessionModelParameters::default(),
             session_settings_revision: 7,
             created_at_ms: 1,
@@ -8018,7 +8053,7 @@ mod tests {
                 api_key_env: Some("OLD_KEY".to_string()),
                 extra_headers: headers.clone(),
             }),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: crate::session::SessionModelParameters::default(),
             session_settings_revision: 7,
             created_at_ms: 1,
@@ -9888,7 +9923,7 @@ mod tests {
             workspace_path: "C:/workspace".to_string(),
             session_id: Some("session-a".to_string()),
             config_generation: "7".to_string(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             runtime_owner_token: "root:11".to_string(),
         };
 
@@ -9898,7 +9933,7 @@ mod tests {
                 "C:/workspace",
                 Some("session-a".to_string()),
                 7,
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 "root:11".to_string(),
             )
             .is_ok()
@@ -9908,21 +9943,21 @@ mod tests {
                 "C:/other",
                 Some("session-a".to_string()),
                 7,
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 "root:11".to_string(),
             ),
             (
                 "C:/workspace",
                 Some("session-b".to_string()),
                 7,
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 "root:11".to_string(),
             ),
             (
                 "C:/workspace",
                 Some("session-a".to_string()),
                 8,
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 "root:11".to_string(),
             ),
             (
@@ -9936,7 +9971,7 @@ mod tests {
                 "C:/workspace",
                 Some("session-a".to_string()),
                 7,
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 "tree:11".to_string(),
             ),
         ] {

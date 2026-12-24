@@ -449,7 +449,7 @@ pub fn read_file_with_identity(
     Ok((bytes, identity))
 }
 
-fn read_file_identity_bounded(
+pub(crate) fn read_file_identity_bounded(
     path: &Utf8Path,
     maximum_bytes: u64,
 ) -> Result<FileContentIdentity, EditError> {

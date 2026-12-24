@@ -405,12 +405,7 @@ fn access_mode_from_document(document: &toml::Value) -> Result<AccessMode, Strin
     let value = value
         .as_str()
         .ok_or_else(|| "permissions.access_mode must be a string".to_string())?;
-    match value {
-        "default" | "standard" => Ok(AccessMode::Default),
-        "auto_review" | "auto-review" => Ok(AccessMode::AutoReview),
-        "full_access" | "full-access" => Ok(AccessMode::FullAccess),
-        _ => Err(format!("unknown permissions.access_mode `{value}`")),
-    }
+    AccessMode::parse(value).ok_or_else(|| format!("unknown permissions.access_mode `{value}`"))
 }
 
 fn save_config_sections(
@@ -2121,7 +2116,6 @@ mod tests {
         for (mode, expected) in [
             (AccessMode::AutoReview, "auto_review"),
             (AccessMode::FullAccess, "full_access"),
-            (AccessMode::Default, "default"),
         ] {
             save_access_mode(&path, mode).expect("remember access mode");
 
@@ -2172,11 +2166,11 @@ mod tests {
         .expect("seed config");
 
         assert!(
-            compare_and_set_access_mode(&path, AccessMode::Default, AccessMode::FullAccess)
+            compare_and_set_access_mode(&path, AccessMode::AutoReview, AccessMode::FullAccess)
                 .expect("first CAS")
         );
         assert!(
-            !compare_and_set_access_mode(&path, AccessMode::Default, AccessMode::Default)
+            !compare_and_set_access_mode(&path, AccessMode::AutoReview, AccessMode::AutoReview)
                 .expect("stale CAS")
         );
 

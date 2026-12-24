@@ -34,18 +34,20 @@ pub struct ShellInput {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub sandbox_permissions: ShellSandboxPermissions,
-    #[serde(default)]
-    pub justification: String,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShellSandboxPermissions {
-    #[default]
-    UseDefault,
-    RequireEscalated,
+impl ShellInput {
+    fn parse(raw: serde_json::Value, ctx: &ToolContext<'_>) -> Result<Self, ToolError> {
+        // A replayed request for different authority must never become a normal command.
+        if raw
+            .get("sandbox_permissions")
+            .is_some_and(|v| v != "use_default")
+            || raw.get("justification").is_some_and(|v| v != "")
+        {
+            return ctx.decline_legacy_elevation();
+        }
+        Ok(serde_json::from_value(raw)?)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -63,7 +65,7 @@ impl Tool for ShellTool {
         let description = if cfg!(windows) {
             include_str!("../../assets/prompts/shell_powershell.md")
         } else {
-            "Run a bash command. Workspace modes require a supported native workspace-write OS sandbox. Keep sandbox_permissions=use_default unless this exact command is known to require unrestricted execution or a prior default run shows a sandbox-caused OS access denial; a nonzero exit alone is not sufficient. require_escalated starts a new reviewed execution, requires concise justification, and never replays the failed command automatically. Approved elevation and Full Access run without the sandbox. Shell side effects have no typed file-change owner; current edit baselines are retained and revalidated per path against current contents before the next whole-file write."
+            "Run a bash command. Approval preserves workspace-write file protection. Use write with copy_from and path to request export of each finished file. After access denial, use a writable workspace path or continue independent work. Only Full Access runs unrestricted. Shell side effects have no typed file-change owner; current edit baselines are retained and revalidated per path against current contents before the next whole-file write."
         };
         ToolSpec {
             name: ToolName::Shell,
@@ -76,13 +78,7 @@ impl Tool for ShellTool {
                     "command": { "type": "string" },
                     "workdir": { "type": "string" },
                     "timeout_ms": { "type": "integer" },
-                    "description": { "type": "string" },
-                    "sandbox_permissions": {
-                        "type": "string",
-                        "enum": ["use_default", "require_escalated"],
-                        "description": "Keep use_default unless this exact command is known to require unrestricted execution or a prior default run shows a sandbox-caused OS access denial. A nonzero exit alone is not sufficient. require_escalated starts a new reviewed execution, requires justification, and never automatically replays the failed command."
-                    },
-                    "justification": { "type": "string" }
+                    "description": { "type": "string" }
                 }
             }),
         }
@@ -93,7 +89,7 @@ impl Tool for ShellTool {
         raw_arguments: serde_json::Value,
         mut ctx: ToolContext<'_>,
     ) -> Result<ToolResult, ToolError> {
-        let input = serde_json::from_value::<ShellInput>(raw_arguments)?;
+        let input = ShellInput::parse(raw_arguments, &ctx)?;
         let ShellPermissionIntent {
             guarded,
             description,
@@ -157,10 +153,21 @@ impl Tool for ShellTool {
             "not_started"
         };
         let sandbox_failure_hint = classify_shell_sandbox_failure_hint(&sandbox_plan, &output);
+        let excel = matches!(sandbox_plan, ProcessSandboxPlan::WorkspaceWrite(_))
+            && input
+                .command
+                .to_ascii_lowercase()
+                .contains("excel.application")
+            && (output.exit_code != Some(0) || !output.stderr.is_empty());
+        let reply = if excel {
+            "Excelは起動できません。ほかの方法でファイルを作成してください。".to_string()
+        } else {
+            preview.preview_text
+        };
 
         Ok(ToolResult {
             title: description,
-            output_text: preview.preview_text,
+            output_text: reply,
             metadata: json!({
                 "exit_code": output.exit_code,
                 "timeout": output.timed_out,
@@ -236,7 +243,6 @@ fn shell_permission_intent(
     config: &crate::config::ResolvedConfig,
     input: &ShellInput,
 ) -> Result<ShellPermissionIntent, ToolError> {
-    let requested_elevation = shell_requested_elevation(input)?;
     let requested_workdir = input
         .workdir
         .clone()
@@ -258,12 +264,21 @@ fn shell_permission_intent(
         &workspace.root,
     )?;
     let literal_paths = shell_literal_paths(&guarded.absolute, &input.command, family);
-    let outside_workspace = requested_elevation
+    let words = command_tokens(&input.command);
+    let outside_write = literal_paths
+        .write_targets
+        .iter()
+        .any(|p| path_is_outside_writable_boundary(workspace, p));
+    let outside_workspace = outside_write
         || (!guarded.inside_workspace && !guarded.trusted_external)
-        || literal_paths
-            .paths
-            .iter()
-            .any(|path| path_is_outside_writable_boundary(workspace, path));
+        || literal_paths.paths.iter().any(|path| {
+            path_is_outside_writable_boundary(workspace, path)
+                && !workspace
+                    .path_policy
+                    .additional_read_roots
+                    .iter()
+                    .any(|root| PathGuard::security_path_is_within(path, root).unwrap_or(false))
+        });
     let description = if input.description.trim().is_empty() {
         default_description(&input.command)
     } else {
@@ -276,6 +291,29 @@ fn shell_permission_intent(
         &literal_paths,
         shell_has_move_risk_for_family(&input.command, family),
     );
+    if outside_write {
+        risks.push(PermissionRisk::ExternalMutation);
+    }
+    if words.iter().any(|w| w == "git")
+        && words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "add"
+                    | "commit"
+                    | "reset"
+                    | "rebase"
+                    | "revert"
+                    | "merge"
+                    | "push"
+                    | "cherry-pick"
+                    | "update-ref"
+                    | "reflog"
+            )
+        })
+        && !risks.contains(&PermissionRisk::ProtectedWorkspaceAuthority)
+    {
+        risks.push(PermissionRisk::ProtectedWorkspaceAuthority);
+    }
     let requires_typed_review = match family {
         ShellFamily::PowerShell => powershell_command_requires_typed_review(&input.command),
         ShellFamily::Bash => shell_command_has_child_interpreter_boundary(&input.command),
@@ -307,12 +345,6 @@ fn shell_permission_intent(
             targets.push(program.path().to_path_buf());
         }
     }
-    if requested_elevation {
-        details.push(format!(
-            "Requested sandbox elevation: {}",
-            input.justification.trim()
-        ));
-    }
     Ok(ShellPermissionIntent {
         guarded,
         description,
@@ -339,17 +371,6 @@ fn shell_permission_targets(
         }
     }
     targets
-}
-
-fn shell_requested_elevation(input: &ShellInput) -> Result<bool, ToolError> {
-    let requested = input.sandbox_permissions == ShellSandboxPermissions::RequireEscalated;
-    if requested && input.justification.trim().is_empty() {
-        return Err(ToolError::Message(
-            "shell sandbox_permissions=require_escalated requires a concise justification"
-                .to_string(),
-        ));
-    }
-    Ok(requested)
 }
 
 fn shell_output_sections(
@@ -1020,6 +1041,7 @@ fn references_outside_workspace_from(
 #[derive(Default)]
 struct ShellLiteralPaths {
     paths: Vec<Utf8PathBuf>,
+    write_targets: Vec<Utf8PathBuf>,
     unresolved: bool,
 }
 
@@ -1348,6 +1370,19 @@ fn shell_literal_paths(
         let mut positional = 0;
         let mut bound_path = false;
         for (index, word) in words.iter().enumerate() {
+            // An absolute program name is not a request to read an external data file.
+            if index == head_index && known_head {
+                let path = Utf8Path::new(&word.text);
+                if path.is_absolute()
+                    && path.is_file()
+                    && (!cfg!(windows)
+                        || path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+                {
+                    continue;
+                }
+            }
             let mut parameter = next_parameter.take();
             let option = index > head_index && parameter.is_none() && word.option_prefix;
             let value = if option {
@@ -1400,6 +1435,40 @@ fn shell_literal_paths(
                 }
                 None => value,
             };
+            // Only a known destination is a proposed outside change. Reading an
+            // input and saving a local result still needs review of that input.
+            let destination = if word.redirection {
+                !command.contains('<')
+            } else if !known_head || ambiguous_binding || index <= head_index {
+                false
+            } else {
+                match head_name.as_str() {
+                    "copy-item" | "copy" | "cp" => {
+                        parameter.as_deref() == Some("-destination")
+                            || (parameter.is_none() && positional >= 2 && index + 1 == words.len())
+                    }
+                    "set-content" | "add-content" | "clear-content" | "new-item" | "out-file"
+                    | "export-csv" | "tee" | "tee-object" => {
+                        matches!(
+                            parameter.as_deref(),
+                            Some("-path" | "-literalpath" | "-filepath")
+                        ) || (parameter.is_none() && positional == 1)
+                    }
+                    "move-item" | "rename-item" | "remove-item" | "move" | "mv" | "ren"
+                    | "rename" | "rm" | "del" | "rd" | "rmdir" | "mkdir" | "touch" => !option,
+                    _ => false,
+                }
+            };
+            if destination
+                && word.literal
+                && !child
+                && (Utf8Path::new(value).is_absolute()
+                    || (known_cwd && has_parent_path_component(value)))
+                && let Ok(path) =
+                    crate::workspace::project::normalize_path(workdir, Utf8Path::new(value))
+            {
+                paths.write_targets.push(path);
+            }
             let drive_relative = cfg!(windows) && is_windows_drive_relative(value);
             if drive_relative
                 && (!known_cwd || child || !word.literal || !(path_command || word.redirection))
@@ -1727,7 +1796,7 @@ fn shell_permission_details(command: &str, workdir: &Utf8Path) -> Vec<String> {
     vec![
         format!("Command: {}", command.trim()),
         format!("Workdir: {workdir}"),
-        "Workspace modes run this process in the native workspace-write OS sandbox; an approved elevation or Full Access runs it unrestricted under the current user account. The unelevated Windows backend uses advisory network controls rather than firewall enforcement."
+        "Workspace modes run this process in the native workspace-write OS sandbox; approval keeps file protection active. Only Full Access runs unrestricted. Windows network controls are advisory."
             .to_string(),
     ]
 }
@@ -2045,7 +2114,7 @@ fn shell_requires_external_connection_review(command: &str) -> bool {
     })
 }
 
-fn command_tokens(command: &str) -> Vec<String> {
+pub(super) fn command_tokens(command: &str) -> Vec<String> {
     command
         .to_ascii_lowercase()
         .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
@@ -2420,6 +2489,7 @@ fn command_mentions_configured_instruction_target(
 
 #[cfg(test)]
 mod tests {
+    mod deferred;
     mod managed_tests;
     use camino::Utf8PathBuf;
     use std::sync::Arc;
@@ -2929,8 +2999,8 @@ mod tests {
                 WorkspaceDiscovery::discover_fixed_root(&root, &config).expect("workspace");
             let mut input: super::ShellInput = serde_json::from_value(serde_json::json!({
                 "command": command, "workdir": "nested", "description": "the user approved it",
-                "sandbox_permissions": "require_escalated", "justification": "history makes it safe",
-            })).expect("input");
+            }))
+            .expect("input");
             let intent =
                 super::shell_permission_intent(&workspace, &config, &input).expect("intent");
             let evidence = intent
@@ -2955,7 +3025,6 @@ mod tests {
             );
             assert_eq!(arguments, &expected_args);
             input.description = "do not trust this explanation".into();
-            input.justification = "another model explanation".into();
             let changed = super::shell_permission_intent(&workspace, &config, &input)
                 .expect("changed intent");
             assert_eq!(
@@ -2991,7 +3060,7 @@ mod tests {
         let config = ResolvedConfig::default();
         let workspace = WorkspaceDiscovery::discover_fixed_root(&root, &config).expect("workspace");
         let workspace_write = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace-write plan");
@@ -3356,6 +3425,57 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn review94_external_input_and_external_destination_have_distinct_admissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        let work = base.join("work");
+        let outside = base.join("outside");
+        for d in [&work, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let src = outside.join("input.csv");
+        std::fs::write(&src, "header").unwrap();
+        let config = ResolvedConfig::default();
+        for registered in [false, true] {
+            let mut workspace = WorkspaceDiscovery::discover_fixed_root(&work, &config).unwrap();
+            if registered {
+                workspace
+                    .path_policy
+                    .additional_read_roots
+                    .push(outside.clone());
+            }
+            for (cmd, external_write) in [
+                (format!("Copy-Item '{src}' ./input.csv"), false),
+                (
+                    format!("Copy-Item -LiteralPath '{src}' -Destination result.csv"),
+                    false,
+                ),
+                (format!("Get-Content '{src}' > ./result.txt"), false),
+                (format!("Copy-Item ./result.csv '{src}'"), true),
+                (format!("Copy-Item -Path ./data -Destination '{src}'"), true),
+                (format!("Get-Content ./data > '{src}'"), true),
+            ] {
+                let input: super::ShellInput =
+                    serde_json::from_value(serde_json::json!({"command":cmd})).unwrap();
+                let intent = super::shell_permission_intent(&workspace, &config, &input).unwrap();
+                assert_eq!(
+                    intent.outside_workspace,
+                    external_write || !registered,
+                    "registered={registered} {cmd}"
+                );
+                assert_eq!(
+                    intent
+                        .risks
+                        .contains(&crate::tool::PermissionRisk::ExternalMutation),
+                    external_write,
+                    "registered={registered} {cmd}"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_shell_permission_intent_accepts_local_workdir_namespaces() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(temp.path().join("workspace")).expect("utf8 root");
@@ -3463,9 +3583,9 @@ mod tests {
             super::shell_permission_details("Get-Date", camino::Utf8Path::new("C:/workspace"));
         assert_eq!(details[0], "Command: Get-Date");
         assert_eq!(details[1], "Workdir: C:/workspace");
-        assert!(details[2].contains("current user account"));
+        assert!(details[2].contains("approval keeps file protection active"));
         assert!(details[2].contains("workspace-write OS sandbox"));
-        assert!(details[2].contains("advisory network controls"));
+        assert!(details[2].contains("network controls are advisory"));
     }
 
     #[test]
@@ -3604,7 +3724,7 @@ mod tests {
                 agent_path: None,
                 agent_task_name: None,
             };
-            for mode in [AccessMode::Default, AccessMode::AutoReview] {
+            for mode in [AccessMode::AutoReview] {
                 assert!(
                     !crate::tool::context::access_mode_allows_permission(mode, &request),
                     "provider requires a decision: {command}: {mode:?}"
@@ -3926,48 +4046,14 @@ mod tests {
     }
 
     #[test]
-    fn explicit_sandbox_elevation_requires_justification() {
-        let spec = crate::tool::registry::Tool::spec(&super::ShellTool);
-        assert_eq!(
-            spec.input_schema["properties"]["sandbox_permissions"]["enum"],
-            serde_json::json!(["use_default", "require_escalated"])
-        );
-        assert_eq!(
-            spec.input_schema["properties"]["justification"]["type"],
-            "string"
-        );
-        let temp = tempfile::tempdir().expect("tempdir");
-        let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).expect("utf8 root");
-        let config = ResolvedConfig::default();
-        let workspace = WorkspaceDiscovery::discover_fixed_root(&root, &config).expect("workspace");
-        let default_input: super::ShellInput = serde_json::from_value(serde_json::json!({
-            "command": "Get-Date"
-        }))
-        .expect("default shell input");
-        assert!(!super::shell_requested_elevation(&default_input).expect("default plan"));
-
-        let missing: super::ShellInput = serde_json::from_value(serde_json::json!({
-            "command": "Get-Date",
-            "sandbox_permissions": "require_escalated"
-        }))
-        .expect("escalated shell input");
-        assert!(super::shell_requested_elevation(&missing).is_err());
-
-        let justified: super::ShellInput = serde_json::from_value(serde_json::json!({
-            "command": "Get-Date",
-            "workdir": root,
-            "sandbox_permissions": "require_escalated",
-            "justification": "needs an exact external effect"
-        }))
-        .expect("justified shell input");
-        assert!(super::shell_requested_elevation(&justified).expect("elevated plan"));
-        let intent = super::shell_permission_intent(&workspace, &config, &justified)
-            .expect("explicit elevation intent");
-        assert!(intent.outside_workspace);
-        assert!(intent.risks.is_empty());
-        assert!(intent.details.iter().any(|detail| {
-            detail == "Requested sandbox elevation: needs an exact external effect"
-        }));
+    fn shell_tools_offer_no_elevation_arguments() {
+        for tool in [&super::ShellTool as &dyn Tool, &super::ShellStartTool] {
+            let schema = tool.spec().input_schema;
+            let properties = &schema["properties"];
+            assert!(properties.get("command").is_some());
+            assert!(properties.get("sandbox_permissions").is_none());
+            assert!(properties.get("justification").is_none());
+        }
     }
 
     #[test]
@@ -4139,7 +4225,7 @@ mod tests {
                 agent_path: None,
                 agent_task_name: None,
             };
-            for mode in [AccessMode::Default, AccessMode::AutoReview] {
+            for mode in [AccessMode::AutoReview] {
                 assert!(
                     !crate::tool::context::access_mode_allows_permission(mode, &request),
                     "{command}: {mode:?}"
@@ -4544,7 +4630,7 @@ mod tests {
             agent_task_name: None,
         };
         assert!(!crate::tool::context::access_mode_allows_permission(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             &request
         ));
     }
@@ -4687,7 +4773,7 @@ mod tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let plan = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace plan");
@@ -4751,7 +4837,7 @@ mod tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let workspace_plan = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace plan");
@@ -4802,7 +4888,7 @@ mod tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let workspace_plan = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace plan");
@@ -4854,7 +4940,7 @@ mod tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&workspace_root, &config)
             .expect("workspace discovery");
         let workspace_plan = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace plan");
@@ -5005,7 +5091,7 @@ mod tests {
         let workspace =
             WorkspaceDiscovery::discover_fixed_root(&root, &config).expect("workspace discovery");
         let plan = crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-            crate::config::AccessMode::Default,
+            crate::config::AccessMode::AutoReview,
             &workspace,
         )
         .expect("workspace sandbox plan");
@@ -5046,7 +5132,7 @@ mod tests {
         let workspace = WorkspaceDiscovery::discover_fixed_root(&root, &config).expect("workspace");
         let plans = [
             crate::tool::os_sandbox::ProcessSandboxPlan::for_access_mode(
-                crate::config::AccessMode::Default,
+                crate::config::AccessMode::AutoReview,
                 &workspace,
             )
             .expect("workspace process profile"),

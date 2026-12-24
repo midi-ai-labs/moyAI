@@ -40,32 +40,10 @@ impl PermissionProfileCatalog {
 pub fn builtin_permission_profiles() -> Vec<PermissionProfileEntry> {
     vec![
         PermissionProfileEntry {
-            mode: AccessMode::Default,
-            id: "default".to_string(),
-            label: AccessMode::Default.label().to_string(),
-            summary: "Runs ordinary typed in-workspace file operations directly and local shell/formatter processes in the native workspace-write OS sandbox profile when available (currently Windows), then asks the user before explicit or detected elevation. The Windows profile pins a finite set of existing objects; namespace, network, outside-path, and same-user host-process isolation are not exhaustive."
-                .to_string(),
-            auto_allowed: strings(&[
-                "ordinary workspace file operations",
-                "shell and formatter processes classified as local inside the workspace-write sandbox",
-            ]),
-            requires_review: vec![
-                "destructive edits",
-                "workspace authority files",
-                "detected outside configured boundary",
-                "explicitly requested or heuristically detected network/external elevation",
-            ]
-            .into_iter()
-            .map(ToString::to_string)
-            .collect(),
-            selected: false,
-            available: true,
-        },
-        PermissionProfileEntry {
             mode: AccessMode::AutoReview,
             id: "auto_review".to_string(),
             label: AccessMode::AutoReview.label().to_string(),
-            summary: "Uses the same finite native workspace-write OS sandbox profile as Ask for approval when available (currently Windows), then sends explicit or detected elevation requests to an independent AI guardian. Namespace, network, outside-path, and same-user host-process isolation are not exhaustive."
+            summary: "Runs shell commands in the native workspace-write OS sandbox. External reads and network requests are reviewed by a separate AI. Deferred operations do not stop unrelated work."
                 .to_string(),
             auto_allowed: strings(&[
                 "ordinary workspace file operations",
@@ -73,8 +51,8 @@ pub fn builtin_permission_profiles() -> Vec<PermissionProfileEntry> {
                 "operations approved by the AI reviewer",
             ]),
             requires_review: strings(&[
-                "operations not approved by the AI reviewer",
-                "reviewer unavailable or invalid reviewer responses",
+                "a repeated request or three consecutive reviewer refusals",
+                "individual deferred operations selected by the user",
             ]),
             selected: false,
             available: true,
@@ -105,7 +83,7 @@ mod tests {
     fn permission_profile_catalog_selects_current_mode() {
         let catalog = super::PermissionProfileCatalog::for_current(AccessMode::FullAccess);
 
-        assert_eq!(catalog.profiles.len(), 3);
+        assert_eq!(catalog.profiles.len(), 2);
         assert_eq!(
             catalog
                 .selected_profile()
@@ -123,21 +101,22 @@ mod tests {
             vec![
                 "ordinary workspace file operations",
                 "shell and formatter processes classified as local inside the workspace-write sandbox",
+                "operations approved by the AI reviewer",
             ]
         );
-        assert_eq!(profiles[1].mode, AccessMode::AutoReview);
-        assert_eq!(profiles[2].auto_allowed, vec!["all permission requests"]);
-        assert_eq!(profiles[0].requires_review[0], "destructive edits");
+        assert_eq!(profiles[0].mode, AccessMode::AutoReview);
+        assert_eq!(profiles[1].auto_allowed, vec!["all permission requests"]);
+        assert!(!profiles[0].requires_review.is_empty());
         assert!(
             profiles[0]
                 .summary
                 .contains("native workspace-write OS sandbox")
         );
         assert!(
-            profiles[2]
+            profiles[1]
                 .summary
                 .contains("unrestricted child filesystem mutations")
         );
-        assert!(profiles[2].requires_review.is_empty());
+        assert!(profiles[1].requires_review.is_empty());
     }
 }

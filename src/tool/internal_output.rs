@@ -170,6 +170,16 @@ pub(crate) async fn resolve_path(
         Err(boundary_error) => {
             let absolute =
                 crate::workspace::project::normalize_path(&ctx.workspace.cwd, requested)?;
+            if !PathGuard::security_path_is_within(
+                &absolute,
+                &ctx.services.storage_paths.truncation_dir,
+            )? {
+                return Ok(ResolvedPath::workspace(PathGuard::path_for_review(
+                    ctx.workspace,
+                    requested,
+                    access,
+                )?));
+            }
             if !matches!(access, AccessKind::Read | AccessKind::Search) {
                 return Err(boundary_error.into());
             }

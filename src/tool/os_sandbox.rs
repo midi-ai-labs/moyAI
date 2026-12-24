@@ -37,7 +37,7 @@ pub(crate) enum ProcessSandboxPolicy {
 impl ProcessSandboxPolicy {
     pub(crate) fn for_access_mode(access_mode: AccessMode) -> Self {
         match access_mode {
-            AccessMode::Default | AccessMode::AutoReview => Self::WorkspaceWrite,
+            AccessMode::AutoReview => Self::WorkspaceWrite,
             AccessMode::FullAccess => Self::Unrestricted,
         }
     }
@@ -87,12 +87,14 @@ impl ProcessSandboxPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum SandboxNetworkPolicy {
     AdvisoryOfflineEnvironment,
+    Reviewed,
 }
 
 impl SandboxNetworkPolicy {
     pub(crate) fn audit_label(self) -> &'static str {
         match self {
             Self::AdvisoryOfflineEnvironment => "advisory_offline_environment",
+            Self::Reviewed => "reviewed",
         }
     }
 
@@ -104,6 +106,7 @@ impl SandboxNetworkPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceWriteSandboxProfile {
+    pub(crate) workspace_root: Utf8PathBuf,
     pub(crate) writable_roots: Vec<SandboxPathSnapshot>,
     pub(crate) read_only_roots: Vec<SandboxPathSnapshot>,
     /// The admitted host temp root used by the parent to create one fresh
@@ -187,6 +190,7 @@ impl WorkspaceWriteSandboxProfile {
             .next()
             .map(|path| validate_writable_root(&path, "temporary"))
             .transpose()?;
+        let workspace_root = writable_roots[0].canonical.clone();
         sort_and_dedupe_snapshots(&mut writable_roots);
         let writable_paths = writable_roots
             .iter()
@@ -281,6 +285,7 @@ impl WorkspaceWriteSandboxProfile {
         sort_and_dedupe_snapshots(&mut read_only_roots);
 
         Ok(Self {
+            workspace_root,
             writable_roots,
             read_only_roots,
             effect_temp_base,
@@ -960,7 +965,7 @@ mod tests {
         std::fs::create_dir_all(&scratch).expect("scratch root");
         let workspace = workspace(&root);
 
-        for mode in [AccessMode::Default, AccessMode::AutoReview] {
+        for mode in [AccessMode::AutoReview] {
             let plan = ProcessSandboxPlan::for_access_mode(mode, &workspace).expect("plan");
             assert!(matches!(plan, ProcessSandboxPlan::WorkspaceWrite(_)));
             assert!(plan.audit_description().starts_with("workspace_write("));

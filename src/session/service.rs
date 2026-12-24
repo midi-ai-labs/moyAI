@@ -1564,6 +1564,23 @@ impl SessionService {
             .origin_history_revisions_for_project(project_id, 10_000)?;
         self.guard_origin_project_history_mutation(project_id)
             .await?;
+        #[cfg(windows)]
+        if crate::sandbox_broker::inherited_endpoint()
+            .map_err(SessionError::Message)?
+            .is_some()
+            || std::env::var_os("MOYAI_SANDBOX_ENDPOINT").is_some()
+        {
+            let root = self
+                .store
+                .project_repo()
+                .get_project(project_id)
+                .await?
+                .root_path;
+            tokio::task::spawn_blocking(move || crate::sandbox_broker::release_workspace(root))
+                .await
+                .map_err(|e| SessionError::Message(e.to_string()))?
+                .map_err(SessionError::Message)?;
+        }
         Ok(self
             .store
             .project_repo()
@@ -2087,7 +2104,7 @@ mod tests {
                     cwd: workspace.cwd.clone(),
                     model: "model".to_string(),
                     base_url: "http://localhost:1234".to_string(),
-                    access_mode: AccessMode::Default,
+                    access_mode: AccessMode::AutoReview,
                     provider_connection: Some(SessionProviderConnection {
                         profile: crate::config::ProviderProfile::LmStudio,
                         api_key_env: None,
@@ -2196,7 +2213,7 @@ mod tests {
                     cwd: workspace.cwd.clone(),
                     model: "model".to_string(),
                     base_url: "http://localhost:1234".to_string(),
-                    access_mode: AccessMode::Default,
+                    access_mode: AccessMode::AutoReview,
                     provider_connection: None,
                 },
                 workspace.clone(),
@@ -2227,7 +2244,7 @@ mod tests {
                 cwd: workspace.cwd.clone(),
                 model: "legacy-model".to_string(),
                 base_url: "http://legacy-provider:1234".to_string(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: None,
             })
             .await
@@ -2240,7 +2257,7 @@ mod tests {
                     cwd: workspace.cwd.clone(),
                     model: "ignored".to_string(),
                     base_url: "http://localhost:1234".to_string(),
-                    access_mode: AccessMode::Default,
+                    access_mode: AccessMode::AutoReview,
                     provider_connection: None,
                 },
                 workspace,
@@ -2277,7 +2294,7 @@ mod tests {
                         cwd: workspace.cwd.clone(),
                         model: "model".to_string(),
                         base_url: endpoint.to_string(),
-                        access_mode: AccessMode::Default,
+                        access_mode: AccessMode::AutoReview,
                         provider_connection: None,
                     },
                     workspace.clone(),
@@ -2697,7 +2714,7 @@ mod tests {
                     cwd: other.cwd,
                     model: "model".to_string(),
                     base_url: "http://localhost:1234".to_string(),
-                    access_mode: AccessMode::Default,
+                    access_mode: AccessMode::AutoReview,
                     provider_connection: None,
                 },
                 workspace.clone(),
@@ -2828,7 +2845,7 @@ mod tests {
             .compare_and_set_root_session_access_mode_at_revision(
                 session.session.id,
                 revision,
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 AccessMode::FullAccess,
             )
             .await
@@ -2845,7 +2862,7 @@ mod tests {
             .compare_and_set_root_session_access_mode_at_revision(
                 session.session.id,
                 updated.session.session_settings_revision,
-                AccessMode::Default,
+                AccessMode::AutoReview,
                 AccessMode::FullAccess,
             )
             .await
@@ -2871,7 +2888,7 @@ mod tests {
                 cwd: workspace.cwd.clone(),
                 model: "child-model".to_string(),
                 base_url: "http://localhost:1234".to_string(),
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 provider_connection: root.session.provider_connection.clone(),
             })
             .await

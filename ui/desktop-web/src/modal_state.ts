@@ -16,10 +16,10 @@ export function isRegularModalOverlay(overlay: string): boolean {
 }
 
 export function modalIsOpen(
-  state: { confirmation_visible: boolean; overlay: string },
+  state: { confirmation_visible: boolean; confirmation?: { remote?: unknown } | null; overlay: string },
   localModalOpen: boolean,
 ): boolean {
-  return state.confirmation_visible
+  return (state.confirmation_visible && Boolean(state.confirmation?.remote))
     || localModalOpen
     || state.overlay === "initial_setup"
     || isRegularModalOverlay(state.overlay);

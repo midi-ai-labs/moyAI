@@ -933,6 +933,16 @@ function applyStateUpdate(update: StateUpdate): void {
     uiState.mcpPeers.pending = null;
   }
   reconcileUiDrafts(uiState, previousProjection, update.state, update.draftSnapshot);
+  const cardId = !update.state.confirmation?.remote && update.state.confirmation_visible ? update.state.confirmation_id : null;
+  const prior = uiState.permissionInput;
+  if (prior && prior.id !== cardId && uiState.permissionDecision?.phase !== "submitting") {
+    if (prior.owner === uiState.drafts.composerOwner && prior.held.length) {
+      uiState.drafts.prompt = [...prior.held, uiState.drafts.prompt].filter(Boolean).join("\n");
+      uiState.drafts.composerRevision++;
+    }
+    uiState.permissionInput = undefined;
+  }
+  if (cardId && !uiState.permissionInput) uiState.permissionInput = { id: cardId, owner: uiState.drafts.composerOwner, held: [], comment: "" };
   applyLocalMessageEditHandoff(uiState, update.state);
   reconcileSettingsFlowState(update.state);
   reconcileAgentPaneState(uiState, update.state);
@@ -1051,6 +1061,7 @@ function buildDesktopRenderModel(state: DesktopViewState): DesktopRenderModel {
       localConfirmation: uiState.pendingLocalConfirmation,
       localDecisionPending: uiState.localConfirmationDecisionPending,
       localDecisionError: uiState.localConfirmationDecisionError,
+      permissionInput: uiState.permissionInput?.id === state.confirmation_id ? uiState.permissionInput : undefined,
       permissionDecision: uiState.permissionDecision,
     },
     recoverableError: uiState.recoverableErrorOwner === settingsRecoverableErrorOwnerIdentity(
@@ -2531,7 +2542,7 @@ function sideChatIdentity(state: DesktopWebState): string {
 
 function isModalOpening(previous: DesktopWebState, state: DesktopWebState): boolean {
   return (
-    (!previous.confirmation_visible && state.confirmation_visible) ||
+    (!previous.confirmation_visible && state.confirmation_visible && Boolean(state.confirmation?.remote)) ||
     (!state.confirmation_visible
       && !isRegularModalOverlay(previous.overlay)
       && isRegularModalOverlay(state.overlay))
@@ -2540,7 +2551,7 @@ function isModalOpening(previous: DesktopWebState, state: DesktopWebState): bool
 
 function isModalClosing(previous: DesktopWebState, state: DesktopWebState): boolean {
   return (
-    (previous.confirmation_visible && !state.confirmation_visible) ||
+    (previous.confirmation_visible && Boolean(previous.confirmation?.remote) && !state.confirmation_visible) ||
     (!previous.confirmation_visible
       && isRegularModalOverlay(previous.overlay)
       && !isRegularModalOverlay(state.overlay))
@@ -2579,16 +2590,26 @@ function installComposerFocusInteractionInvalidation(): void {
   });
 }
 
-async function submitPermissionDecision(decision: PermissionReviewDecision): Promise<void> {
+async function submitPermissionDecision(decision: PermissionReviewDecision, withComment = false): Promise<void> {
   const confirmationId = currentState?.confirmation_visible
     ? currentState.confirmation_id
     : null;
-  const submission = beginPermissionDecision(uiState, confirmationId, decision, currentState?.confirmation?.remote ?? null);
+  const entry = uiState.permissionInput?.id === confirmationId ? uiState.permissionInput : undefined;
+  const comment = withComment ? entry?.comment : undefined;
+  if (withComment && !comment?.trim()) {
+    document.querySelector<HTMLTextAreaElement>("#permission-comment")?.focus();
+    return;
+  }
+  const submission = beginPermissionDecision(
+    uiState, confirmationId, decision, currentState?.confirmation?.remote ?? null, Boolean(comment?.trim()),
+  );
   if (submission === null) return;
   if (currentState) acceptState(currentState, true);
   try {
     const state = await command<DesktopWebState>("answer_permission", {
       decision,
+      comment: comment ?? null,
+      held: entry?.held.join("\n") ?? null,
       ...permissionDecisionCommandTarget(submission),
     });
     let settlementApplied = false;
@@ -2607,6 +2628,7 @@ async function submitPermissionDecision(decision: PermissionReviewDecision): Pro
     } else {
       settlementApplied = finishPermissionDecision(uiState, submission);
     }
+    if (entry && settlementApplied && (comment || decision === "approved")) entry.held = [];
     if (permissionDecisionShouldFocusComposer(submission, settlementApplied, state.confirmation_visible)) {
       uiState.focusPromptAfterRender = true;
     }

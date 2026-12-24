@@ -85,6 +85,7 @@
   "toggle_access_mode",
   "preview_window_opacity",
   "set_window_opacity",
+  "approve_deferred",
   "answer_permission",
   "start_window_drag",
   "minimize_window",

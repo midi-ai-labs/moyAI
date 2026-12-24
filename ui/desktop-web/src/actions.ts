@@ -161,7 +161,7 @@ export interface ActionContext {
   reportError: (error: unknown) => void;
   prepareConfigMutation: (target: ConfigMutationTarget) => ConfigValueInput[] | null;
   prepareConfigSnapshot: (target: ConfigMutationTarget) => ConfigValueInput[] | null;
-  submitPermissionDecision: (decision: PermissionReviewDecision) => Promise<void>;
+  submitPermissionDecision: (decision: PermissionReviewDecision, withComment?: boolean) => Promise<void>;
   submitRunStop: (state: DesktopViewState) => Promise<void>;
   setWindowMaximized: (maximized: boolean) => void;
   loadAgentExecution: (state: DesktopWebState, agentPath: string) => Promise<void>;
@@ -1521,7 +1521,17 @@ const ACTION_DEFINITIONS = [
     enabled: (state, _payload, model) => state.hub_project_open === true
       ? sharedWorkActionEnabled(model.local.sharedWork, model.local.sharedWork.projection?.detail ? "continue" : "submit", "") : canSubmit(state) && !receiverBlocksLocalSend(model.local.deviceNetwork),
     run: (state, context) => state.hub_project_open === true
-      ? sharedWorkAction(context, context.uiState.sharedWork.projection?.detail ? "continue" : "submit") : context.mutate("submit_prompt", {
+      ? sharedWorkAction(context, context.uiState.sharedWork.projection?.detail ? "continue" : "submit") : state.confirmation_visible && !state.confirmation?.remote ? (async () => {
+          const local = context.uiState;
+          const entry = local.permissionInput;
+          if (!entry || entry.id !== state.confirmation_id || entry.owner !== local.drafts.composerOwner || !state.draft_prompt.trim()
+            || local.permissionDecision?.phase === "submitting") return;
+          entry.held.push(state.draft_prompt);
+          local.drafts.prompt = "";
+          local.drafts.composerRevision++;
+          local.focusPromptAfterRender = true;
+          context.rerender(true);
+        })() : context.mutate("submit_prompt", {
       text: state.draft_prompt,
       expectedTarget: draftMutationTarget(state),
       expectedRunTarget: state.run_target,
@@ -2309,7 +2319,20 @@ const ACTION_DEFINITIONS = [
   { id: "set-image", label: "画像を添付", palette: true, enabled: (state) => !state.hub_project_open && state.image_input_enabled, run: (state, context) => context.mutate("attach_image", { text: state.image_input, expectedTarget: draftMutationTarget(state) }) },
   { id: "browse-image", label: "画像を参照", palette: true, enabled: (state) => !state.hub_project_open && state.image_input_enabled, run: (state, context) => context.mutate("browse_image", { expectedTarget: draftMutationTarget(state) }) },
   { id: "clear-images", label: "添付を解除", palette: true, enabled: (state) => !state.hub_project_open && state.attached_images.length > 0, run: (state, context) => context.mutate("clear_images", { expectedTarget: draftMutationTarget(state) }) },
-  { id: "approve-permission", label: "確認した操作を実行", enabled: (state, _payload, model) => state.confirmation_visible && model.local.modal.permissionDecision?.phase !== "submitting", run: (_state, context) => context.submitPermissionDecision("approved") },
+  { id: "approve-deferred", label: "一度だけ許可して続ける",
+    enabled: (state, payload) => !state.confirmation_visible && state.access_label === "auto_review"
+      && Boolean(state.deferred_permissions?.some(item => item.id === payload.value && item.reviewable)),
+    run: (state, context, payload) => context.mutate("approve_deferred", {
+      sessionId: state.draft_target.sessionId, permissionId: payload.value, expectedRunTarget: state.run_target,
+    }) },
+  { id: "comment-permission", label: "実行せずに返信する", enabled: (state, _payload, model) => state.confirmation_visible && !state.confirmation?.remote && model.local.modal.permissionDecision?.phase !== "submitting", run: (_state, context) => context.submitPermissionDecision("denied", true) },
+  {
+    id: "approve-permission", label: "確認した操作を実行",
+    enabled: (state, _payload, model) => state.confirmation_visible
+      && model.local.modal.permissionDecision?.phase !== "submitting"
+      && !model.local.modal.permissionInput?.comment.trim(),
+    run: (_state, context) => context.submitPermissionDecision("approved"),
+  },
   { id: "deny-permission", label: "確認した操作を許可しない", enabled: (state, _payload, model) => state.confirmation_visible && Boolean(state.confirmation?.remote) && model.local.modal.permissionDecision?.phase !== "submitting", run: (_state, context) => context.submitPermissionDecision("denied") },
   { id: "abort-permission", label: "操作を実行せず指示を変更", enabled: (state, _payload, model) => state.confirmation_visible && model.local.modal.permissionDecision?.phase !== "submitting", run: (_state, context) => context.submitPermissionDecision("abort") },
   {

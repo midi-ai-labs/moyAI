@@ -42,8 +42,9 @@ export function beginPermissionDecision(
   confirmationId: string | null,
   decision: PermissionReviewDecision,
   remote: RemotePermissionTarget | null = null,
+  hasReply = false,
 ): PermissionDecisionSubmission | null {
-  if (decision === "denied" && !remote) return null;
+  if (decision === "denied" && !remote && !hasReply) return null;
   return beginPermissionSubmission(owner, confirmationId, decision, remote);
 }
 

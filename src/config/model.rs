@@ -15,8 +15,7 @@ pub const MAX_MODEL_REQUEST_TIMEOUT_MS: u64 = 3_600_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessMode {
-    #[serde(alias = "normal")]
-    Default,
+    #[serde(alias = "default", alias = "normal")]
     #[serde(alias = "auto-review", alias = "autoreview", alias = "auto")]
     AutoReview,
     #[serde(alias = "full-access", alias = "full")]
@@ -26,8 +25,9 @@ pub enum AccessMode {
 impl AccessMode {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "default" | "normal" => Some(Self::Default),
-            "auto_review" | "auto-review" | "autoreview" | "auto" => Some(Self::AutoReview),
+            "default" | "normal" | "auto_review" | "auto-review" | "autoreview" | "auto" => {
+                Some(Self::AutoReview)
+            }
             "full_access" | "full-access" | "full" => Some(Self::FullAccess),
             _ => None,
         }
@@ -35,7 +35,6 @@ impl AccessMode {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Default => "default",
             Self::AutoReview => "auto_review",
             Self::FullAccess => "full_access",
         }
@@ -43,7 +42,6 @@ impl AccessMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Ask for approval",
             Self::AutoReview => "Approve for me",
             Self::FullAccess => "Full access",
         }
@@ -51,9 +49,8 @@ impl AccessMode {
 
     pub fn next(self) -> Self {
         match self {
-            Self::Default => Self::AutoReview,
             Self::AutoReview => Self::FullAccess,
-            Self::FullAccess => Self::Default,
+            Self::FullAccess => Self::AutoReview,
         }
     }
 }
@@ -1184,7 +1181,7 @@ impl Default for ResolvedConfig {
                 max_concurrent_model_requests: 1,
             },
             permissions: PermissionsConfig {
-                access_mode: AccessMode::Default,
+                access_mode: AccessMode::AutoReview,
                 additional_read_roots: Vec::new(),
                 additional_write_roots: Vec::new(),
             },
@@ -1793,31 +1790,23 @@ mod config_contract_tests {
     }
 
     #[test]
-    fn access_modes_keep_canonical_keys_labels_and_three_state_order() {
-        let modes = [
-            AccessMode::Default,
-            AccessMode::AutoReview,
-            AccessMode::FullAccess,
-        ];
+    fn access_modes_keep_canonical_keys_labels_and_two_state_order() {
+        let modes = [AccessMode::AutoReview, AccessMode::FullAccess];
         assert_eq!(
             modes.map(AccessMode::as_str),
-            ["default", "auto_review", "full_access"]
+            ["auto_review", "full_access"]
         );
         assert_eq!(
             modes.map(AccessMode::label),
-            ["Ask for approval", "Approve for me", "Full access"]
+            ["Approve for me", "Full access"]
         );
         assert_eq!(
             modes.map(AccessMode::next),
-            [
-                AccessMode::AutoReview,
-                AccessMode::FullAccess,
-                AccessMode::Default,
-            ]
+            [AccessMode::FullAccess, AccessMode::AutoReview,]
         );
         assert_eq!(
             modes.map(|mode| serde_json::to_string(&mode).expect("access mode wire key")),
-            ["\"default\"", "\"auto_review\"", "\"full_access\""]
+            ["\"auto_review\"", "\"full_access\""]
         );
         for mode in modes {
             let config = toml::from_str::<PartialResolvedConfig>(&format!(
@@ -1837,7 +1826,8 @@ mod config_contract_tests {
     #[test]
     fn access_mode_legacy_aliases_resolve_to_their_current_variants() {
         for (value, expected) in [
-            ("normal", AccessMode::Default),
+            ("default", AccessMode::AutoReview),
+            ("normal", AccessMode::AutoReview),
             ("auto-review", AccessMode::AutoReview),
             ("autoreview", AccessMode::AutoReview),
             ("auto", AccessMode::AutoReview),

@@ -3,7 +3,7 @@
 export type PublishTool = "list" | "glob" | "grep" | "read" | "inspect_directory" | "current_time";
 export type PublishBackground = "stop_when_window_closes" | "keep_while_application_running";
 export type PublishMode = { kind: "read_tools" }
-  | { kind: "agent"; access_mode: "default" | "auto_review" | "full_access" };
+  | { kind: "agent"; access_mode: "auto_review" | "full_access" };
 export interface PublishTls { certificate_path: string; private_key_path: string }
 export type PublishTarget = { kind: "project"; project_id: string; workspace_root: string }
   | { kind: "temp" }

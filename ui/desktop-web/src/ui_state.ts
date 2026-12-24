@@ -310,6 +310,7 @@ export interface UiLocalState {
   sideChatDeleteConfirmation: SideChatDeleteConfirmation | null;
   attachmentTrayOpen: boolean;
   attachmentFocusContinuation: AttachmentFocusContinuation | null;
+  permissionInput?: { id: string; owner: string; comment: string; held: string[] };
   permissionDecision: PermissionDecisionState | null;
   nextPermissionSubmissionId: number;
   localConfirmationDecisionPending: boolean;

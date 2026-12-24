@@ -2398,13 +2398,13 @@ async fn child_permission_uses_live_root_mode_and_keeps_the_admitted_process_pla
         .session_repo()
         .compare_and_set_root_session_access_mode(
             root_session_id,
-            AccessMode::Default,
+            AccessMode::AutoReview,
             AccessMode::FullAccess,
         )
         .await
         .expect("root mode update")
         .expect("root access owner");
-    assert_eq!(child.session.access_mode, AccessMode::Default);
+    assert_eq!(child.session.access_mode, AccessMode::AutoReview);
 
     let config = child_context.effective_config();
     let services = ToolServices {
@@ -2461,7 +2461,7 @@ async fn child_permission_uses_live_root_mode_and_keeps_the_admitted_process_pla
         .compare_and_set_root_session_access_mode(
             root_session_id,
             AccessMode::FullAccess,
-            AccessMode::Default,
+            AccessMode::AutoReview,
         )
         .await
         .expect("root mode downgrade")
@@ -3609,7 +3609,7 @@ async fn rehydrated_child_followup_uses_current_root_config_and_workspace() {
             cwd: persisted_child_cwd.clone(),
             model: "persisted-old-child-model".to_string(),
             base_url: config.model.base_url.clone(),
-            access_mode: AccessMode::Default,
+            access_mode: AccessMode::AutoReview,
             provider_connection: None,
         })
         .await

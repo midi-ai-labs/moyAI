@@ -112,6 +112,11 @@ pub struct App {
 }
 
 impl App {
+    /// Only a user-facing entry point consumes the one-time upgrade notice.
+    pub fn take_access_mode_notice(&self) -> Result<Option<&'static str>, StorageError> {
+        Ok(self.store.take_access_mode_notice()?.then_some("「承認を求める」は「代理で承認」に変わりました。次の依頼から作業フォルダー内の編集や検算は自動で進み、必要な操作は別のAIが審査します。見送った操作は一覧で確認できます。"))
+    }
+
     pub fn resolved_run_session_id(&self) -> Option<SessionId> {
         self.resolved_run_session_id
     }

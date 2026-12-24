@@ -1067,7 +1067,7 @@ fn project_model_messages(
         .collect()
 }
 
-const WORKSPACE_WRITE_EFFECT_TEMP_ACCESS_DENIED_NOTE: &str = "Sandbox note: this workspace-write run matched the known protected effect-TEMP access-denied signature. No retry occurred. If this exact command is required and the workspace is trusted, issue a new shell call with sandbox_permissions=require_escalated and concise justification; do not change project files solely to bypass this sandbox restriction.";
+const WORKSPACE_WRITE_EFFECT_TEMP_ACCESS_DENIED_NOTE: &str = "Sandbox note: this workspace-write run matched the known protected effect-TEMP access-denied signature. Approval keeps file protection active. Try a writable workspace path, or continue independent work and report the blocked step.";
 const MODEL_VISIBLE_NON_SUCCESS_MAX_BYTES: usize = 2 * 1024;
 const MODEL_VISIBLE_SANDBOX_AUDIT_MAX_BYTES: usize = 512;
 const SHELL_SANDBOX_PLAN_LABEL: &str = "Sandbox plan (host audit): ";
@@ -2288,9 +2288,9 @@ mod tests {
             assert!(projected.contains("kind: workspace_write_effect_temp_access_denied"));
             assert!(projected.ends_with("factual shell output"));
             assert_eq!(projected.matches("Sandbox note:").count(), 1);
-            assert!(projected.contains("No retry occurred."));
-            assert!(projected.contains("sandbox_permissions=require_escalated"));
-            assert!(projected.contains("do not change project files solely to bypass"));
+            assert!(projected.contains("Approval keeps file protection active"));
+            assert!(projected.contains("Try a writable workspace path"));
+            assert!(projected.contains("continue independent work and report the blocked step"));
             assert_eq!(projected.matches(SHELL_SANDBOX_PLAN_LABEL).count(), 1);
             assert!(projected.contains("effect_started: true"));
         }
@@ -2317,7 +2317,7 @@ mod tests {
         );
         assert!(bounded.len() <= MODEL_VISIBLE_NON_SUCCESS_MAX_BYTES);
         assert!(bounded.contains("kind: workspace_write_effect_temp_access_denied"));
-        assert!(bounded.contains("sandbox_permissions=require_escalated"));
+        assert!(bounded.contains("Approval keeps file protection active"));
         assert_eq!(bounded.matches(SHELL_SANDBOX_PLAN_LABEL).count(), 1);
         assert!(bounded.ends_with(retained_capture_path));
 

@@ -31,7 +31,7 @@ const VALUES: SessionSettingsDraft = {
   providerProfile: "openai_compatible",
   apiKeyEnv: "",
   contextWindow: "32768",
-  accessMode: "default",
+  accessMode: "auto_review",
 };
 
 test("session draft owns baseline, dirty state, and typed local validation for one exact root", () => {
@@ -244,7 +244,7 @@ test("mutation settlement is fenced by active token, exact target, and draft rev
 test("accepted failures preserve the draft, and discard/clear cannot leak it", () => {
   const state = createSessionSettingsState();
   reconcileSessionSettings(state, TARGET, VALUES);
-  updateSessionSettingsDraft(state, TARGET, "accessMode", "auto_review");
+  updateSessionSettingsDraft(state, TARGET, "accessMode", "full_access");
   const request = beginSessionSettingsMutation(state, TARGET);
   assert.ok(request);
   assert.equal(discardSessionSettingsDraft(state, TARGET), false, "discard waits for the active owner");
@@ -253,7 +253,7 @@ test("accepted failures preserve the draft, and discard/clear cannot leak it", (
     target: { ...TARGET },
     values: VALUES,
   }), true);
-  assert.equal(state.draft?.accessMode, "auto_review");
+  assert.equal(state.draft?.accessMode, "full_access");
   assert.equal(state.dirty, true);
   assert.equal(discardSessionSettingsDraft(state, TARGET), true);
   assert.deepEqual(state.draft, VALUES);

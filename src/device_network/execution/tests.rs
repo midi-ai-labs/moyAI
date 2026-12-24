@@ -110,7 +110,7 @@ fn endpoint_move_preserves_saved_consent_but_invalidates_native_review_and_async
     view.review = Some(ExecutionReview {
         id: "review".into(),
         directory: "C:/fixture".into(),
-        access_mode: AccessMode::Default,
+        access_mode: AccessMode::AutoReview,
     });
     state.revise(view);
     let old_revision = state.view.revision.clone();
@@ -137,7 +137,7 @@ fn pending_setup_failure_remains_visible_across_project_refresh() {
     let review = ExecutionReview {
         id: "native-review".into(),
         directory: "C:/fixture".into(),
-        access_mode: AccessMode::Default,
+        access_mode: AccessMode::AutoReview,
     };
     let failure = "Could not connect to the execution host";
     state.revise(DeviceExecutionProjection {
@@ -190,7 +190,7 @@ fn execution_binding_change_discards_review_and_old_unknown_mutation_targets() {
     view.review = Some(ExecutionReview {
         id: "review".into(),
         directory: "C:/fixture".into(),
-        access_mode: AccessMode::Default,
+        access_mode: AccessMode::AutoReview,
     });
     view.unknown_attempts.push(SharedAttemptProjection {
         attempt_id: "attempt".into(),
@@ -240,7 +240,7 @@ fn hub_project_refresh_cannot_supply_or_replace_a_local_folder() {
     let mut hub = executable_project();
     hub.environment_id = Some("environment-a".into());
     hub.directory = Some("C:/hub-supplied-folder".into());
-    hub.access_mode = Some(AccessMode::Default);
+    hub.access_mode = Some(AccessMode::AutoReview);
     state.refresh_projects(vec![hub.clone()], true);
     assert_eq!(
         state.view.projects[0].directory.as_deref(),

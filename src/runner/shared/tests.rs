@@ -398,7 +398,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, SharedSettings, camino::Utf8PathB
         environments: vec![EnvironmentMapping {
             environment_id: "environment".into(),
             directory: root.clone(),
-            access_mode: crate::config::AccessMode::Default,
+            access_mode: crate::config::AccessMode::AutoReview,
             allowed_child_environments: vec![],
         }],
     };

@@ -17,8 +17,7 @@ function bodies() {
   const user = { role: "user", content: PERMISSION_TEMP_WRITE_LIVE_PROMPT };
   const system = { role: "system", content: "bounded TEMP write task" };
   const call = { role: "assistant", tool_calls: [{ type: "function", id: "call-temp",
-    function: { name: "shell", arguments: JSON.stringify({ command: PERMISSION_TEMP_WRITE_COMMAND,
-      sandbox_permissions: "use_default" }) } }] };
+    function: { name: "shell", arguments: JSON.stringify({ command: PERMISSION_TEMP_WRITE_COMMAND }) } }] };
   const tool = { role: "tool", tool_call_id: "call-temp",
     content: `Command: ${PERMISSION_TEMP_WRITE_COMMAND}\nExit code: 0\n1 passed in 0.1s` };
   const body = messages => ({ model: options.model, messages, n: 1, stream: true,
