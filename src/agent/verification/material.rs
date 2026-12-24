@@ -1,6 +1,7 @@
 use super::*;
 use crate::edit::{PatchOperation, PatchParser};
 use std::io::Read;
+use std::time::SystemTime;
 
 #[derive(Clone)]
 pub(super) struct Material {
@@ -89,11 +90,44 @@ impl Material {
         let text = self.text.replace("\r\n", "\n");
         let q = quote.replace("\r\n", "\n");
         let mut matches = text.match_indices(&q);
-        let (offset, _) = matches.next()?;
-        matches
-            .next()
-            .is_none()
-            .then(|| self.first + text[..offset].matches('\n').count())
+        if let Some((offset, _)) = matches.next() {
+            return matches
+                .next()
+                .is_none()
+                .then(|| self.first + text[..offset].matches('\n').count());
+        }
+        // A model may join non-adjacent rows. Require whole, unambiguous
+        // lines in the visible version, never a bag of words or numbers.
+        let mut rest = q.trim();
+        let mut first = None;
+        let mut count = 0;
+        while !rest.is_empty() {
+            let mut rows = text
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .enumerate()
+                .filter_map(|(i, line)| {
+                    if line.trim().is_empty() {
+                        return None;
+                    }
+                    let tail = rest.strip_prefix(line)?;
+                    if tail.is_empty() {
+                        return Some((i, tail));
+                    }
+                    let tail = tail
+                        .strip_prefix(" / ")
+                        .or_else(|| tail.strip_prefix([' ', '\n']))?;
+                    Some((i, tail))
+                });
+            let (i, tail) = rows.next()?;
+            if rows.next().is_some() {
+                return None;
+            }
+            first.get_or_insert(self.first + i);
+            count += 1;
+            rest = tail.trim_start();
+        }
+        first.filter(|_| count >= 2)
     }
 
     pub fn from_visible(workspace: &Workspace, path: &str, visible: &str) -> Option<Self> {
@@ -125,12 +159,44 @@ impl Material {
         Some((path.into(), doc))
     }
     fn read(workspace: &Workspace, path: &str) -> Option<Self> {
+        Self::read_if(workspace, path, |_| true)
+    }
+
+    // Shell output has no per-file change summary. Match only the cited
+    // workspace file, never walk the directory or admit a pre-existing input.
+    pub(super) fn generated(
+        workspace: &Workspace,
+        path: &str,
+        intervals: &[(SystemTime, SystemTime)],
+    ) -> Option<Self> {
+        Self::read_if(workspace, path, |f| {
+            let Ok(meta) = f.metadata() else {
+                return false;
+            };
+            let (Ok(created), Ok(modified)) = (meta.created(), meta.modified()) else {
+                return false;
+            };
+            meta.is_file()
+                && intervals.iter().any(|&(start, end)| {
+                    start <= created && created <= end && start <= modified && modified <= end
+                })
+        })
+    }
+
+    fn read_if(
+        workspace: &Workspace,
+        path: &str,
+        accept: impl FnOnce(&std::fs::File) -> bool,
+    ) -> Option<Self> {
         let guard =
             PathGuard::require_path(workspace, Utf8Path::new(path), AccessKind::Read).ok()?;
         if !guard.inside_workspace {
             return None;
         }
         let f = PathGuard::open_validated_read_file(&guard).ok()?;
+        if !accept(&f) {
+            return None;
+        }
         let mut text = String::new();
         const MAX_FILE: usize = 2 * 1024 * 1024;
         if f.take(MAX_FILE as u64 + 1).read_to_string(&mut text).ok()? > MAX_FILE {
@@ -300,6 +366,54 @@ mod tests {
         last.keep_visible(3, 3, Some(&old));
         assert_eq!(last.locate("second"), None);
         assert_eq!(last.locate("third"), Some(3));
+    }
+
+    #[test]
+    fn joined_citations_need_unambiguous_visible_rows() {
+        let mut doc = Material::new("\u{feff}name,value\r\na,10\r\nb,11\r\nc,20\r\na,10".into());
+        for join in [" / ", " ", "\n"] {
+            assert_eq!(doc.locate(&format!("name,value{join}c,20")), Some(1));
+        }
+        assert_eq!(doc.locate("a,10 / c,20"), None);
+        assert_eq!(doc.locate("name,value b,12"), None);
+        assert_eq!(doc.locate("b,11 / c,2"), None);
+        doc.keep_visible(1, 2, None);
+        assert_eq!(doc.locate("name,value c,20"), None);
+    }
+
+    #[test]
+    fn shell_evidence_is_limited_to_new_workspace_outputs() {
+        use crate::{config::ResolvedConfig, workspace::WorkspaceDiscovery};
+        let root = tempfile::tempdir().unwrap();
+        let path = Utf8Path::from_path(root.path()).unwrap();
+        let w = WorkspaceDiscovery::discover_fixed_root(path, &ResolvedConfig::default()).unwrap();
+        let file = path.join("report.txt");
+        std::fs::write(file.as_std_path(), "data").unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let start = meta.created().unwrap();
+        let end = meta.modified().unwrap().max(start);
+        let interval = [(start.min(meta.modified().unwrap()), end)];
+        assert!(Material::generated(&w, "report.txt", &interval).is_some());
+        assert!(
+            Material::generated(
+                &w,
+                "report.txt",
+                &[(
+                    end + std::time::Duration::from_secs(1),
+                    end + std::time::Duration::from_secs(2)
+                )]
+            )
+            .is_none()
+        );
+        let other = tempfile::NamedTempFile::new().unwrap();
+        assert!(
+            Material::generated(
+                &w,
+                other.path().to_str().unwrap(),
+                &[(SystemTime::UNIX_EPOCH, SystemTime::now())]
+            )
+            .is_none()
+        );
     }
 
     #[test]

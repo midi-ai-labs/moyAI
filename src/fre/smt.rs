@@ -96,6 +96,22 @@ pub(crate) fn term(s: &str, types: &mut Types, field: &str) -> Result<Expr, Fail
     if s.len() > 8192 {
         return Err(invalid("式は8192バイトまでです"));
     }
+    // Reject commands before tokenizing '-' as subtraction (check-sat).
+    for part in s.split('(').skip(1) {
+        let head = part
+            .trim_start()
+            .split(|c: char| c.is_whitespace() || c == ')')
+            .next()
+            .unwrap_or_default();
+        if command(head) {
+            return Err(invalid(&format!("命令 {head} は書けません")));
+        }
+    }
+    let converted = super::infix::translate(s).map_err(|e| match e {
+        Failure::Invalid(why) => invalid(&why),
+        other => other,
+    })?;
+    let s = converted.as_deref().unwrap_or(s);
     // No comments, annotations, quoted symbols, strings or private @ names:
     // parentheses and whitespace are always unambiguous token boundaries.
     if let Some(c) = s

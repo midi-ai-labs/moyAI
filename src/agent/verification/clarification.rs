@@ -129,7 +129,11 @@ impl Check {
             .map_or_else(String::new, |p| format!("\n手順\n{}", p.body));
         format!(
             "問い　{}\n検査前の仮説と記号　{}{extra}\n出典　{}\n調べた条件　{} ／ {}{operation}",
-            self.question, self.interpretation, source, self.left.expr, self.right.expr
+            self.question,
+            self.interpretation,
+            source,
+            self.left_expr(),
+            self.right.expr
         )
     }
 
@@ -178,7 +182,7 @@ pub(super) fn narrow(part: &mut tool::Excerpt, sources: &mut Sources) -> Result<
 impl Evaluation {
     pub fn grounded(&self) -> bool {
         if matches!(&self.result, Outcome::Undecided)
-            || matches!(&self.result,Outcome::Procedure(f) if f.unused_invariants>0 || (!f.proved && !f.refuted()))
+            || matches!(&self.result,Outcome::Procedure(f) if !f.proved && !f.refuted() && !f.confirmed_input())
         {
             return false;
         }

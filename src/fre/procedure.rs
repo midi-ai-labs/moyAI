@@ -1,6 +1,6 @@
 //! The model supplies a small indented integer procedure, never Lean source.
 //! Only constructors, checked identifiers and integer literals cross that boundary.
-use super::{Failure, Verifiers, Witness, smt::identifier};
+use super::{Failure, Verifiers, Witness, infix::arguments, smt::identifier};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 type Vars = BTreeSet<String>;
@@ -46,6 +46,22 @@ impl Finding {
             .iter()
             .any(|t| matches!(t.status.as_str(), "counter" | "error"))
     }
+    pub(crate) fn confirmed_input(&self) -> bool {
+        self.fixed
+            && !self.refuted()
+            && self
+                .trials
+                .iter()
+                .any(|t| matches!(t.status.as_str(), "ok" | "invariant"))
+    }
+    pub(crate) fn unused_note(&self) -> Option<String> {
+        (self.unused_invariants > 0).then(|| {
+            format!(
+                "procedure.invariants の末尾{}件は対応する while がなく未確認です。",
+                self.unused_invariants
+            )
+        })
+    }
     pub fn describe(&self) -> String {
         let start = |t: &Trial| {
             self.initial
@@ -56,12 +72,7 @@ impl Finding {
                 .join("、")
         };
         let mut lines = Vec::new();
-        if self.unused_invariants > 0 {
-            lines.push(format!(
-                "procedure.invariants の末尾{}件は対応する while がなく未確認です。",
-                self.unused_invariants
-            ));
-        }
+        lines.extend(self.unused_note());
         if self.proved {
             lines.push("この開始条件で手順が安全に実行でき、終了すれば終了条件が成り立つことを証明しました。必ず終了するか、実物との対応は別に確かめてください。".into());
             return lines.join("\n");
@@ -108,9 +119,9 @@ impl Finding {
             .take(3)
             .map(start)
             .collect::<Vec<_>>();
-        if self.fixed && n > 0 {
+        if self.confirmed_input() {
             lines.push(format!(
-                "開始条件と仮定で入力が決まっています。この入力では成り立ちます。{}",
+                "この入力で確認済みです。{} で終了条件が成り立ちます。一般の証明ではありません。",
                 start(&self.trials[0])
             ));
         } else if n > 0 {
@@ -122,7 +133,7 @@ impl Finding {
         if m > 0 {
             lines.push(format!("{m}件は評価の上限に達し、終了結果は未確認です。"))
         }
-        if !self.refuted() && !(self.fixed && n > 0) {
+        if !self.refuted() && !self.confirmed_input() {
             lines.push("一般に成り立つかは確かめきれませんでした。仮説を見直すと次の判断が変わりますか。変わらなければ未確認の範囲を残して仕事に戻ってください。".into())
         }
         lines.join("\n")
@@ -151,33 +162,6 @@ struct Parser<'a> {
     bounds: std::collections::BTreeMap<String, (Option<i64>, Option<i64>)>,
 }
 type VarsN = BTreeSet<i64>;
-fn arguments<'a>(tokens: &'a [&'a str], prefix: bool) -> Result<Vec<&'a [&'a str]>> {
-    let mut args = vec![];
-    let (mut depth, mut start) = (0i32, 0);
-    for (i, &token) in tokens.iter().enumerate() {
-        if token == "(" {
-            depth += 1;
-        }
-        if token == ")" {
-            depth -= 1;
-        }
-        if depth < 0 {
-            return Err(err("引数の閉じ括弧が多すぎます"));
-        }
-        if depth == 0 && (prefix || token == ",") {
-            args.push(&tokens[start..i + usize::from(prefix)]);
-            start = i + 1;
-        }
-    }
-    if depth != 0 {
-        return Err(err("引数の括弧が閉じていません"));
-    }
-    if !prefix {
-        args.push(&tokens[start..]);
-    }
-    Ok(args)
-}
-
 impl Parser<'_> {
     fn record_bound(&mut self, l: &[&str], op: &str, r: &[&str]) {
         let (name, r, op) = match (l, r) {
@@ -214,37 +198,7 @@ impl Parser<'_> {
     }
 
     fn expression(&mut self, s: &str, vars: &Vars, boolean: bool, initial: bool) -> Result<String> {
-        let mut tokens = Vec::new();
-        let mut rest = s.trim();
-        while !rest.is_empty() {
-            let l = if ["<=", ">=", "==", "!=", "//"]
-                .iter()
-                .any(|op| rest.starts_with(op))
-            {
-                2
-            } else if rest.starts_with(['+', '-', '(', ')', '<', '>', '*', '%', ',', '=']) {
-                1
-            } else {
-                rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len())
-            };
-            if rest.starts_with('/') && l != 2 {
-                return Err(err("整数の割り算は // と正の整数定数を使ってください"));
-            }
-            if l == 0 {
-                return Err(err(
-                    "手順の条件にはPythonの比較式を使います。等しいかは x == y と書きます",
-                ));
-            }
-            if tokens.len() >= 128 {
-                return Err(err("手順内の式は1式につき128トークンまでです"));
-            }
-            tokens.push(&rest[..l]);
-            rest = rest[l..].trim_start();
-        }
-        if tokens.is_empty() {
-            return Err(err("式が空です"));
-        }
+        let tokens = super::infix::tokens(s, 128)?;
         let value = self.build(&tokens, vars, boolean, 0, initial)?;
         if boolean && !self.pending.is_empty() {
             return Err(err(
@@ -289,48 +243,7 @@ impl Parser<'_> {
                     .fold(first, |a, b| format!("(.{} {b} {a})", t[1])));
             }
         }
-        let mut nesting = 0i32;
-        let mut best = 10;
-        let mut root = 0;
-        for (i, &a) in t.iter().enumerate() {
-            if a == "(" {
-                nesting += 1
-            }
-            if a == ")" {
-                nesting -= 1
-            }
-            if nesting < 0 {
-                return Err(err("閉じ括弧が多すぎます"));
-            }
-            if nesting != 0 {
-                continue;
-            }
-            let order = match a {
-                "or" => 1,
-                "and" => 2,
-                "not" if i == 0 => 3,
-                "<" | "<=" | "==" | "!=" | ">" | ">=" => 4,
-                "+" | "-"
-                    if i > 0
-                        && !matches!(
-                            t[i - 1],
-                            "+" | "-" | "*" | "//" | "%" | "<" | ">" | ">=" | "<=" | "==" | "!="
-                        ) =>
-                {
-                    5
-                }
-                "*" | "//" | "%" => 6,
-                "-" if i == 0 => 7,
-                _ => continue,
-            };
-            if order <= best {
-                best = order;
-                root = i
-            }
-        }
-        if nesting != 0 {
-            return Err(err("括弧が閉じていません"));
-        }
+        let (best, root) = super::infix::root(t)?;
         if best == 10 && t[0] == "(" && t.last() == Some(&")") {
             return self.build(&t[1..t.len() - 1], vars, boolean, depth + 1, initial);
         }
@@ -943,7 +856,8 @@ mod tests {
             result.fixed
                 && !result.proved
                 && !result.refuted()
-                && result.describe().contains("この入力では成り立ちます"),
+                && result.confirmed_input()
+                && result.describe().contains("この入力で確認済み"),
             "{result:?}"
         );
         let mut guessed = task("y = x + 1");

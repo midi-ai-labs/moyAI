@@ -220,13 +220,8 @@ async fn missing_work_fields_go_straight_back_to_the_agent() {
     assert_eq!(row["evaluations"], json!([]));
     assert_eq!(run.requests.len(), 3);
     let result = last_check(&run, 1);
-    for field in [
-        "left.expr",
-        "procedure.inputs",
-        "procedure.body",
-        "method",
-        "right.expr",
-    ] {
+    assert!(!result.contains("left.expr"), "{result}");
+    for field in ["procedure.inputs", "procedure.body", "method", "right.expr"] {
         assert!(result.contains(field), "{field}: {result}");
     }
     assert!(run.summary.as_ref().unwrap().waits_for_user());
@@ -1509,4 +1504,101 @@ async fn an_invalid_shape_or_oversize_citation_never_starts_a_verifier() {
     let row = &ledger(&run)[0];
     assert_eq!(row["launches"], 0);
     assert_eq!(row["evaluations"], json!([]));
+}
+
+#[tokio::test]
+#[ignore = "requires locally staged verifiers"]
+async fn optional_fields_and_current_answers_keep_the_whole_record() {
+    let mut second = pasted();
+    second["question"] = json!("二つ目の問い");
+    second["target"] = Value::Null;
+    second["assumptions"] = Value::Null;
+    let proc = json!({"question":"開始条件なしの問い","method":"procedure","target":null,
+        "left":{"sources":[{"source":REQUEST,"quote":"登録済み"}],"expr":null},
+        "right":{"expr":"n == 2"},
+        "procedure":{"inputs":[],"body":"n = 2","examples":null,"invariants":["n == 2"]}});
+    let mut invalid = proc.clone();
+    invalid["right"] = Value::Null;
+    let mut bad = second.clone();
+    bad["left"]["expr"] = json!("x = 3");
+    let run = exercise_prompt(
+        RULE,
+        true,
+        vec![
+            call(
+                "omitted",
+                "formal_check",
+                json!({"operation":"check","checks":[invalid,bad]}),
+            ),
+            call(
+                "single",
+                "formal_check",
+                json!({"operation":"check","checks":[proc],"targets":null}),
+            ),
+            call(
+                "another",
+                "formal_check",
+                json!({"operation":"check","checks":[second]}),
+            ),
+            call(
+                "again",
+                "formal_check",
+                json!({"operation":"check","checks":[second]}),
+            ),
+            reply("確認しました。"),
+        ],
+    )
+    .await;
+    let hint = last_check(&run, 1);
+    assert!(hint.contains("right.expr") && hint.contains("=="), "{hint}");
+    let single = last_check(&run, 2);
+    assert!(
+        single.contains("この入力で確認済み")
+            && single.contains("末尾1件")
+            && !single.contains("実績には含めません")
+            && !single.contains("補う欄"),
+        "{single}"
+    );
+    for n in [3, 4] {
+        let text = last_check(&run, n);
+        assert!(
+            text.contains("二つ目の問い")
+                && text.contains("判定2")
+                && !text.contains("開始条件なしの問い")
+                && !text.contains("判定1"),
+            "{text}"
+        );
+    }
+    assert_eq!(ledger(&run)[0]["evaluations"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+#[ignore = "requires a locally staged Lean verifier"]
+async fn extra_invariants_do_not_erase_proofs_or_refutations() {
+    let make = |post: &str| {
+        json!({"question":post,"method":"procedure",
+        "left":{"sources":[{"source":REQUEST,"quote":"登録済み"}]},
+        "right":{"expr":post},"procedure":{"inputs":["x"],"body":"y = x + 1","invariants":["x >= 0"]}})
+    };
+    let run = exercise_prompt(
+        RULE,
+        true,
+        vec![
+            call(
+                "two",
+                "formal_check",
+                json!({"operation":"check","checks":[make("y > x"),make("y < x")]}),
+            ),
+            reply("確認しました。"),
+        ],
+    )
+    .await;
+    let text = last_check(&run, 1);
+    assert!(
+        text.contains("証明しました")
+            && text.contains("終了条件が成り立ちません")
+            && text.matches("末尾1件").count() == 2
+            && !text.contains("実績には含めません"),
+        "{text}"
+    );
 }

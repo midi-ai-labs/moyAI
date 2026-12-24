@@ -41,7 +41,9 @@ pub(super) fn missing_fields(index: usize, check: &Value) -> Option<String> {
     if missing_text(&check["method"]) {
         fields.push("method");
     }
-    if missing_text(&check["left"]["expr"]) {
+    if missing_text(&check["left"]["expr"])
+        && !(check["method"] == "procedure" && check["left"]["expr"].is_null())
+    {
         fields.push("left.expr");
     }
     if missing_text(&check["right"]["expr"]) {

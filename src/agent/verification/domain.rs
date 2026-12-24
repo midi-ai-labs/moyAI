@@ -15,12 +15,26 @@ pub(super) struct Citation {
     pub quote: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Side {
     #[serde(default)]
     pub sources: Vec<Citation>,
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "present_expression"
+    )]
     pub expr: String,
+}
+// Only an omitted procedure precondition is unconditional. An explicitly
+// blank expression must not silently weaken a supplied condition.
+fn present_expression<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = String::deserialize(de)?;
+    if value.trim().is_empty() {
+        return Err(serde::de::Error::custom("式が空です"));
+    }
+    Ok(value)
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +65,7 @@ pub(super) struct Check {
     #[serde(default)]
     pub interpretation: String,
     pub method: Method,
+    #[serde(default)]
     pub left: Side,
     pub right: Side,
 }
@@ -82,9 +97,16 @@ impl Outcome {
                 };
                 format!("{text}。{}", inputs.description())
             }
-            Self::Procedure(f) if f.proved && f.unused_invariants==0 =>
-                "この開始条件で、記述した手順が安全に実行でき、終了すれば終了条件が成り立ちます。必ず終了するとは限りません。".into(),
-            _ => self.describe(method,inputs),
+            Self::Procedure(f) if f.proved => {
+                let mut text = String::from(
+                    "この開始条件で、記述した手順が安全に実行でき、終了すれば終了条件が成り立ちます。必ず終了するとは限りません。",
+                );
+                if let Some(note) = f.unused_note() {
+                    text.push_str(&note);
+                }
+                text
+            }
+            _ => self.describe(method, inputs),
         }
     }
 
@@ -163,6 +185,13 @@ impl Inputs {
 }
 
 impl Check {
+    pub(super) fn left_expr(&self) -> &str {
+        if self.method == Method::Procedure && self.left.expr.is_empty() {
+            "True"
+        } else {
+            &self.left.expr
+        }
+    }
     pub fn citations(&self) -> impl Iterator<Item = &Citation> {
         self.left.sources.iter().chain(&self.right.sources)
     }
@@ -190,7 +219,7 @@ impl Check {
                 .map(|a| a.expr.as_str())
                 .collect::<Vec<_>>();
             let finding = p
-                .verify(v, &self.left.expr, &self.right.expr, &terms)
+                .verify(v, self.left_expr(), &self.right.expr, &terms)
                 .await?;
             return Ok((Outcome::Procedure(finding), inputs));
         }
@@ -282,6 +311,11 @@ mod tests {
             ("(and a b)", "b"),
             ("(and a (and b (> n 2)))", "(> n 2)"),
             ("(exit x)", "p"),
+            ("n > 0 and p", "(> n 0)"),
+            ("x == 3) (exit", "p"),
+            ("x = 3", "p"),
+            ("0 < n < 3", "p"),
+            ("x // 0 == 0", "p"),
             ("(not a)", "(not a)"),
             ("(< n 7) (exit)", "p"),
             ("(! x :named a)", "p"),
@@ -400,6 +434,30 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("right.expr") && err.contains("Z3"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally staged Z3 executable"]
+    async fn python_integer_conditions_and_prefix_terms_agree() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        for (left, right) in [
+            (
+                "(x + 2 * y <= 1) and not p",
+                "(and (not p) (>= 1 (+ x (* 2 y))))",
+            ),
+            (
+                "x // 2 == -1 or x % 2 != 0",
+                "(or (= (div x 2) (- 1)) (= (mod x 2) 1))",
+            ),
+            ("max(x, y) < 2", "(and (< x 2) (< y 2))"),
+            ("(not (< x -1))", "x >= -1"),
+        ] {
+            let (out, _) = form(Method::Equivalent, left, right)
+                .evaluate(&v)
+                .await
+                .unwrap();
+            assert!(matches!(out, Outcome::Proved), "{left} {out:?}");
         }
     }
 }

@@ -20,6 +20,7 @@ use material::Material;
 use proposal::{Context, Requests};
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::time::SystemTime;
 
 const TRANSLATION: &str = "question-5";
 const NOTATION: &str = include_str!("../../assets/prompts/verification-notation.md");
@@ -27,6 +28,29 @@ const NOTATION: &str = include_str!("../../assets/prompts/verification-notation.
 const MAX_BYTES: usize = 32 * 1024;
 const SELECT: &str = include_str!("../../assets/prompts/verification-vocabulary.md");
 const FORMULATE: &str = include_str!("../../assets/prompts/verification-rules.md");
+
+// Some providers emit null for every unused property. Only declared
+// optional fields may be omitted. Unknown keys and array positions stay.
+pub(super) fn omit_optional_nulls(value: &mut Value, schema: &Value) {
+    if let (Some(fields), Some(props)) = (value.as_object_mut(), schema["properties"].as_object()) {
+        fields.retain(|name, v| {
+            let Some(spec) = props.get(name) else {
+                return true;
+            };
+            if v.is_null() {
+                return schema["required"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|k| k == name));
+            }
+            omit_optional_nulls(v, spec);
+            true
+        });
+    } else if let (Some(items), Some(spec)) = (value.as_array_mut(), schema.get("items")) {
+        for item in items {
+            omit_optional_nulls(item, spec);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Run {
@@ -51,6 +75,8 @@ pub(super) struct Run {
     events: Vec<Value>,
     problems: BTreeSet<String>,
     staged_write: BTreeMap<String, Option<String>>,
+    shell_start: Option<SystemTime>,
+    completed_shells: Vec<(SystemTime, SystemTime)>,
     attempted: bool,
     returned: usize,
     unavailable: bool,
@@ -334,6 +360,12 @@ impl Run {
     }
 
     pub(super) fn observe(&mut self, w: &Workspace, name: ToolName, result: &ToolResult) {
+        if name == ToolName::Shell
+            && let Some(start) = self.shell_start.take()
+            && result.metadata["success"] == true
+        {
+            self.completed_shells.push((start, SystemTime::now()));
+        }
         if name == ToolName::Read {
             if let Some((p, m)) = Material::observed(w, result, &self.documents) {
                 self.observe_document(p, Some(m));
@@ -492,16 +524,58 @@ impl Run {
         c: &mut Context<'_>,
         focus: Option<tool::Question>,
     ) -> Result<String, AgentError> {
-        let mut notes = Vec::new();
-        self.assess(c, focus, &mut notes).await?;
-        if notes.is_empty() {
-            return Ok(self.report());
+        let mut lines = Vec::new();
+        let during_work = focus.is_some();
+        let mut prior = if during_work {
+            std::mem::take(&mut self.problems)
+        } else {
+            BTreeSet::new()
+        };
+        let result = self.assess(c, focus, &mut lines).await;
+        if during_work {
+            lines.extend(self.problems.iter().cloned());
+            self.problems.append(&mut prior);
+        } else {
+            lines.push(self.report());
         }
-        Ok(format!(
-            "{}\n\n依頼の検査記録（上の補足は判定に含めません）\n{}",
-            notes.join("\n"),
-            self.report()
-        ))
+        result?;
+        Ok(lines.join("\n"))
+    }
+
+    fn match_outputs(&mut self, w: &Workspace, q: &tool::Question) {
+        if self.completed_shells.is_empty() {
+            return;
+        }
+        for side in q
+            .checks
+            .iter()
+            .flat_map(|check| [&check["left"], &check["right"]])
+        {
+            let Some(cites) = side["sources"].as_array() else {
+                continue;
+            };
+            for cite in cites {
+                let (Some(name), Some(quote)) = (cite["source"].as_str(), cite["quote"].as_str())
+                else {
+                    continue;
+                };
+                let name = name.replace('\\', "/");
+                let path = name.strip_prefix("./").unwrap_or(&name);
+                if self.documents.contains_key(path)
+                    || Utf8Path::new(path).is_absolute()
+                    || path
+                        .split('/')
+                        .any(|s| matches!(s, "." | ".." | "") || s.contains(':'))
+                {
+                    continue;
+                }
+                if let Some(m) = Material::generated(w, path, &self.completed_shells)
+                    && m.locate(quote).is_some()
+                {
+                    self.observe_document(path.to_string(), Some(m));
+                }
+            }
+        }
     }
 
     async fn assess(
@@ -512,6 +586,9 @@ impl Run {
     ) -> Result<(), AgentError> {
         if c.req.run_control.is_cancelled() {
             return Ok(());
+        }
+        if let Some(q) = &focus {
+            self.match_outputs(&c.req.session.workspace, q);
         }
         let mut sources = self.sources();
         let focused = focus
@@ -712,7 +789,7 @@ impl Run {
         let limit = if focus.as_ref().is_some_and(|q| {
             q.checks
                 .iter()
-                .all(|x| x["left"]["expr"].is_string() && x["right"]["expr"].is_string())
+                .all(|x| tool::missing_fields(0, x).is_none())
         }) {
             usize::MAX
         } else {
@@ -727,6 +804,7 @@ impl Run {
         }
         let mut failed = BTreeSet::new();
         let mut hints = Vec::new();
+        let mut current = Vec::new();
         {
             let during_work = focus.is_some();
             let mut batch = self.formulate(c, focus, &sources, &mut failed).await?;
@@ -794,6 +872,9 @@ impl Run {
                         &e.specified == specified && e.check == check && &e.references == references
                     })
                 {
+                    if during_work {
+                        current.push(check);
+                    }
                     if previous.grounded() {
                         batch.unresolved.retain(|p| p != &part);
                     }
@@ -844,6 +925,9 @@ impl Run {
                         }
                         self.events
                             .push(json!({"kind":"evaluated","origin":origin,"evaluation":e}));
+                        if during_work {
+                            current.push(e.check.clone());
+                        }
                         self.evaluations.push(e);
                     }
                     Err(err) => {
@@ -853,8 +937,18 @@ impl Run {
                         self.events.push(
                             json!({"kind":"rejected","check":check,"reason":err.to_string()}),
                         );
+                        let hint = match &err {
+                            crate::fre::Failure::Invalid(msg)
+                                if msg.contains("expr")
+                                    || msg.contains("Z3")
+                                    || msg.contains("式の") =>
+                            {
+                                "　比較式の例　x == y - 1（等しいかは == で比較します）"
+                            }
+                            _ => "",
+                        };
                         failed.insert(format!(
-                            "{} は評価できませんでした（{err}）",
+                            "{} は評価できませんでした（{err}）{hint}",
                             check.question
                         ));
                     }
@@ -862,6 +956,9 @@ impl Run {
             }
             let scope = self.scope.as_mut().unwrap();
             for part in batch.unresolved {
+                if during_work {
+                    hints.push(format!("未確認　{}（{}）", part.question, part.reason));
+                }
                 if !scope
                     .remaining
                     .iter()
@@ -883,6 +980,13 @@ impl Run {
         notes.extend(hints);
         self.problems.extend(failed);
         self.refresh(&c.req.session.workspace);
+        // Refresh can invalidate and renumber entries. Keep the full ledger
+        // for consultation and completion, and return only this submission.
+        for (i, e) in self.evaluations.iter().enumerate() {
+            if current.contains(&e.check) {
+                notes.push(format!("判定{}　{}", i + 1, e.report()));
+            }
+        }
         Ok(())
     }
     fn report(&self) -> String {
@@ -964,6 +1068,8 @@ impl Run {
         // Any intervening call, including a rejected one, ends the immediate
         // question path. A mixed batch cannot start that path.
         self.waiting = None;
+        self.shell_start =
+            (call.tool == ToolName::Shell && call.validation_error.is_none()).then(SystemTime::now);
         if call.validation_error.is_none() {
             self.staged_write = material::planned(w, call, &self.documents);
         }

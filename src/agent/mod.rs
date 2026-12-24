@@ -4385,6 +4385,10 @@ fn validate_shallow_schema(
     let Some(schema) = schemas.iter().find(|schema| schema.name == tool_name) else {
         return Ok(arguments);
     };
+    let mut arguments = arguments;
+    if tool_name == "formal_check" {
+        verification::omit_optional_nulls(&mut arguments, &schema.input_schema);
+    }
     let mut errors = Vec::new();
     validate_json_schema_value(&arguments, &schema.input_schema, "$", &mut errors);
     if errors.is_empty() {

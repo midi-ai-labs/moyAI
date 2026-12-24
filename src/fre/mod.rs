@@ -1,6 +1,7 @@
 //! Domain-independent checks over explicitly supplied models. A verified model
 //! does not establish that it covers the source documents or implementation.
 mod constraints;
+mod infix;
 pub(crate) mod procedure;
 mod runtime;
 pub(crate) mod smt;
@@ -108,6 +109,8 @@ mod tests {
         for s in [
             "(exit)",
             "((check-sat))",
+            "(get-model)",
+            "(check-sat) and p",
             "(set-option :timeout 1)",
             "(assert true)",
             "a b",
