@@ -56,6 +56,46 @@ pub(super) struct Run {
     unavailable: bool,
 }
 
+pub(super) fn connection_failed(error: &crate::error::LlmError) -> bool {
+    use crate::error::LlmError;
+    use crate::hub::HubError;
+    use crate::llm::ProviderFailureKind;
+    use std::io::ErrorKind;
+
+    match error {
+        LlmError::ProviderFailure { failure, source } => match failure.kind {
+            ProviderFailureKind::Cancelled | ProviderFailureKind::EventProjection => false,
+            ProviderFailureKind::Connect
+            | ProviderFailureKind::RequestTimeout
+            | ProviderFailureKind::ResponseStartTimeout
+            | ProviderFailureKind::StreamIdleTimeout => true,
+            _ => connection_failed(source),
+        },
+        LlmError::Http(e) => e.is_connect() || e.is_timeout() || e.is_body() || e.is_request(),
+        LlmError::Io(e) => matches!(
+            e.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionRefused
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::NotConnected
+                | ErrorKind::TimedOut
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+        ),
+        LlmError::Hub(
+            HubError::Unavailable
+            | HubError::GatewayUnavailable
+            | HubError::StaleClient
+            | HubError::LeaseExpired
+            | HubError::Deadline,
+        )
+        | LlmError::ProviderResponseStartTimeout { .. }
+        | LlmError::ProviderStreamIdleTimeout { .. }
+        | LlmError::ProviderRequestTimeout { .. } => true,
+        _ => false,
+    }
+}
+
 fn record(
     request: &AgentRunRequest,
     sink: &mut dyn RunEventSink,

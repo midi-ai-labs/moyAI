@@ -498,6 +498,7 @@ impl AgentLoop {
             .unwrap_or_default();
         let started_at = Instant::now();
         let mut verification = verification::Run::for_turn(self, &request);
+        let mut verification_follow_up = false;
         let mut tally = TurnTally::from_progress(progress);
         let goal_snapshot = request.turn.goal().cloned();
         let active_goal_id_for_turn = goal_snapshot
@@ -829,9 +830,27 @@ impl AgentLoop {
                                     .await?;
                             }
                         }
+                        // Only the optional sample immediately after a committed answer can
+                        // fall back. A new steer, a tool round or a stop takes precedence.
+                        if verification_follow_up
+                            && mailbox_delivery_phase == MailboxDeliveryPhase::NextTurn
+                            && !request.run_control.is_cancelled()
+                            && verification::connection_failed(&error)
+                            && let Some(run) = &mut verification
+                            && !repo.has_pending_turn_steers_for_admitted_turn(
+                                request.session.session.id, request.admission_id(), request.turn_id(),
+                            )?
+                        {
+                            run.incomplete(self, &request, sink);
+                            return self.commit_success_terminal(
+                                &request, &tally, started_at, active_goal_id_for_turn.as_deref(),
+                                false, sink,
+                            ).await;
+                        }
                         return Err(error.into());
                     }
                 };
+                verification_follow_up = false;
                 tally.latest_usage = response.usage.clone();
                 if let Some(goal) = &goal_snapshot {
                     self.store
@@ -994,10 +1013,10 @@ impl AgentLoop {
                         continue;
                     }
                     if let Some(run) = &mut verification {
-                        if Box::pin(run.finish(self, &request, &mut tally, sink, &collector.text,model_response_id))
-                            .await?
-                            || request.run_control.is_cancelled()
-                        {
+                        verification_follow_up = Box::pin(run.finish(
+                            self, &request, &mut tally, sink, &collector.text, model_response_id,
+                        )).await?;
+                        if verification_follow_up || request.run_control.is_cancelled() {
                             continue 'model_round;
                         }
                     }

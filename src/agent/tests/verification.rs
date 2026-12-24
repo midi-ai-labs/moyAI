@@ -188,6 +188,66 @@ async fn cancellation_records_incomplete_work_and_never_starts_a_verifier() {
 
 // These are deterministic integration tests of the evidence boundary. The
 // synthetic model outputs are never used in live quality comparisons.
+#[tokio::test]
+async fn connection_loss_after_verification_feedback_keeps_the_completed_answer() {
+    let answer = "登録者が対象です。";
+    let mut config = ResolvedConfig::default();
+    config.permissions.access_mode = AccessMode::AutoReview;
+    let run = run_scripted_internal_with_prior_user_and_api_key_resolver(
+        config,
+        vec![
+            ScriptedOutcome::Response(reply(answer)),
+            ScriptedOutcome::Response(scope(json!([REQUEST, "回答案"]), json!([]))),
+            ScriptedOutcome::Response(batch(json!([]))),
+            ScriptedOutcome::Error(LlmError::Io(std::io::ErrorKind::ConnectionReset.into())),
+        ],
+        None,
+        vec![],
+        crate::cli::ReviewDecision::Approved,
+        RunControl::new(),
+        None,
+        false,
+        None,
+        None,
+        None,
+        true,
+        None,
+        None,
+        Some((RULE, true, &[], None)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.requests.len(), 4);
+    let history = run
+        .store
+        .protocol_event_store()
+        .list_history_items_for_session(run.session_id)
+        .unwrap();
+    let complete = history
+        .iter()
+        .find_map(|item| match &item.payload {
+            HistoryItemPayload::AssistantMessage {
+                response_id,
+                content,
+                ..
+            } if content_text(content) == answer => Some(*response_id),
+            _ => None,
+        })
+        .expect("original answer was committed");
+    let summary = run
+        .summary
+        .as_ref()
+        .expect("verification follow-up is optional");
+    assert_eq!(summary.status(), SessionStatus::Completed);
+    assert_eq!(summary.final_response_id(), Some(complete));
+    let data = &ledger(&run)[0];
+    assert_eq!(data["incomplete"], true);
+    assert!(run.events.iter().any(|event| matches!(event,
+        RunEvent::RecoverableRuntimeFeedback { feedback, .. }
+            if feedback.public_message.contains("形式検証") && feedback.public_message.contains("未完了")
+    )));
+}
+
 fn scope(selected: Value, targets: Value) -> ScriptedResponse {
     reply(&json!({"material":true,"targets":targets,"selected":selected}).to_string())
 }
