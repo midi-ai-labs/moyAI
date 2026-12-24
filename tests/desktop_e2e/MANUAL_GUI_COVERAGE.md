@@ -106,6 +106,9 @@
 | R07 | `send-review-raw` | review ready | 別caseで「元の依頼文」を選択 | 元の依頼を一度だけ送信し、改善案を誤送信しない |
 | R08 | `cancel-review` | 生成中 / review ready、draftあり | キャンセルして元画面へ戻る | 元draftを保持して本実行0。遅延した改善案が後から画面を奪わない |
 | R09 | `dismiss-ui-error` | recoverable error / 再試行後 | 詳細を開いて読み、閉じるを押す | 通知だけが消え、draft / ownerは保持。失敗を成功表示へ変えず、再試行手段が使える |
+| R10 | `formal-verification` `enable-verification` | このPCの新規チャット、入力中 / ONの会話 | スイッチの確認を取り消し、再度開いてONにする。同じ会話で押し、新しいチャットを開く | 取消時はOFF。確定時はつまみとONの表示が変わり、どちらも下書きを保つ。会話中はOFFへ戻せない理由が分かり、新しい会話はOFFで始まる |
+
+自動補助: `shell.formal-verification`
 
 ### C: 初回設定、Provider、Global / Session Settings
 

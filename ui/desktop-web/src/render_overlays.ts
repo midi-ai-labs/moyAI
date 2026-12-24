@@ -30,7 +30,8 @@ export type SessionSettingsCloseConfirmation = {
 
 export type LocalConfirmation = RowLocalConfirmation
   | SettingsCloseConfirmation
-  | SessionSettingsCloseConfirmation;
+  | SessionSettingsCloseConfirmation
+  | { kind: "verification"; expectedTarget: DesktopWebState["draft_target"]; revision: string | null; locked: boolean; running: boolean };
 
 export function renderConfirmation(
   state: DesktopWebState,
@@ -117,6 +118,23 @@ export function renderConfirmation(
 }
 
 export function renderLocalConfirmation(confirm: LocalConfirmation, pending = false, error = ""): string {
+  if (confirm.kind === "verification") {
+    const title = confirm.locked ? "形式検証モードはONです" : "形式検証モードをONにしますか？";
+    const message = confirm.locked
+      ? "この会話ではOFFにできません。OFFで作業するときは、新しい会話を始めてください。"
+      : "Z3やLeanを使って文書やコードを検証するため、通常より時間がかかることがあります。一度ONにすると、この会話ではOFFに戻せません。";
+    return `<div class="modal-backdrop">
+      <section class="modal confirmation" role="alertdialog" data-modal="formal-verification" aria-modal="true" aria-labelledby="verification-title" aria-describedby="verification-message" tabindex="-1">
+        <h2 id="verification-title">${title}</h2>
+        <div class="confirm-summary" id="verification-message">${message}${confirm.running && !confirm.locked ? "<br>次の依頼から適用されます。実行中の依頼には影響しません。" : ""}</div>
+        <div role="status" class="permission-decision-status">${escapeHtml(error)}</div>
+        <div class="modal-actions">
+          <button data-action="cancel-local-confirm" ${pending ? "disabled" : "autofocus"}>${confirm.locked ? "閉じる" : "キャンセル"}</button>
+          ${confirm.locked ? "" : `<button class="send wide-send" data-action="enable-verification" ${pending ? "disabled" : ""}>ONにする</button>`}
+        </div>
+      </section>
+    </div>`;
+  }
   if (confirm.kind === "session_settings_close") {
     return `
       <div class="modal-backdrop">

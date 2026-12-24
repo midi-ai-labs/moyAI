@@ -2758,6 +2758,15 @@ function localConfirmationStillTargetsOwner(
     return uiState.configDirty
       && settingsCloseTargetStillMatches(confirmation.expectedTarget, state);
   }
+  if (confirmation.kind === "verification") {
+    const owner = confirmation.expectedTarget;
+    return !state.hub_project_open
+      && owner.workspacePath === state.draft_target.workspacePath
+      && owner.ownerGeneration === state.draft_target.ownerGeneration
+      && owner.sessionId === state.draft_target.sessionId
+      && confirmation.revision === (state.session_settings.target?.settingsRevision ?? null)
+      && confirmation.locked === state.formal_verification;
+  }
   if (confirmation.kind === "session_settings_close") {
     const target = state.session_settings.target;
     const owner = uiState.sessionSettings.owner;

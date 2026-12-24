@@ -1012,6 +1012,14 @@ async fn shared_archive_v68_forward_migration_preserves_v67_paused_execution() {
         .unwrap()
         .unwrap();
     assert_eq!(saved["schema_version"], current);
+    assert!(
+        !reopened
+            .session_repo()
+            .get_session(yielded.session_id)
+            .await
+            .unwrap()
+            .formal_verification
+    );
     let db = rusqlite::Connection::open(&reopened.paths().database_path).unwrap();
     assert_eq!(
         db.query_row(

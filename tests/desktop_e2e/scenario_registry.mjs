@@ -1,4 +1,5 @@
 import { scenario as shellBaseline } from "./scenarios/shell_baseline.mjs";
+import { createFormalVerificationScenario } from "./scenarios/formal_verification.mjs";
 import { createShellAboutScenario } from "./scenarios/shell_about.mjs";
 import { createShellStartupReportScenario } from "./scenarios/shell_startup_report.mjs";
 import { createShellSingleInstanceScenario } from "./scenarios/shell_single_instance.mjs";
@@ -79,6 +80,7 @@ import { createVisualLayoutContractScenario } from "./scenarios/visual_layout_co
 const factories = new Map([
   [shellBaseline.id, () => shellBaseline],
   ["shell.about", createShellAboutScenario],
+  ["shell.formal-verification", createFormalVerificationScenario],
   ["shell.startup-report", createShellStartupReportScenario],
   ["shell.single-instance", createShellSingleInstanceScenario],
   ["hub.join-config-cold", createColdJoinConfigScenario],

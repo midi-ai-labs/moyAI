@@ -213,6 +213,8 @@ MSIは、リポジトリーの `.github/workflows/msi.yml` がタグから作り
   -NoProfile -ExecutionPolicy Bypass -File .\scripts\Setup-moyAI.ps1 -CheckOnly
 ```
 
+形式検証モードを含む開発版を配布用にビルドするときは、配布担当が承認済みのローカル資材を用意します。`scripts/stage-fre.ps1` の `-LeanRoot` にLean 4.36.0、`-Z3Root` にZ3 5.5.0の展開先、`-LhlRoot` にLHL（`1cd8c69c00f9`、親フォルダーに `lhl-source.json`）を指定します。`-Destination` は新規フォルダーです。出力先の既定の参照場所は `target\release\fre` です。別の出力先を使う場合は、MSIのビルドに `-p:FreRoot=出力先`、ZIPの作成に `-FreRoot 出力先` を渡します。実行時のダウンロードはありません。
+
 `scripts/package-release.ps1` は既定で閉域用の同梱ランタイムを要求します。配布許諾を確認した**展開済みx64固定版WebView2のディレクトリー**を `-WebView2FixedRuntimePath`、**app-local再配布用のx64 VC++ DLLディレクトリー**を `-VcRuntimePath` に指定します。VC++資材のDLLは直下の `vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll` の3本に限定します。別のDLLや不足があればpackage作成前に拒否し、余分なDLLを黙ってコピー・除外しません。システムにあるDLLを自動採取しません。必要な配布元のライセンス・通知類は資材ディレクトリーとともに保管・提供してください。
 
 ```powershell

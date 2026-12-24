@@ -77,8 +77,18 @@ impl SessionService {
 
     pub async fn start_or_resume(
         &self,
+        request: SessionStartRequest,
+        workspace: Workspace,
+    ) -> Result<SessionContext, SessionError> {
+        self.start_with_verification(request, workspace, false)
+            .await
+    }
+
+    pub(crate) async fn start_with_verification(
+        &self,
         mut request: SessionStartRequest,
         workspace: Workspace,
+        verify_new_conversation: bool,
     ) -> Result<SessionContext, SessionError> {
         request.base_url = ProviderEndpoint::parse(&request.base_url)
             .map_err(|error| SessionError::Message(error.to_string()))?
@@ -128,8 +138,8 @@ impl SessionService {
         let session = match &request.selector {
             SessionSelector::New => {
                 let title = request.title.unwrap_or_else(|| "New Session".to_string());
-                repository
-                    .create_session(NewSession {
+                repository.create_root_with_verification(
+                    NewSession {
                         project_id: workspace.project_id,
                         title,
                         cwd: workspace_cwd,
@@ -137,8 +147,9 @@ impl SessionService {
                         base_url: request.base_url.clone(),
                         access_mode: request.access_mode,
                         provider_connection: request.provider_connection.clone(),
-                    })
-                    .await?
+                    },
+                    verify_new_conversation,
+                )?
             }
             SessionSelector::ById(_) | SessionSelector::Latest => self
                 .resolve_session_for_workspace(&request.selector, &workspace)

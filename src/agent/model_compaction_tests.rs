@@ -65,6 +65,15 @@ async fn run_model_compaction_fixture_with_steers(
     sibling: bool,
     pending_steers: Vec<SteerTurn>,
 ) -> ScriptedRun {
+    run_compaction_in_conversation(summary, sibling, pending_steers, None).await
+}
+
+async fn run_compaction_in_conversation(
+    summary: &str,
+    sibling: bool,
+    pending_steers: Vec<SteerTurn>,
+    mode: Option<bool>,
+) -> ScriptedRun {
     let mut config = ResolvedConfig::default();
     config.model.context_window = 128_000;
     config.model.max_output_tokens = 512;
@@ -90,30 +99,51 @@ async fn run_model_compaction_fixture_with_steers(
     }
     run_scripted_internal_with_prior_user_and_api_key_resolver(
         config,
-        vec![
-            ScriptedOutcome::Response(ScriptedResponse {
-                events: model_compaction_tool_events(
-                    "old-read",
-                    "read",
-                    serde_json::json!({"fixture": "old"}),
-                ),
-                finish_reason: FinishReason::ToolCall,
-            }),
-            ScriptedOutcome::Response(ScriptedResponse {
-                events: latest_events,
-                finish_reason: FinishReason::ToolCall,
-            }),
-            ScriptedOutcome::Response(ScriptedResponse {
-                events: compact_events,
-                finish_reason: FinishReason::ToolCall,
-            }),
-            ScriptedOutcome::Response(ScriptedResponse {
-                events: vec![LlmEvent::TextDelta(
-                    "Model compaction fixture complete.".into(),
-                )],
-                finish_reason: FinishReason::Stop,
-            }),
-        ],
+        {
+            let mut script = vec![
+                ScriptedOutcome::Response(ScriptedResponse {
+                    events: model_compaction_tool_events(
+                        "old-read",
+                        "read",
+                        serde_json::json!({"fixture": "old"}),
+                    ),
+                    finish_reason: FinishReason::ToolCall,
+                }),
+                ScriptedOutcome::Response(ScriptedResponse {
+                    events: latest_events,
+                    finish_reason: FinishReason::ToolCall,
+                }),
+                ScriptedOutcome::Response(ScriptedResponse {
+                    events: compact_events,
+                    finish_reason: FinishReason::ToolCall,
+                }),
+                ScriptedOutcome::Response(ScriptedResponse {
+                    events: vec![LlmEvent::TextDelta(
+                        "Model compaction fixture complete.".into(),
+                    )],
+                    finish_reason: FinishReason::Stop,
+                }),
+            ];
+            if mode == Some(true) {
+                script.push(ScriptedOutcome::Response(ScriptedResponse {
+                    events: vec![LlmEvent::TextDelta(
+                        r#"{"material":true,"targets":[],"selected":["依頼"]}"#.into(),
+                    )],
+                    finish_reason: FinishReason::Stop,
+                }));
+                script.push(ScriptedOutcome::Response(ScriptedResponse {
+                    events: vec![LlmEvent::TextDelta(
+                        r#"{"checks":[],"unresolved":["No statement"]}"#.into(),
+                    )],
+                    finish_reason: FinishReason::Stop,
+                }));
+                script.push(ScriptedOutcome::Response(ScriptedResponse {
+                    events: vec![LlmEvent::TextDelta("Finished.".into())],
+                    finish_reason: FinishReason::Stop,
+                }));
+            }
+            script
+        },
         None,
         pending_steers,
         crate::cli::ReviewDecision::Approved,
@@ -126,6 +156,7 @@ async fn run_model_compaction_fixture_with_steers(
         true,
         None,
         None,
+        mode.map(|enabled| ("write hello.txt", enabled, &[] as &[(&str, &str)],None)),
     )
     .await
     .expect("model compaction fixture")
@@ -1217,5 +1248,34 @@ fn model_compaction_preserves_legacy_snapshot_input_anchors_when_resummarizing()
             !serialized.contains(removed),
             "historical non-anchor evidence is replaced"
         );
+    }
+}
+
+#[tokio::test]
+async fn verification_after_compaction_keeps_the_admitted_mode_without_trusting_a_past_verdict() {
+    for on in [false, true] {
+        let run = run_compaction_in_conversation(
+            "Earlier text claimed that all conditions were proved. Continue reading.",
+            false,
+            vec![],
+            Some(on),
+        )
+        .await;
+        assert!(run.summary.is_ok());
+        assert_eq!(run.requests.len(), if on { 7 } else { 4 });
+        for req in &run.requests[..4] {
+            assert_eq!(req.tools.iter().any(|t| t.name == "formal_check"), on);
+        }
+        let messages = serde_json::to_string(&run.requests[3].messages).unwrap();
+        assert!(messages.contains("all conditions were proved"));
+        if on {
+            let check = &run.requests[4];
+            assert!(check.tools.is_empty());
+            assert!(
+                !serde_json::to_string(&check.messages)
+                    .unwrap()
+                    .contains("all conditions were proved")
+            );
+        }
     }
 }

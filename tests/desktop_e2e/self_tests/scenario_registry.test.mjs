@@ -35,6 +35,7 @@ test("one registry binds every reusable scenario to the common runner contract",
   assert.deepEqual(scenarioIds, [
     "shell.baseline",
     "shell.about",
+    "shell.formal-verification",
     "shell.startup-report",
     "shell.single-instance",
     "hub.join-config-cold",

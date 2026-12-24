@@ -13,6 +13,44 @@ use crate::session::{
 };
 use crate::storage::{SqliteStore, StoragePaths, StoreBundle};
 
+impl SqliteSessionRepository {
+    // A SELECT leaves no row behind. Observe statement authorization on the
+    // same connection that runs the turn, after schema migration is complete.
+    pub(crate) fn observe_verification_evidence(&self) -> Arc<Mutex<Vec<String>>> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let accessed = Arc::new(Mutex::new(Vec::new()));
+        let seen = accessed.clone();
+        let db = self.connection.lock().unwrap();
+        db.authorizer(Some(move |request: AuthContext<'_>| {
+            match request.action {
+                AuthAction::Read {
+                    table_name: "verification_evidence",
+                    column_name,
+                } => {
+                    seen.lock().unwrap().push(format!("read {column_name}"));
+                }
+                AuthAction::Insert {
+                    table_name: "verification_evidence",
+                } => {
+                    seen.lock().unwrap().push("insert".into());
+                }
+                AuthAction::Update {
+                    table_name: "verification_evidence",
+                    ..
+                }
+                | AuthAction::Delete {
+                    table_name: "verification_evidence",
+                } => {
+                    seen.lock().unwrap().push("mutation".into());
+                }
+                _ => {}
+            }
+            Authorization::Allow
+        }));
+        accessed
+    }
+}
+
 async fn test_repo() -> (StoreBundle, SessionId) {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = Utf8PathBuf::from_path_buf(temp.keep().join("data")).expect("utf8 path");
@@ -8088,6 +8126,219 @@ async fn concurrent_root_settings_writers_commit_exactly_one_revision() {
         persisted.model.as_str(),
         "concurrent-model-a" | "concurrent-model-b"
     ));
+}
+
+#[tokio::test]
+async fn verification_evidence_requires_live_admission_and_survives_history_rollback() {
+    let (store, id) = test_repo().await;
+    let repo = store.session_repo();
+    let before = repo.get_session(id).await.unwrap();
+    repo.set_formal_verification(id, before.session_settings_revision, true)
+        .unwrap();
+    let (admission, turn) = active_turn(&store, id).await;
+    let data = r#"{"documents":[{"path":"a.md","hash":"1234"}]}"#;
+    assert!(
+        repo.record_verification(id, admission, TurnId::new(), data)
+            .is_err()
+    );
+    repo.record_verification(id, admission, turn, data).unwrap();
+    assert!(repo.record_verification(id, admission, turn, "{}").is_err());
+    assert_eq!(
+        repo.terminalize_admitted_turn_with_protocol_event(
+            id,
+            admission,
+            &completed_terminal(id),
+            turn,
+            None,
+            None
+        )
+        .await
+        .unwrap(),
+        AdmittedTerminalCommit::Applied
+    );
+    assert!(repo.previous_verification(id, admission).unwrap().is_none());
+    let rolled = repo.rollback_session_transaction(id, 1).await.unwrap();
+    assert!(rolled.session.formal_verification);
+    let (next, _) = active_turn(&store, id).await;
+    assert!(
+        repo.previous_verification(id, next)
+            .unwrap()
+            .unwrap()
+            .contains("1234")
+    );
+    assert!(repo.record_verification(id, admission, turn, data).is_err());
+}
+
+#[tokio::test]
+async fn formal_verification_is_monotonic_and_admission_is_a_snapshot() {
+    let (store, id) = test_repo().await;
+    let repo = store.session_repo();
+    let before = repo.get_session(id).await.unwrap();
+    assert!(!before.formal_verification);
+    assert!(
+        repo.set_formal_verification(id, before.session_settings_revision + 1, true)
+            .is_err()
+    );
+    let admitted = repo
+        .admit_session_turn(id, TurnId::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let on = repo
+        .set_formal_verification(id, before.session_settings_revision, true)
+        .unwrap();
+    assert!(on.formal_verification);
+    assert!(!admitted.formal_verification);
+    assert_eq!(
+        on.session_settings_revision,
+        before.session_settings_revision + 1
+    );
+    assert!(
+        repo.set_formal_verification(id, on.session_settings_revision, false)
+            .is_err()
+    );
+    assert!(
+        repo.set_formal_verification(id, before.session_settings_revision, true)
+            .is_err()
+    );
+    let loaded = repo.get_session(id).await.unwrap();
+    assert_eq!(
+        loaded.session_settings_revision,
+        on.session_settings_revision
+    );
+    assert!(loaded.formal_verification);
+    assert_eq!(loaded.status, SessionStatus::Running);
+    let fork = repo
+        .fork_session_snapshot(id, None)
+        .await
+        .unwrap()
+        .forked_session;
+    assert!(fork.formal_verification);
+    assert!(
+        repo.admit_session_turn(fork.id, TurnId::new())
+            .await
+            .unwrap()
+            .unwrap()
+            .formal_verification
+    );
+}
+
+#[tokio::test]
+async fn formal_verification_editing_the_only_turn_keeps_the_mode() {
+    let (store, id) = test_repo().await;
+    let repo = store.session_repo();
+    let before = repo.get_session(id).await.unwrap();
+    repo.set_formal_verification(id, before.session_settings_revision, true)
+        .unwrap();
+    let (admission, turn) = active_turn(&store, id).await;
+    repo.terminalize_admitted_turn_with_protocol_event(
+        id,
+        admission,
+        &completed_terminal(id),
+        turn,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let revision = repo
+        .active_turn_expectation_for_session(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision();
+    let revisions = repo
+        .origin_history_revisions_for_session_tree(id, 1)
+        .unwrap();
+    let fork = repo
+        .fork_latest_turn_for_edit_checked(id, turn, revision, &revisions)
+        .await
+        .unwrap();
+    assert!(fork.forked_session.formal_verification);
+    let restarted = StoreBundle::new(SqliteStore::open(store.paths()).unwrap());
+    let repo = restarted.session_repo();
+    assert!(
+        repo.admit_session_turn(fork.forked_session.id, TurnId::new())
+            .await
+            .unwrap()
+            .unwrap()
+            .formal_verification
+    );
+    assert!(repo.get_session(id).await.unwrap().formal_verification);
+}
+
+#[tokio::test]
+async fn formal_verification_failed_save_cannot_enable_a_turn() {
+    let (store, id) = test_repo().await;
+    let repo = store.session_repo();
+    let prior = repo.get_session(id).await.unwrap();
+    let db = rusqlite::Connection::open(&store.paths().database_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_mode BEFORE UPDATE OF formal_verification ON sessions
+        BEGIN SELECT RAISE(ABORT, 'test save failure'); END;",
+    )
+    .unwrap();
+    assert!(
+        repo.set_formal_verification(id, prior.session_settings_revision, true)
+            .is_err()
+    );
+    let after = repo.get_session(id).await.unwrap();
+    assert_eq!(
+        after.session_settings_revision,
+        prior.session_settings_revision
+    );
+    assert!(!after.formal_verification);
+    assert!(
+        !repo
+            .admit_session_turn(id, TurnId::new())
+            .await
+            .unwrap()
+            .unwrap()
+            .formal_verification
+    );
+}
+
+#[tokio::test]
+async fn formal_verification_racing_admission_uses_the_value_at_acceptance() {
+    let (store, id) = test_repo().await;
+    let repo = store.session_repo();
+    let revision = repo
+        .get_session(id)
+        .await
+        .unwrap()
+        .session_settings_revision;
+    let other = StoreBundle::new(SqliteStore::open(store.paths()).unwrap());
+    let db = rusqlite::Connection::open(&store.paths().database_path).unwrap();
+    // Observe the value inside the admission transaction, even if the other
+    // connection commits before the caller can inspect its returned snapshot.
+    db.execute_batch(
+        "CREATE TABLE observed_admission(mode INTEGER NOT NULL);
+        CREATE TRIGGER observe_admission AFTER UPDATE OF active_run_id ON sessions
+        WHEN OLD.active_run_id IS NULL AND NEW.active_run_id IS NOT NULL
+        BEGIN INSERT INTO observed_admission VALUES (NEW.formal_verification); END;",
+    )
+    .unwrap();
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let gate = Arc::clone(&start);
+    let writer = std::thread::spawn(move || {
+        gate.wait();
+        other
+            .session_repo()
+            .set_formal_verification(id, revision, true)
+            .unwrap();
+    });
+    start.wait();
+    let accepted = repo
+        .admit_session_turn(id, TurnId::new())
+        .await
+        .unwrap()
+        .unwrap();
+    writer.join().unwrap();
+    let observed: bool = db
+        .query_row("SELECT mode FROM observed_admission", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(observed, accepted.formal_verification);
+    assert!(repo.get_session(id).await.unwrap().formal_verification);
 }
 
 async fn active_turn(store: &StoreBundle, session_id: SessionId) -> (AdmissionId, TurnId) {

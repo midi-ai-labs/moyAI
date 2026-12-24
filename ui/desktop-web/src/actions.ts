@@ -1813,6 +1813,47 @@ const ACTION_DEFINITIONS = [
     }),
   },
   {
+    id: "formal-verification",
+    label: "形式検証モード",
+    enabled: (state) => !state.hub_project_open && !state.navigation_loading && state.formal_verification != null
+      && (!state.busy || state.draft_target.sessionId !== null),
+    run: (state, context) => {
+      context.uiState.pendingLocalConfirmation = {
+        kind: "verification",
+        expectedTarget: draftMutationTarget(state),
+        revision: state.session_settings.target?.settingsRevision ?? null,
+        locked: state.formal_verification === true,
+        running: state.busy,
+      };
+      context.rerender();
+    },
+  },
+  {
+    id: "enable-verification",
+    label: "ONにする",
+    enabled: (_state, _payload, model) => {
+      const c = model.local.modal.localConfirmation;
+      return c?.kind === "verification" && !c.locked && !model.local.modal.localDecisionPending;
+    },
+    run: async (_state, context) => {
+      const c = context.uiState.pendingLocalConfirmation;
+      if (c?.kind !== "verification" || c.locked || !beginLocalDecision(context.uiState, true)) return;
+      context.rerender();
+      try {
+        const next = await command<DesktopWebState>("set_formal_verification", {
+          expectedTarget: c.expectedTarget, settingsRevision: c.revision, enabled: true,
+        });
+        finishLocalDecision(context.uiState);
+        if (context.uiState.pendingLocalConfirmation === c) context.uiState.pendingLocalConfirmation = null;
+        context.acceptProjection(next);
+      } catch (error) {
+        failLocalDecision(context.uiState, "形式検証モードを変更できませんでした。");
+        if (!context.recoverCommandConflict(error)) context.reportError(error);
+        context.rerender();
+      }
+    },
+  },
+  {
     id: "toggle-access",
     label: "承認方法を切り替える",
     shortcut: "F8",

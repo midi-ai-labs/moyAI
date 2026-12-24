@@ -1887,6 +1887,7 @@ mod tests {
             access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: crate::session::SessionModelParameters::default(),
             provider_connection: None,
+            formal_verification: false,
             session_settings_revision: 0,
             created_at_ms: 1_000,
             updated_at_ms: 6_000,

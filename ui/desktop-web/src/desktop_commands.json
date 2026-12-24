@@ -83,6 +83,7 @@
   "choose_initial_setup_purpose",
   "apply_session_settings",
   "toggle_access_mode",
+  "set_formal_verification",
   "preview_window_opacity",
   "set_window_opacity",
   "approve_deferred",

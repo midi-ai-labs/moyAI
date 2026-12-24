@@ -319,11 +319,11 @@ impl SqliteSessionRepository {
         let inserted = transaction.execute(
             "INSERT INTO sessions (
                  id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
-                 model_parameters_json, provider_connection_json,
+                 model_parameters_json, provider_connection_json, formal_verification,
                  created_at_ms, updated_at_ms, completed_at_ms
              )
              SELECT ?2, project_id, ?3, 'idle', cwd_path, model_name, base_url, access_mode,
-                     model_parameters_json, provider_connection_json, ?4, ?4, NULL
+                     model_parameters_json, provider_connection_json, formal_verification, ?4, ?4, NULL
              FROM sessions WHERE id = ?1",
             params![
                 source_session_id.to_string(),
@@ -488,11 +488,11 @@ impl SqliteSessionRepository {
         transaction.execute(
             "INSERT INTO sessions (
                  id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
-                 model_parameters_json, provider_connection_json,
+                 model_parameters_json, provider_connection_json, formal_verification,
                  created_at_ms, updated_at_ms, completed_at_ms
              )
              SELECT ?2, project_id, ?3, 'idle', cwd_path, model_name, base_url, access_mode,
-                    model_parameters_json, provider_connection_json, ?4, ?4, NULL
+                    model_parameters_json, provider_connection_json, formal_verification, ?4, ?4, NULL
              FROM sessions WHERE id = ?1",
             params![
                 source_session_id.to_string(),

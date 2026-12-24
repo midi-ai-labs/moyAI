@@ -113,6 +113,8 @@ pub struct SessionRecord {
     pub provider_connection: Option<SessionProviderConnection>,
     #[serde(default)]
     pub session_settings_revision: u64,
+    #[serde(default)]
+    pub formal_verification: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub completed_at_ms: Option<i64>,
@@ -133,6 +135,7 @@ impl fmt::Debug for SessionRecord {
             .field("model_parameters", &self.model_parameters)
             .field("provider_connection", &self.provider_connection)
             .field("session_settings_revision", &self.session_settings_revision)
+            .field("formal_verification", &self.formal_verification)
             .field("created_at_ms", &self.created_at_ms)
             .field("updated_at_ms", &self.updated_at_ms)
             .field("completed_at_ms", &self.completed_at_ms)
@@ -992,9 +995,20 @@ pub struct RunSummary {
     #[serde(default)]
     admission_revision: u64,
     terminal: DurableTurnTerminal,
+    // Delivery hint for the immediate idle continuation only. Durable
+    // consultation state is derived from the committed history.
+    #[serde(skip)]
+    wait_for_user: bool,
 }
 
 impl RunSummary {
+    pub(crate) fn wait_for_user(&mut self) {
+        self.wait_for_user = true;
+    }
+    pub(crate) fn waits_for_user(&self) -> bool {
+        self.wait_for_user
+    }
+
     pub fn from_terminal(
         session_id: SessionId,
         turn_id: TurnId,
@@ -1004,6 +1018,7 @@ impl RunSummary {
             session_id,
             turn_id,
             admission_revision: 0,
+            wait_for_user: false,
             terminal,
         }
     }
@@ -1716,6 +1731,7 @@ mod tests {
                 api_key_env: Some("PROVIDER_API_KEY".to_string()),
                 extra_headers: BTreeMap::from([("Authorization".to_string(), secret.to_string())]),
             }),
+            formal_verification: false,
             session_settings_revision: 1,
             created_at_ms: 1,
             updated_at_ms: 1,
@@ -1764,6 +1780,7 @@ mod tests {
                     "session-secret".to_string(),
                 )]),
             }),
+            formal_verification: false,
             session_settings_revision: 1,
             created_at_ms: 1,
             updated_at_ms: 1,
@@ -1822,6 +1839,7 @@ mod tests {
             access_mode: AccessMode::AutoReview,
             model_parameters: SessionModelParameters::default(),
             provider_connection: None,
+            formal_verification: false,
             session_settings_revision: 0,
             created_at_ms: 1,
             updated_at_ms: 1,

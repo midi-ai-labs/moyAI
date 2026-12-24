@@ -154,6 +154,7 @@ fn root_session_settings_match(
         && current.base_url == persisted.base_url
         && current.provider_connection == persisted.provider_connection
         && current.access_mode == persisted.access_mode
+        && current.formal_verification == persisted.formal_verification
         && current.model_parameters.context_window == persisted.model_parameters.context_window
         && current.session_settings_revision == persisted.session_settings_revision
 }
@@ -176,6 +177,7 @@ fn merge_root_session_settings(
         .provider_connection
         .clone_from(&persisted.provider_connection);
     merged.access_mode = persisted.access_mode;
+    merged.formal_verification = persisted.formal_verification;
     merged
         .model_parameters
         .clone_from(&persisted.model_parameters);
@@ -2514,6 +2516,7 @@ mod tests {
             access_mode: AccessMode::FullAccess,
             model_parameters: SessionModelParameters::default(),
             provider_connection: None,
+            formal_verification: false,
             session_settings_revision: 0,
             created_at_ms: 1,
             updated_at_ms: 2,

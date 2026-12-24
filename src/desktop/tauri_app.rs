@@ -194,6 +194,7 @@ macro_rules! desktop_command_manifest {
             choose_initial_setup_purpose,
             apply_session_settings,
             toggle_access_mode,
+            set_formal_verification,
             preview_window_opacity,
             set_window_opacity,
             approve_deferred,
@@ -2822,6 +2823,61 @@ fn parse_side_chat_target(
         DesktopCommandConflict::new(format!("invalid side chat generation: {error}"))
     })?;
     Ok((owner_session_id, side_chat_id, expected_generation))
+}
+
+#[tauri::command]
+async fn set_formal_verification(
+    controller: State<'_, SharedController>,
+    expected_target: DesktopDraftActionTarget,
+    settings_revision: Option<String>,
+    enabled: bool,
+) -> Result<DesktopWebState, DesktopCommandError> {
+    mutate_controller_checked(controller, |controller| {
+        ensure_draft_action_target(controller, &expected_target)?;
+        if controller.state.view.hub_project_open {
+            return Err(DesktopCommandConflict::new(
+                "ローカルのメイン会話でのみ利用できます。",
+            ));
+        }
+        if !enabled {
+            return Err(DesktopCommandConflict::new(
+                "この会話ではOFFにできません。OFFで作業するときは、新しい会話を始めてください。",
+            ));
+        }
+        if let Some(id) = controller.state.app_state.current_session_id {
+            let current = controller
+                .state
+                .open_session
+                .as_ref()
+                .filter(|s| s.session_id() == id)
+                .ok_or_else(|| DesktopCommandConflict::new("会話が変わりました。"))?
+                .session();
+            let revision = current.session_settings_revision;
+            if settings_revision != Some(revision.to_string()) {
+                return Err(DesktopCommandConflict::new("会話の設定が変わりました。"));
+            }
+            let saved = controller
+                .app
+                .store
+                .session_repo()
+                .set_formal_verification(id, revision, enabled)
+                .map_err(|e| DesktopCommandConflict::new(e.to_string()))?;
+            if !controller.state.apply_persisted_root_session_record(saved) {
+                return Err(DesktopCommandConflict::new(
+                    "会話を開き直して状態を確認してください。",
+                ));
+            }
+        } else {
+            if controller.state.is_busy() || settings_revision.is_some() {
+                return Err(DesktopCommandConflict::new(
+                    "会話の開始後にもう一度お試しください。",
+                ));
+            }
+            controller.state.composer.verify_new_conversation = true;
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -7986,6 +8042,7 @@ mod tests {
             }),
             access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: crate::session::SessionModelParameters::default(),
+            formal_verification: false,
             session_settings_revision: 7,
             created_at_ms: 1,
             updated_at_ms: 1,
@@ -8055,6 +8112,7 @@ mod tests {
             }),
             access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: crate::session::SessionModelParameters::default(),
+            formal_verification: false,
             session_settings_revision: 7,
             created_at_ms: 1,
             updated_at_ms: 1,

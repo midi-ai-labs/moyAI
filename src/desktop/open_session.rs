@@ -703,6 +703,7 @@ mod tests {
             access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: Default::default(),
             provider_connection: None,
+            formal_verification: false,
             session_settings_revision: 0,
             created_at_ms: 1,
             updated_at_ms: 2,

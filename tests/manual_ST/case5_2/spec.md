@@ -4,6 +4,8 @@
 
 `case5` のlong-context repository調査を、同一session内の設計、複数file実装、verificationへ接続し、Desktop app再起動後も同じ目的と実装根拠を保持して回帰修正へ収束できることを比較する。Stage 5では、その同じsessionのSide Chatから長い作業履歴を問い合わせ、Mainを変更せず根拠付きの説明を得られるかを別途評価する。
 
+**評価の範囲**　Stage 4では、テストダブルと同期手段を使い、待ち時間や実際のネットワークに依存しないよう依頼している。指定した方法で再現性のある回帰試験を実装できたかを評価する。試験方法を自力で選べた証拠には使わない。
+
 題材はRippleFishのcurrent cancellation boundaryとする。SQLiteにactive runが残っていてもbackend再起動後はin-memory controllerが存在せずcancelできない、というfixture内の実在挙動を起点にする。成果物品質だけでなく、context compaction、session reopen、権限介入、tool loop、unintended changeも観測する。
 
 このscenarioはrelease smokeではなく、v0.7.0 / v0.8.0 / v1.0.0のpaired exploratory benchmarkである。

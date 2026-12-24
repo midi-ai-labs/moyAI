@@ -10,6 +10,7 @@
   [string]$RuntimeMode = 'Bundled',
   [string]$WebView2FixedRuntimePath = '',
   [string]$VcRuntimePath = '',
+  [string]$FreRoot = '',
   [switch]$SkipReleaseGate,
   [switch]$SkipBuild,
   [switch]$AllowDirtySource
@@ -345,6 +346,14 @@ try {
   if (-not (Test-Path -LiteralPath $sandboxExe -PathType Leaf)) {
     throw "release sandbox helper binary not found: $sandboxExe"
   }
+  if (-not $FreRoot) { $FreRoot = Join-Path $repoRoot 'target\release\fre' }
+  foreach ($file in @('z3.exe','Z3-LICENSE.txt','lean\version.txt','lean\bin\lean.exe','lean\LICENSE','lean\LICENSES',
+                      'lean\lib\lean\LHL\LICENSE','lean\lib\lean\LHL\NOTICE',
+                      'lean\lib\lean\LHL\Hoare\HoareSoundAndComplete.olean','lean\lib\lean\LHL\Interp\Sound.olean')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $FreRoot $file) -PathType Leaf)) {
+      throw "Run scripts/stage-fre.ps1 before packaging. Missing: $file"
+    }
+  }
   if (-not (Test-Path -LiteralPath $desktopDist -PathType Container)) {
     throw "Desktop web asset directory not found: $desktopDist"
   }
@@ -378,6 +387,10 @@ try {
   Copy-RequiredFile $desktopExe (Join-Path $releaseRoot "app\bin\moyai-desktop.exe")
   Copy-RequiredFile $runnerExe (Join-Path $releaseRoot "app\bin\moyai-runner.exe")
   Copy-RequiredFile $sandboxExe (Join-Path $releaseRoot "app\bin\moyai-sandbox.exe")
+  foreach ($file in @('z3.exe','Z3-LICENSE.txt')) {
+    Copy-RequiredFile (Join-Path $FreRoot $file) (Join-Path $releaseRoot "app\fre\$file")
+  }
+  Copy-Item -LiteralPath (Join-Path $FreRoot 'lean') -Destination (Join-Path $releaseRoot 'app\fre\lean') -Recurse
   Copy-RequiredFile $cleanupExe (Join-Path $releaseRoot "app\maintenance\moyai-cleanup.exe")
   Copy-RequiredFile $desktopCleanupExe (Join-Path $releaseRoot "app\maintenance\moyai-cleanup-desktop.exe")
   foreach ($script in @('common.ps1', 'runtime-access.ps1', 'sandbox-service.ps1', 'Setup-Sandbox.ps1', 'Start-moyAI.ps1', 'Setup-moyAI.ps1', 'distribution-source.ps1', 'component-install.ps1', 'Setup-Component.ps1')) {

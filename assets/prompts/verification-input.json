@@ -1,0 +1,252 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "operation": {
+      "type": "string",
+      "enum": [
+        "check",
+        "consult"
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "implies",
+              "equivalent",
+              "consistent",
+              "procedure"
+            ]
+          },
+          "left": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "expr": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "source": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "quote"
+                  ]
+                },
+                "maxItems": 16
+              }
+            }
+          },
+          "right": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "expr": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "source": {
+                      "type": "string"
+                    },
+                    "quote": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "quote"
+                  ]
+                },
+                "maxItems": 16
+              }
+            }
+          },
+          "interpretation": {
+            "type": "string"
+          },
+          "target": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "明示された指定の番号（0から）。指定なしなら省略。"
+          },
+          "variables": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "Bool",
+                "Int"
+              ]
+            }
+          },
+          "assumptions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "reason": {
+                  "type": "string"
+                },
+                "expr": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason",
+                "expr"
+              ]
+            },
+            "maxItems": 8
+          },
+          "procedure": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "inputs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 32
+              },
+              "body": {
+                "type": "string"
+              },
+              "invariants": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 16
+              },
+              "examples": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "maxItems": 32
+              }
+            },
+            "required": [
+              "inputs",
+              "body"
+            ]
+          }
+        },
+        "required": [
+          "question"
+        ]
+      },
+      "maxItems": 12
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "quote": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32
+          },
+          "relation": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "quote",
+          "sources",
+          "relation"
+        ]
+      },
+      "maxItems": 32
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "target": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "明示された指定の番号（0から）。指定なしなら省略。"
+          }
+        },
+        "required": [
+          "question",
+          "reason"
+        ]
+      },
+      "maxItems": 32
+    },
+    "within": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "markdown_heading": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
+    "decision": {
+      "type": "string"
+    },
+    "impact": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "operation"
+  ]
+}

@@ -257,6 +257,7 @@ pub struct RunService {
     hub_route: Option<crate::hub::HubTurnRoute>,
     shared_run: Option<SharedRunContext>,
     retained_edit_images: Option<(crate::session::SessionId, Vec<ImagePart>)>,
+    verify_new_conversation: bool,
 }
 
 impl RunService {
@@ -280,6 +281,7 @@ impl RunService {
             hub_route: None,
             shared_run: None,
             retained_edit_images: None,
+            verify_new_conversation: false,
         }
     }
 
@@ -295,6 +297,12 @@ impl RunService {
         let mut service = self.clone();
         service.agent_loop = service.agent_loop.with_hub_turn(route.clone());
         service.hub_route = Some(route);
+        service
+    }
+
+    pub(crate) fn with_new_conversation_verification(&self) -> Self {
+        let mut service = self.clone();
+        service.verify_new_conversation = true;
         service
     }
 
@@ -1296,6 +1304,9 @@ impl RunService {
         }
 
         'continuations: loop {
+            if summary.waits_for_user() {
+                break;
+            }
             let preclaimed_root_execution = match self
                 .agent_runtime()?
                 .begin_root_continuation_with_run_service(
@@ -1567,9 +1578,9 @@ impl RunService {
             )));
         }
 
-        let session_context = self
+        let mut session_context = self
             .session_service
-            .start_or_resume(
+            .start_with_verification(
                 SessionStartRequest {
                     selector,
                     title: request.title.clone(),
@@ -1582,6 +1593,9 @@ impl RunService {
                     )),
                 },
                 self.workspace.clone(),
+                self.verify_new_conversation
+                    && self.shared_run.is_none()
+                    && request.agent_context.is_none(),
             )
             .await?;
         let collaboration_mode = {
@@ -1851,6 +1865,8 @@ impl RunService {
                 current.status.key()
             )));
         };
+        // Only the admission transaction decides which path this turn takes.
+        session_context.session.formal_verification = admission.formal_verification;
         let admission_revision = admission.admission_revision;
         if let Some(guard) = root_admission_guard.take() {
             guard.commit(admission_revision).map_err(|error| {
@@ -3485,6 +3501,7 @@ fn app_session_model_parameters_are_runtime_inert_fixture_passes() -> bool {
             context_window: Some(65_536),
             max_output_tokens: Some(4096),
         },
+        formal_verification: false,
         session_settings_revision: 0,
         created_at_ms: 1,
         updated_at_ms: 1,
@@ -3524,6 +3541,7 @@ fn app_config_override_wins_over_session_settings_fixture_passes() -> bool {
             context_window: None,
             max_output_tokens: Some(2048),
         },
+        formal_verification: false,
         session_settings_revision: 0,
         created_at_ms: 1,
         updated_at_ms: 1,
@@ -3570,6 +3588,7 @@ fn app_session_settings_remain_when_request_override_is_empty_fixture_passes() -
         access_mode: crate::config::AccessMode::FullAccess,
         provider_connection: None,
         model_parameters: crate::session::SessionModelParameters::default(),
+        formal_verification: false,
         session_settings_revision: 0,
         created_at_ms: 1,
         updated_at_ms: 1,
@@ -4615,6 +4634,7 @@ mod tests {
             access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: Default::default(),
             provider_connection: None,
+            formal_verification: false,
             session_settings_revision: 0,
             created_at_ms: 1,
             updated_at_ms: 1,
@@ -4711,6 +4731,7 @@ mod tests {
             access_mode: crate::config::AccessMode::AutoReview,
             model_parameters: Default::default(),
             provider_connection: Some(session_connection.clone()),
+            formal_verification: false,
             session_settings_revision: 0,
             created_at_ms: 1,
             updated_at_ms: 1,

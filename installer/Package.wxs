@@ -47,6 +47,9 @@
         <Directory Id="INSTALLFOLDER" Name="Desktop">
           <Directory Id="AppFolder" Name="app">
             <Directory Id="BinFolder" Name="bin" />
+            <Directory Id="FreFolder" Name="fre">
+              <Directory Id="FreLeanFolder" Name="lean" />
+            </Directory>
             <Directory Id="MaintenanceFolder" Name="maintenance" />
           </Directory>
         </Directory>
@@ -157,7 +160,18 @@
       </Component>
     </ComponentGroup>
 
+    <!-- Keep compiler inputs and the staging build tree out of the installer. -->
+    <ComponentGroup Id="VerificationFiles">
+      <Files Directory="FreLeanFolder" Include="$(var.FreRoot)\lean\**" />
+      <Component Id="Solver" Directory="FreFolder" Bitness="always64">
+        <File Source="$(var.FreRoot)\z3.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="SolverLicense" Directory="FreFolder" Bitness="always64">
+        <File Source="$(var.FreRoot)\Z3-LICENSE.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
     <Feature Id="Desktop" Title="moyAI" Level="1">
+      <ComponentGroupRef Id="VerificationFiles" />
       <ComponentGroupRef Id="ProtectedFolders" />
       <ComponentGroupRef Id="DesktopFiles" />
     </Feature>

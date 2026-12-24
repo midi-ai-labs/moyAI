@@ -644,6 +644,7 @@ impl SqliteSessionRepository {
             params![admission.to_string(), context.job_id],
         )?;
         let snapshot = AdmittedTurnSnapshot {
+            formal_verification: false,
             admission_id: admission,
             admission_revision: session_admission_revision_in_connection(
                 &transaction,

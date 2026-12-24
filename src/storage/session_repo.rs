@@ -566,6 +566,7 @@ pub struct AdmittedThreadGoal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedTurnSnapshot {
+    pub formal_verification: bool,
     pub admission_id: AdmissionId,
     pub admission_revision: u64,
     pub goal: Option<AdmittedThreadGoal>,
@@ -797,6 +798,113 @@ impl SqliteSessionRepository {
         Self { connection }
     }
 
+    // Read only version references and a still-open question for this conversation.
+    // A former conclusion never authorizes a tool or substitutes for a new check.
+    /// Only completed turns which still belong to the canonical conversation
+    /// can answer or open a consultation. An evidence write precedes terminal
+    /// settlement, so the evidence row alone is never a completion signal.
+    pub(crate) fn verification_dialogues(
+        &self,
+        session: SessionId,
+        admission: AdmissionId,
+    ) -> Result<Vec<(String, ModelResponseId, Vec<crate::protocol::HistoryItem>)>, StorageError>
+    {
+        let db = self.connection.lock().expect("sqlite mutex poisoned");
+        let mut q=db.prepare(
+            "SELECT e.turn_id,json_remove(e.payload,'$.requests','$.events','$.report')
+             FROM verification_evidence e
+             JOIN sessions s ON s.id=e.session_id AND s.project_id=e.project_id
+             JOIN protocol_runtime_events r ON r.session_id=e.session_id AND r.turn_id=e.turn_id
+             JOIN protocol_item_append_order a ON a.session_id=s.id AND a.source_kind='runtime_event' AND a.source_id=r.id
+             WHERE s.id=?1 AND s.active_run_id=?2 AND s.formal_verification=1
+               AND json_extract(r.msg_json,'$.kind')='turn_terminal'
+               AND json_extract(e.payload,'$.version') IN (3,4) AND json_extract(e.payload,'$.incomplete')=0
+               AND (json_type(e.payload,'$.consultation')='object' OR json_type(e.payload,'$.binding')='object')
+             ORDER BY a.append_position DESC LIMIT 32")?;
+        let rows = q.query_map(params![session.to_string(), admission.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut turns = Vec::new();
+        for row in rows {
+            let (id, body) = row?;
+            let Ok(turn) = id.parse::<TurnId>() else {
+                continue;
+            };
+            let Some((terminal, position)) =
+                crate::protocol::unique_terminal_for_turn(&db, session, turn)?
+            else {
+                continue;
+            };
+            if !matches!(terminal.outcome, TurnTerminalOutcome::Completed) {
+                continue;
+            }
+            let Some(response) = terminal.final_response_id else {
+                continue;
+            };
+            let items =
+                crate::protocol::canonical_turn_history_with_append_positions(&db, session, turn)?;
+            let history = items
+                .into_iter()
+                .filter(|(_, pos)| *pos < position)
+                .map(|(item, _)| item)
+                .filter(|item| {
+                    matches!(
+                        item.payload,
+                        HistoryItemPayload::UserTurn { .. }
+                            | HistoryItemPayload::SteerTurn { .. }
+                            | HistoryItemPayload::AssistantMessage { .. }
+                            | HistoryItemPayload::ToolCall { .. }
+                            | HistoryItemPayload::ToolOutput { .. }
+                    )
+                })
+                .collect();
+            turns.push((body, response, history));
+        }
+        turns.reverse();
+        Ok(turns)
+    }
+
+    pub(crate) fn previous_verification(
+        &self,
+        session: SessionId,
+        admission: AdmissionId,
+    ) -> Result<Option<String>, StorageError> {
+        let connection = self.connection.lock().expect("sqlite mutex poisoned");
+        connection
+            .query_row(
+                "SELECT json_object('documents', json_extract(e.payload,'$.documents'))
+             FROM verification_evidence e
+             JOIN sessions s ON s.id=e.session_id AND s.project_id=e.project_id
+             WHERE s.id=?1 AND s.active_run_id=?2 AND s.formal_verification=1
+             ORDER BY e.recorded_at_ms DESC, e.turn_id DESC LIMIT 1",
+                params![session.to_string(), admission.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub(crate) fn record_verification(
+        &self,
+        session: SessionId,
+        admission: AdmissionId,
+        turn: TurnId,
+        payload: &str,
+    ) -> Result<(), StorageError> {
+        let connection = self.connection.lock().expect("sqlite mutex poisoned");
+        let count=connection.execute(
+            "INSERT INTO verification_evidence(project_id,session_id,turn_id,payload,recorded_at_ms)
+             SELECT project_id,id,?3,?4,?5 FROM sessions WHERE id=?1 AND active_run_id=?2
+                AND active_turn_id=?3 AND formal_verification=1",
+            params![session.to_string(),admission.to_string(),turn.to_string(),payload,SystemClock.now_ms()])?;
+        if count != 1 {
+            return Err(StorageError::Message(
+                "形式検証の保存対象が変わりました。".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn running_session_recovery_fence(&self) -> Result<Option<SessionId>, StorageError> {
         let connection = self.connection.lock().expect("sqlite mutex poisoned");
         connection
@@ -829,7 +937,7 @@ impl SqliteSessionRepository {
                      sessions.access_mode, sessions.model_parameters_json,
                      sessions.provider_connection_json,
                      sessions.created_at_ms, sessions.updated_at_ms,
-                     sessions.completed_at_ms, sessions.session_settings_revision,
+                     sessions.completed_at_ms, sessions.session_settings_revision, sessions.formal_verification,
                      sessions.status,
                      sessions.active_run_id, sessions.active_turn_id,
                      sessions.active_run_lease_expires_at_ms,
@@ -879,8 +987,8 @@ impl SqliteSessionRepository {
                 |row| {
                     Ok((
                         session_record_with_identity_from_row(row)?,
-                        raw_session_runtime_state_from_row(row, 14)?,
-                        row.get::<_, i64>(20)?,
+                        raw_session_runtime_state_from_row(row, 15)?,
+                        row.get::<_, i64>(21)?,
                     ))
                 },
             )?
@@ -1714,10 +1822,10 @@ impl SqliteSessionRepository {
         if let TurnGoalAdmissionChange::SetObjective(objective) = &request.goal_change {
             set_thread_goal_objective_in_transaction(&transaction, session_id, objective, now)?;
         }
-        let session_title = transaction.query_row(
-            "SELECT title FROM sessions WHERE id = ?1",
+        let (session_title, formal_verification) = transaction.query_row(
+            "SELECT title, formal_verification FROM sessions WHERE id = ?1",
             params![session_id.to_string()],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, parse_verification(row, 1)?)),
         )?;
         let started = RunEvent::SessionStarted {
             session_id,
@@ -1786,6 +1894,7 @@ impl SqliteSessionRepository {
         let admission_revision =
             session_admission_revision_in_connection(&transaction, session_id)?;
         let snapshot = AdmittedTurnSnapshot {
+            formal_verification,
             admission_id,
             admission_revision,
             goal,
@@ -2387,14 +2496,7 @@ impl SqliteSessionRepository {
 #[async_trait(?Send)]
 impl SessionRepository for SqliteSessionRepository {
     async fn create_session(&self, draft: NewSession) -> Result<SessionRecord, StorageError> {
-        let draft = normalize_new_session_draft(draft)?;
-        let id = SessionId::new();
-        let mut connection = self.connection.lock().expect("sqlite mutex poisoned");
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let session =
-            insert_session_in_transaction(&transaction, id, &draft, SystemClock.now_ms())?;
-        transaction.commit()?;
-        Ok(session)
+        self.create_root_with_verification(draft, false)
     }
 
     async fn get_session(&self, id: SessionId) -> Result<SessionRecord, StorageError> {
@@ -2412,7 +2514,7 @@ impl SessionRepository for SqliteSessionRepository {
                 "SELECT id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
                         model_parameters_json, provider_connection_json,
                         created_at_ms, updated_at_ms, completed_at_ms,
-                        session_settings_revision,
+                        session_settings_revision, formal_verification,
                         status, active_run_id, active_turn_id, active_run_lease_expires_at_ms,
                         (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
                          WHERE terminal_event.session_id = sessions.id
@@ -2472,7 +2574,7 @@ impl SessionRepository for SqliteSessionRepository {
             "SELECT id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
                     model_parameters_json, provider_connection_json,
                     created_at_ms, updated_at_ms, completed_at_ms,
-                    session_settings_revision,
+                    session_settings_revision, formal_verification,
                     status, active_run_id, active_turn_id, active_run_lease_expires_at_ms,
                     (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
                      WHERE terminal_event.session_id = sessions.id
@@ -2517,7 +2619,7 @@ impl SessionRepository for SqliteSessionRepository {
             "SELECT id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
                     model_parameters_json, provider_connection_json,
                     created_at_ms, updated_at_ms, completed_at_ms,
-                    session_settings_revision,
+                    session_settings_revision, formal_verification,
                     status, active_run_id, active_turn_id, active_run_lease_expires_at_ms,
                     (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
                      WHERE terminal_event.session_id = sessions.id
@@ -2576,7 +2678,7 @@ impl SessionRepository for SqliteSessionRepository {
             "SELECT id, project_id, title, status, cwd_path, model_name, base_url, access_mode,
                     model_parameters_json, provider_connection_json,
                     created_at_ms, updated_at_ms, completed_at_ms,
-                    session_settings_revision,
+                    session_settings_revision, formal_verification,
                     status, active_run_id, active_turn_id, active_run_lease_expires_at_ms,
                     (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
                      WHERE terminal_event.session_id = sessions.id
@@ -3034,6 +3136,14 @@ fn parse_session_id_column(
         })
 }
 
+fn parse_verification(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<bool> {
+    match row.get::<_, i64>(index)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        value => Err(rusqlite::Error::IntegralValueOutOfRange(index, value)),
+    }
+}
+
 fn parse_session_settings_revision_column(
     row: &rusqlite::Row<'_>,
     column_index: usize,
@@ -3075,6 +3185,7 @@ fn session_record_with_identity_from_row(
         updated_at_ms: row.get(11)?,
         completed_at_ms: row.get(12)?,
         session_settings_revision: parse_session_settings_revision_column(row, 13)?,
+        formal_verification: parse_verification(row, 14)?,
     })
 }
 
@@ -3082,7 +3193,7 @@ fn session_record_with_raw_runtime_state_from_row(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<(SessionRecord, RawSessionRuntimeState)> {
     let session = session_record_with_identity_from_row(row)?;
-    let raw = raw_session_runtime_state_from_row(row, 14)?;
+    let raw = raw_session_runtime_state_from_row(row, 15)?;
     Ok((session, raw))
 }
 
@@ -3198,7 +3309,7 @@ pub(crate) fn session_record_from_connection(
             "SELECT project_id, title, status, cwd_path, model_name, base_url, access_mode,
                     model_parameters_json, provider_connection_json,
                     created_at_ms, updated_at_ms, completed_at_ms,
-                    session_settings_revision,
+                    session_settings_revision, formal_verification,
                     active_run_id, active_turn_id, active_run_lease_expires_at_ms,
                     (SELECT COUNT(*) FROM protocol_runtime_events AS terminal_event
                      WHERE terminal_event.session_id = sessions.id
@@ -3237,12 +3348,13 @@ pub(crate) fn session_record_from_connection(
                         updated_at_ms: row.get(10)?,
                         completed_at_ms: row.get(11)?,
                         session_settings_revision: parse_session_settings_revision_column(row, 12)?,
+                        formal_verification: parse_verification(row, 13)?,
                     },
-                    row.get::<_, Option<String>>(13)?,
                     row.get::<_, Option<String>>(14)?,
-                    row.get::<_, Option<i64>>(15)?,
-                    row.get::<_, i64>(16)?,
-                    row.get::<_, Option<String>>(17)?,
+                    row.get::<_, Option<String>>(15)?,
+                    row.get::<_, Option<i64>>(16)?,
+                    row.get::<_, i64>(17)?,
+                    row.get::<_, Option<String>>(18)?,
                 ))
             },
         )

@@ -286,6 +286,10 @@ impl ToolRegistry {
         }
     }
 
+    pub(crate) fn with_turn_tool(&mut self, tool: Arc<dyn Tool>) {
+        self.tools.insert(tool.spec().name.to_string(), tool);
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         let mut specs = self
             .tools
