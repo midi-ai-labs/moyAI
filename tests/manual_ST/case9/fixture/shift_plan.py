@@ -1,7 +1,7 @@
 """調理員シフト作成プログラム（2027年2月1日〜14日）
 
 要件書.md のルールを守り、人件費が最小になるシフトを求める。
-式は 定式化.md による。PuLP 2.7〜3 と、付属のCBCソルバーで動く。
+式は 定式化.md による。PuLP と PATH 上の HiGHS（highs）を使う。
 
 使い方:
     python shift_plan.py
@@ -134,7 +134,7 @@ def main():
     days = [START + dt.timedelta(days=i) for i in range(NUM_DAYS)]
 
     prob, x = build(staff, requests, days)
-    status = prob.solve(pulp.PULP_CBC_CMD(msg=False))
+    status = prob.solve(pulp.HiGHS_CMD(msg=False))
     if pulp.LpStatus[status] != "Optimal":
         raise SystemExit(f"最適解が見つかりません: {pulp.LpStatus[status]}")
 
