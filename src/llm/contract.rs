@@ -650,6 +650,7 @@ pub trait LlmEventSink {
     /// Low-volume typed transport lifecycle channel. It is deliberately
     /// separate from model output deltas so consumers that only collect model
     /// content do not need to reinterpret diagnostics as assistant output.
+    /// On discards_partial_response(), drop pending output and tool fragments before accepting more deltas.
     fn provider_phase(&mut self, _event: ProviderPhaseEvent) -> Result<(), LlmError> {
         Ok(())
     }

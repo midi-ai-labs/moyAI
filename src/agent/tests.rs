@@ -8859,6 +8859,92 @@ fn schema_validation_rejects_required_and_type_mismatches() {
 }
 
 #[test]
+fn retry_discards_only_the_incomplete_response_in_main_review_and_compaction() {
+    let wait = crate::llm::ProviderPhaseEvent {
+        request_id: crate::llm::ProviderRequestId::new(),
+        endpoint: "http://private.invalid".to_owned(),
+        phase: crate::llm::ProviderPhase::RetryWait {
+            reason: crate::llm::provider::RetryReason::Disconnected,
+            retry_at_ms: 5_000,
+            delay_ms: 5_000,
+        },
+        attempt: 1,
+        elapsed_ms: 12,
+        terminal_status: None,
+        usage: None,
+        failure: None,
+    };
+    let mut sink = CapturingSink::default();
+    let response_id = ModelResponseId::new();
+    let mut main = StreamingResponseCollector::new(response_id, &mut sink);
+    main.push(LlmEvent::TextDelta("abandoned".into())).unwrap();
+    main.push(LlmEvent::ReasoningSummaryDelta("old reasoning".into()))
+        .unwrap();
+    for id in ["old", "reused"] {
+        main.push(LlmEvent::ToolCallStart {
+            call_id: id.into(),
+            tool_name: "write".into(),
+        })
+        .unwrap();
+        main.push(LlmEvent::ToolCallArgsDelta {
+            call_id: id.into(),
+            delta: "{\"path\":".into(),
+        })
+        .unwrap();
+    }
+    main.provider_phase(wait.clone()).unwrap();
+    main.push(LlmEvent::TextDelta("final".into())).unwrap();
+    main.push(LlmEvent::ToolCallStart {
+        call_id: "reused".into(),
+        tool_name: "read".into(),
+    })
+    .unwrap();
+    main.push(LlmEvent::ToolCallArgsDelta {
+        call_id: "reused".into(),
+        delta: r#"{"path":"new"}"#.into(),
+    })
+    .unwrap();
+    let main = main.into_inner();
+    assert_eq!(main.text, "final");
+    assert_eq!(main.tool_calls.len(), 1);
+    assert_eq!(main.tool_calls[0].tool_name, "read");
+    assert_eq!(main.tool_calls[0].arguments_json, r#"{"path":"new"}"#);
+    assert_eq!(main.provider_phases, [wait.clone()]);
+
+    let mut state = crate::tui::state::AppState::default();
+    state.apply_run_event(&RunEvent::AssistantMessageCommitted {
+        response_id: ModelResponseId::new(),
+        text: "earlier".into(),
+    });
+    for event in &sink.events {
+        state.apply_run_event(event);
+        if matches!(event, RunEvent::ProviderPhase { .. }) {
+            assert!(state.progress.active_step.contains("通信が切れました"));
+            assert!(state.progress.active_step.contains("に再送します"));
+            assert!(!state.progress.active_step.contains("private.invalid"));
+        }
+    }
+    assert_eq!(
+        state
+            .transcript_entries
+            .iter()
+            .map(|e| e.body.as_str())
+            .collect::<Vec<_>>(),
+        ["earlier", "final"]
+    );
+
+    let mut collector = CompactionResponseCollector::new(ModelResponseId::new(), &mut sink);
+    collector
+        .push(LlmEvent::TextDelta("incomplete".into()))
+        .unwrap();
+    collector.provider_phase(wait).unwrap();
+    collector
+        .push(LlmEvent::TextDelta("complete".into()))
+        .unwrap();
+    assert_eq!(collector.into_inner().text, "complete");
+}
+
+#[test]
 fn response_collector_preserves_tool_call_start_order() {
     let mut collector = ResponseCollector::default();
     collector

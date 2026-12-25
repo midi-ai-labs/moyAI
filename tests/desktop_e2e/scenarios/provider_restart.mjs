@@ -49,7 +49,6 @@ provider_metadata_mode = "openai_compatible_only"
 provider_api_mode = "responses"
 connect_timeout_ms = 1000
 request_timeout_ms = 30000
-max_retries = 0
 context_window = 65536
 max_output_tokens = 1024
 supports_tools = ${supportsTools}

@@ -64,7 +64,6 @@ model = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}
 provider_profile = "openai_compatible"
 connect_timeout_ms = 1000
 request_timeout_ms = 30000
-max_retries = 0
 context_window = 65536
 supports_tools = true
 supports_images = false

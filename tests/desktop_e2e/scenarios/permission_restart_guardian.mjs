@@ -104,7 +104,6 @@ model = "e2e/scripted-responses"
 provider_profile = ${JSON.stringify(wire.providerProfile)}
 connect_timeout_ms = 1000
 request_timeout_ms = 30000
-max_retries = 0
 context_window = 65536
 supports_tools = true
 supports_images = false

@@ -10,7 +10,7 @@ provider_profile = "lm_studio"
 # api_key_env = "OPENAI_API_KEY"
 connect_timeout_ms = 10000
 request_timeout_ms = 3600000
-max_retries = 2
+max_retries = 10
 context_window = 131072
 # Optional automatic compaction threshold; omit to use the normal working context limit.
 # Must be positive and no greater than the effective input limit derived from context_window.
@@ -34,7 +34,7 @@ provider_profile = "lm_studio"
 # """
 connect_timeout_ms = 10000
 request_timeout_ms = 3600000
-max_retries = 2
+max_retries = 10
 context_window = 131072
 # Side Chat does not inherit Main's API-key reference, headers, tools, or images.
 
@@ -50,7 +50,7 @@ context_window = 131072
 # context_window = 131072
 # request_timeout_ms = 60000 # Total review deadline, including authority retrieval.
 # connect_timeout_ms = 10000
-# max_retries = 2
+# max_retries = 10
 
 [permissions]
 # auto_review = let the AI guardian review operations inside protection,

@@ -60,6 +60,7 @@ pub trait EventRenderer {
 }
 
 pub struct HumanRenderer {
+    pending_reasoning: String,
     file_change_storage_root: Option<Utf8PathBuf>,
     file_change_display_root: Option<Utf8PathBuf>,
 }
@@ -67,6 +68,7 @@ pub struct HumanRenderer {
 impl HumanRenderer {
     pub fn new() -> Self {
         Self {
+            pending_reasoning: String::new(),
             file_change_storage_root: None,
             file_change_display_root: None,
         }
@@ -74,6 +76,7 @@ impl HumanRenderer {
 
     pub fn with_file_change_roots(storage_root: &Utf8Path, display_root: &Utf8Path) -> Self {
         Self {
+            pending_reasoning: String::new(),
             file_change_storage_root: Some(storage_root.to_path_buf()),
             file_change_display_root: Some(display_root.to_path_buf()),
         }
@@ -106,6 +109,26 @@ impl EventRenderer for HumanRenderer {
             }
             RunEvent::ModelRequestPrepared { .. } | RunEvent::WorldStateUpdated { .. } => {}
             RunEvent::ProviderPhase { event, .. } => {
+                if event.discards_partial_response() {
+                    self.pending_reasoning.clear();
+                }
+                if matches!(event.phase, crate::llm::ProviderPhase::RetryWait { .. }) {
+                    writeln!(
+                        stdout,
+                        "{}",
+                        crate::tui::state::provider_progress_step(event.phase)
+                    )?;
+                }
+                if event.phase == crate::llm::ProviderPhase::ProviderTerminal
+                    && !self.pending_reasoning.is_empty()
+                {
+                    writeln!(
+                        stdout,
+                        "\n[reasoning summary] {}",
+                        terminal_safe_multiline(&self.pending_reasoning)
+                    )?;
+                    self.pending_reasoning.clear();
+                }
                 if let Some(failure) = &event.failure {
                     let failure = terminal_safe_inline(&failure.to_string()).into_owned();
                     writeln!(
@@ -128,17 +151,12 @@ impl EventRenderer for HumanRenderer {
                     )?;
                 }
             }
-            RunEvent::TextDelta { delta, .. } => {
-                write!(stdout, "{}", terminal_safe_multiline(delta))?;
+            // Unlike the transcript, stdout cannot retract an abandoned attempt.
+            RunEvent::TextDelta { .. } => {}
+            RunEvent::AssistantMessageCommitted { text, .. } => {
+                writeln!(stdout, "{}", terminal_safe_multiline(text))?;
             }
-            RunEvent::AssistantMessageCommitted { .. } => {}
-            RunEvent::ReasoningSummaryDelta { delta, .. } => {
-                writeln!(
-                    stdout,
-                    "\n[reasoning summary] {}",
-                    terminal_safe_multiline(delta)
-                )?;
-            }
+            RunEvent::ReasoningSummaryDelta { delta, .. } => self.pending_reasoning.push_str(delta),
             RunEvent::ToolCallPending { tool_name, .. } => {
                 writeln!(stdout, "\n[tool] {}", terminal_safe_inline(tool_name))?;
             }

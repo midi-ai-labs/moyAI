@@ -10,6 +10,7 @@ pub const DEFAULT_MODEL_NAME: &str = "qwen/qwen3.6-27b";
 pub const DEFAULT_MODEL_CONTEXT_WINDOW: u32 = 131_072;
 pub const DEFAULT_MODEL_MAX_OUTPUT_TOKENS: u32 = 32_768;
 pub const DEFAULT_MODEL_REQUEST_TIMEOUT_MS: u64 = 3_600_000;
+const DEFAULT_MODEL_MAX_RETRIES: u8 = 10;
 pub const MAX_MODEL_REQUEST_TIMEOUT_MS: u64 = 3_600_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,7 +458,7 @@ impl Default for SideChatConfig {
             context_window: DEFAULT_MODEL_CONTEXT_WINDOW,
             request_timeout_ms: DEFAULT_MODEL_REQUEST_TIMEOUT_MS,
             connect_timeout_ms: 10_000,
-            max_retries: 2,
+            max_retries: DEFAULT_MODEL_MAX_RETRIES,
         }
     }
 }
@@ -1151,7 +1152,7 @@ impl Default for ResolvedConfig {
                 extra_headers: BTreeMap::new(),
                 request_timeout_ms: DEFAULT_MODEL_REQUEST_TIMEOUT_MS,
                 connect_timeout_ms: 10_000,
-                max_retries: 2,
+                max_retries: DEFAULT_MODEL_MAX_RETRIES,
                 context_window: DEFAULT_MODEL_CONTEXT_WINDOW,
                 compaction_budget_tokens: None,
                 max_output_tokens: DEFAULT_MODEL_MAX_OUTPUT_TOKENS,

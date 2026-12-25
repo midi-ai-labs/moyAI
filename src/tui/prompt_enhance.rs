@@ -134,6 +134,12 @@ impl LlmEventSink for PromptEnhanceSink {
         }
         Ok(())
     }
+    fn provider_phase(&mut self, event: crate::llm::ProviderPhaseEvent) -> Result<(), LlmError> {
+        if event.discards_partial_response() {
+            *self = Self::default();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

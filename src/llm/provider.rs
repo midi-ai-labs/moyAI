@@ -58,7 +58,21 @@ impl fmt::Display for ProviderRequestId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryReason {
+    Connect,
+    Disconnected,
+    RateLimit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderPhase {
+    #[serde(rename = "retry_wait")]
+    RetryWait {
+        reason: RetryReason,
+        retry_at_ms: i64,
+        delay_ms: u64,
+    },
     #[serde(rename = "attempt_started")]
     AttemptStarted,
     #[serde(rename = "request_in_flight")]
@@ -76,6 +90,7 @@ pub enum ProviderPhase {
 impl ProviderPhase {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::RetryWait { .. } => "retry_wait",
             Self::AttemptStarted => "attempt_started",
             Self::RequestInFlight => "request_in_flight",
             Self::HeadersReceived => "headers_received",
@@ -97,6 +112,7 @@ pub enum ProviderTerminalStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderFailureKind {
+    Disconnected,
     Connect,
     RequestTimeout,
     // Kept for decoding provider traces written before the unified request deadline.
@@ -132,6 +148,7 @@ impl ProviderFailure {
     /// history, or exports.
     pub fn public_message(&self) -> String {
         match self.kind {
+            ProviderFailureKind::Disconnected => "AIとの通信が途中で切れました。接続を確認してから、もう一度お試しください。".to_string(),
             ProviderFailureKind::Connect => {
                 "AIの接続先に接続できませんでした。AIを提供するアプリが起動しているか、接続先URLとポート番号が正しいか、実行するPCから接続できるかを確認してください。ホスト名を使っている場合は、その名前が現在のIPアドレスを指しているか接続先の担当者に確認してください。"
                     .to_string()
@@ -444,4 +461,15 @@ pub struct ProviderPhaseEvent {
     pub usage: Option<crate::session::TokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<ProviderFailure>,
+}
+
+impl ProviderPhaseEvent {
+    /// Only the in-flight response is provisional. Earlier turns and tool results stand.
+    pub fn discards_partial_response(&self) -> bool {
+        matches!(self.phase, ProviderPhase::RetryWait { .. })
+            || self
+                .failure
+                .as_ref()
+                .is_some_and(|f| f.kind == ProviderFailureKind::Disconnected)
+    }
 }

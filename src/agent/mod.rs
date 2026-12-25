@@ -3929,6 +3929,12 @@ impl LlmEventSink for ResponseCollector {
         &mut self,
         event: crate::llm::ProviderPhaseEvent,
     ) -> Result<(), crate::error::LlmError> {
+        if event.discards_partial_response() {
+            *self = Self {
+                provider_phases: std::mem::take(&mut self.provider_phases),
+                ..Self::default()
+            };
+        }
         self.provider_phases.push(event);
         Ok(())
     }

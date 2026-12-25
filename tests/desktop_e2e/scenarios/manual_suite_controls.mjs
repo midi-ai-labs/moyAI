@@ -29,7 +29,7 @@ const failure = (code, message, evidence) => new DesktopE2eError("product", `man
 const samePath = (a, b) => typeof a === "string" && typeof b === "string" && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
 export function manualSuiteControlsFixtureConfig(baseUrl) {
-  return `[model]\nbase_url = ${JSON.stringify(`${baseUrl}/v1`)}\nmodel = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}\nprovider_profile = "openai_responses"\ncontext_window = 131072\nconnect_timeout_ms = 1000\nrequest_timeout_ms = 30000\nmax_retries = 0\nsupports_tools = false\nsupports_images = false\nparallel_tool_calls = false\n\n[permissions]\naccess_mode = "default"\n\n[multi_agent]\nenabled = false\n\n[docling]\nenabled = false\n\n[mcp]\nenabled = false\n`;
+  return `[model]\nbase_url = ${JSON.stringify(`${baseUrl}/v1`)}\nmodel = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}\nprovider_profile = "openai_responses"\ncontext_window = 131072\nconnect_timeout_ms = 1000\nrequest_timeout_ms = 30000\nsupports_tools = false\nsupports_images = false\nparallel_tool_calls = false\n\n[permissions]\naccess_mode = "default"\n\n[multi_agent]\nenabled = false\n\n[docling]\nenabled = false\n\n[mcp]\nenabled = false\n`;
 }
 
 export function manualSuiteControlsSelectionFailures(surface, workspace, { fresh = false, sessionId = null, turnId = null } = {}) {

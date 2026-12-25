@@ -315,7 +315,7 @@ test("fixture is deterministic, tool-capable, and starts from a distinct credent
   assert.match(config, /provider_profile = "lm_studio"/);
   assert.match(config, /api_key_env = "MOYAI_E2E_UNUSED_PROVIDER_KEY"/);
   assert.match(config, /supports_tools = true/);
-  assert.match(config, /max_retries = 0/);
+  assert.doesNotMatch(config, /^max_retries\s*=/m);
   assert.doesNotMatch(config, /provider_(?:metadata|api)_mode/);
   assert.doesNotMatch(config, /max_(?:output_)?tokens|reasoning_(?:effort|summary)|supports_reasoning|temperature|top_p|top_k|presence_penalty|frequency_penalty|seed\s*=|stop(?:_sequences)?\s*=|\[model\.extra_body_json\]/);
   assert.doesNotMatch(config, /192\.0\.2\.10|example\/Qwen-27B/);

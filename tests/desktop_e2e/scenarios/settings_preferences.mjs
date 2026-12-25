@@ -166,7 +166,6 @@ model = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}
 provider_profile = ${JSON.stringify(SETTINGS_PROVIDER_PROFILE)}
 connect_timeout_ms = 1000
 request_timeout_ms = 30000
-max_retries = 0
 context_window = ${PROVIDER_CONTEXT_BEFORE}
 supports_tools = false
 supports_images = false

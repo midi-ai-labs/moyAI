@@ -15,7 +15,7 @@ function manifest(stage) {
 }
 function terminal() {
   const fields = { "model.base_url": options.providerBaseUrl, "model.model": "main", "model.api_key_env": "", "model.provider_profile": "openai_compatible",
-    "model.request_timeout_ms": "3600000", "model.max_retries": "0", "model.context_window": "131072", "model.supports_tools": "true",
+    "model.request_timeout_ms": "3600000", "model.max_retries": "10", "model.context_window": "131072", "model.supports_tools": "true",
     "model.parallel_tool_calls": "false", "permissions.access_mode": "auto_review", "multi_agent.enabled": "false", "docling.enabled": "false", "mcp.enabled": "false" };
   return { config_fields: Object.entries(fields).map(([key, value]) => ({ key, value })), provider_effective_base_url: options.providerBaseUrl,
     provider_effective_model_id: "main", provider_effective_api_key_env: "", provider_effective_context_window: "131072", provider_effective_profile: "openai_compatible",

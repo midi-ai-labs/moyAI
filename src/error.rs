@@ -201,6 +201,8 @@ pub enum LlmError {
     ProviderStreamIdleTimeout { timeout_ms: u64 },
     #[error("provider request timed out after {timeout_ms}ms")]
     ProviderRequestTimeout { timeout_ms: u64 },
+    #[error("{0}")]
+    ProviderStreamClosed(&'static str),
     #[error("provider request {surface} {actual} exceeds the admitted limit {maximum}")]
     ProviderRequestLimitExceeded {
         surface: ProviderRequestLimit,
@@ -354,7 +356,7 @@ impl LlmError {
             Self::Http(_) => {
                 "AIへの依頼に失敗しました。接続先の動作状況と接続設定を確認してから、もう一度依頼してください。".to_string()
             }
-            Self::Json(_) | Self::Message(_) => {
+            Self::ProviderStreamClosed(_) | Self::Json(_) | Self::Message(_) => {
                 "AIからの応答を読み取れませんでした。設定の接続方式が、そのAIの接続方法に合っているか確認してください。"
                     .to_string()
             }

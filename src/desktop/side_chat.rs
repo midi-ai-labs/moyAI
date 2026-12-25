@@ -1733,6 +1733,10 @@ where
     }
 
     fn provider_phase(&mut self, event: ProviderPhaseEvent) -> Result<(), LlmError> {
+        if event.discards_partial_response() {
+            self.output.clear();
+            self.saw_tool_call = false;
+        }
         (self.on_event)(SideChatStreamEvent::ProviderPhase(event));
         Ok(())
     }
@@ -1750,6 +1754,44 @@ mod tests {
         FinishReason, NewSession, ProjectId, ProjectRepository as _, SessionStatus,
     };
     use crate::storage::{SqliteStore, StoragePaths};
+
+    #[test]
+    fn side_chat_retry_drops_interrupted_text_and_tool_state() {
+        let mut events = Vec::new();
+        let mut record = |event| events.push(event);
+        let mut sink = SideChatSink {
+            output: String::new(),
+            saw_tool_call: false,
+            on_event: &mut record,
+        };
+        sink.push(LlmEvent::TextDelta("draft".into())).unwrap();
+        sink.push(LlmEvent::ToolCallStart {
+            call_id: "x".into(),
+            tool_name: "read".into(),
+        })
+        .unwrap();
+        sink.provider_phase(ProviderPhaseEvent {
+            request_id: crate::llm::ProviderRequestId::new(),
+            endpoint: "http://localhost".into(),
+            phase: crate::llm::ProviderPhase::RetryWait {
+                reason: crate::llm::provider::RetryReason::Disconnected,
+                retry_at_ms: 5000,
+                delay_ms: 5000,
+            },
+            attempt: 1,
+            elapsed_ms: 1,
+            terminal_status: None,
+            usage: None,
+            failure: None,
+        })
+        .unwrap();
+        sink.push(LlmEvent::TextDelta("complete".into())).unwrap();
+        assert_eq!(sink.output, "complete");
+        assert!(!sink.saw_tool_call);
+        assert!(
+            matches!(events.as_slice(),[SideChatStreamEvent::TextDelta(_),SideChatStreamEvent::ProviderPhase(event),SideChatStreamEvent::TextDelta(_)] if event.discards_partial_response())
+        );
+    }
 
     #[test]
     fn persisted_draft_envelope_round_trips_quote_and_escapes_prefix_collision() {

@@ -7733,7 +7733,6 @@ async fn root_tree_mutation_follows_admission_and_setup_failure_releases_owner()
     config.model.supports_tools = true;
     config.model.connect_timeout_ms = 2_000;
     config.model.request_timeout_ms = 5_000;
-    config.model.max_retries = 0;
     config.permissions.access_mode = AccessMode::FullAccess;
     config.multi_agent.enabled = true;
     config.multi_agent.max_concurrent_agents = 0;
@@ -7945,7 +7944,6 @@ async fn goal_less_root_terminal_does_not_implicitly_resume_for_detached_child()
     config.model.supports_tools = true;
     config.model.connect_timeout_ms = 2_000;
     config.model.request_timeout_ms = 5_000;
-    config.model.max_retries = 0;
     config.permissions.access_mode = AccessMode::FullAccess;
     config.multi_agent.enabled = true;
     config.multi_agent.mode = MultiAgentMode::ExplicitRequestOnly;
@@ -8160,7 +8158,6 @@ async fn root_terminal_is_not_recalled_or_rewritten_by_late_child_interrupt() {
     config.model.supports_tools = true;
     config.model.connect_timeout_ms = 2_000;
     config.model.request_timeout_ms = 5_000;
-    config.model.max_retries = 0;
     config.permissions.access_mode = AccessMode::FullAccess;
     config.multi_agent.enabled = true;
     config.multi_agent.mode = MultiAgentMode::ExplicitRequestOnly;
@@ -8339,7 +8336,6 @@ async fn idle_goal_continuation_uses_explicit_wait_agent_for_detached_child() {
     config.model.supports_tools = true;
     config.model.connect_timeout_ms = 2_000;
     config.model.request_timeout_ms = 5_000;
-    config.model.max_retries = 0;
     config.permissions.access_mode = AccessMode::FullAccess;
     config.multi_agent.enabled = true;
     config.multi_agent.mode = MultiAgentMode::ExplicitRequestOnly;
@@ -8541,7 +8537,6 @@ async fn proactive_nested_owner_explicitly_waits_and_keeps_tool_parity() {
     config.model.parallel_tool_calls = false;
     config.model.connect_timeout_ms = 2_000;
     config.model.request_timeout_ms = 5_000;
-    config.model.max_retries = 0;
     config.permissions.access_mode = AccessMode::FullAccess;
     config.multi_agent.enabled = true;
     config.multi_agent.mode = MultiAgentMode::Proactive;

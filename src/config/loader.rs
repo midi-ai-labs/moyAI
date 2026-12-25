@@ -1401,6 +1401,19 @@ max_retries = 4
     }
 
     #[test]
+    fn retry_default_does_not_override_saved_retry_counts() {
+        for (field, expected) in [("", 10), ("max_retries = 0", 0), ("max_retries = 2", 2)] {
+            let config = ConfigLoader::resolve_global_config_text_without_environment(
+                Utf8Path::new("retries.toml"),
+                &format!("[model]\nmodel=\"main\"\n{field}\n"),
+            )
+            .unwrap();
+            assert_eq!(config.model.max_retries, expected);
+            assert_eq!(config.side_chat.max_retries, 10);
+        }
+    }
+
+    #[test]
     fn removed_stream_retry_setting_is_rejected_instead_of_silently_ignored() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = Utf8PathBuf::from_path_buf(temp.path().join("config.toml")).expect("utf8 path");

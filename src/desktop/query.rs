@@ -1817,6 +1817,7 @@ pub(crate) const fn desktop_run_phase_label(phase: RunProgressPhase) -> &'static
         RunProgressPhase::User => "入力受付",
         RunProgressPhase::Context => "会話の整理",
         RunProgressPhase::Model => "モデル応答",
+        RunProgressPhase::Provider(crate::llm::ProviderPhase::RetryWait { .. }) => "再送待ち",
         RunProgressPhase::Provider(crate::llm::ProviderPhase::AttemptStarted) => "AIへの送信開始",
         RunProgressPhase::Provider(crate::llm::ProviderPhase::RequestInFlight) => "AIの応答待ち",
         RunProgressPhase::Provider(crate::llm::ProviderPhase::HeadersReceived) => {

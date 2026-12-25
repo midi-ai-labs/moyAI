@@ -287,7 +287,7 @@ test("fixture leaves LM Studio sampling and thinking at host defaults", () => {
   assert.match(config, /supports_tools = true/);
   assert.match(config, /access_mode = "default"/);
   assert.match(config, /\[format\]\ndefault_newline = "lf"\nensure_trailing_newline = true/);
-  assert.match(config, /max_retries = 0/);
+  assert.doesNotMatch(config, /^max_retries\s*=/m);
   assert.doesNotMatch(config, /qwen\/qwen3\.8-27b|127\.0\.0\.1:1234/);
 });
 

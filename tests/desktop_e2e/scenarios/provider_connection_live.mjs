@@ -208,7 +208,6 @@ provider_profile = ${JSON.stringify(BASELINE_PROFILE)}
 api_key_env = ${JSON.stringify(BASELINE_API_KEY_ENV)}
 connect_timeout_ms = 10000
 request_timeout_ms = 180000
-max_retries = 0
 context_window = 32768
 supports_tools = true
 supports_images = false

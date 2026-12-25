@@ -72,7 +72,6 @@ model = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}
 provider_profile = "openai_responses"
 connect_timeout_ms = 1000
 request_timeout_ms = ${PROVIDER_RESPONSES_PROGRESS_TIMEOUT_MS}
-max_retries = 0
 context_window = 65536
 supports_tools = false
 supports_images = false

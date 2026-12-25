@@ -576,10 +576,7 @@ impl DesktopController {
                                         owner_session_id: stream_owner_session_id,
                                         side_chat_id: stream_side_chat_id.clone(),
                                         run_generation,
-                                        phase: crate::tui::state::provider_progress_step(
-                                            event.phase,
-                                        )
-                                        .to_string(),
+                                        phase: event.phase,
                                     }
                                 }
                             };

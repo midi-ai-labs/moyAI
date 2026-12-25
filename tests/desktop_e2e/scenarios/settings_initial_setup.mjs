@@ -121,7 +121,6 @@ api_key_env = ${JSON.stringify(INITIAL_SETUP_PROVIDER_API_KEY_ENV)}
 extra_headers = { Authorization = ${JSON.stringify(`Bearer ${secret}`)} }
 connect_timeout_ms = 10000
 request_timeout_ms = 120000
-max_retries = 0
 context_window = 65536
 supports_tools = true
 supports_images = false

@@ -33,7 +33,7 @@ impl Runner {
         let data = temp.path().join("data");
         let workspace = temp.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(&config, format!("[model]\nbase_url = {endpoint:?}\nmodel = \"runner-fixture\"\nprovider_profile = \"openai_compatible\"\nmax_retries = 0\n[multi_agent]\nenabled = true\n")).unwrap();
+        std::fs::write(&config, format!("[model]\nbase_url = {endpoint:?}\nmodel = \"runner-fixture\"\nprovider_profile = \"openai_compatible\"\n[multi_agent]\nenabled = true\n")).unwrap();
         if desktop_consent {
             let prepared =
                 Self::fixture_command(&config, &data, "prepare_endpoint_change_configuration")

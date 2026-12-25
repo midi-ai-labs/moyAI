@@ -59,7 +59,7 @@ export function createSharedWorkContinuationScenario(options = {}, folderRecover
       state.environment = { MOYAI_DESKTOP_E2E_RUNNER: runnerTestBinary, MOYAI_TEST_RESOURCE_REGISTRY: registry };
       state.runner = createManagedExecutionRunner({ context: args.context, sink: args.sink, runnerBinary, runnerTestBinary });
       state.provider = await startSharedWorkflowProvider();
-      await prepareDesktopFixture({ ...args, owner: OWNER, configText: `[model]\nbase_url = ${JSON.stringify(state.provider.baseUrl)}\nmodel = "shared-workflow"\nprovider_profile = "openai_compatible"\nmax_retries = 0\n[multi_agent]\nenabled = false\n` });
+      await prepareDesktopFixture({ ...args, owner: OWNER, configText: `[model]\nbase_url = ${JSON.stringify(state.provider.baseUrl)}\nmodel = "shared-workflow"\nprovider_profile = "openai_compatible"\n[multi_agent]\nenabled = false\n` });
       state.resource = await startHubBrowserResource({ ...args, options: settings });
       await args.sink.record("shared-conversation-test-boundary", { runner: runnerTestBinary,
         sha256: createHash("sha256").update(await readFile(runnerTestBinary)).digest("hex"),

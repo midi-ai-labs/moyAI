@@ -386,7 +386,6 @@ provider_metadata_mode = "openai_compatible_only"
 provider_api_mode = "responses"
 connect_timeout_ms = 1000
 request_timeout_ms = 120000
-max_retries = 0
 context_window = 65536
 supports_tools = true
 supports_images = false

@@ -19,6 +19,7 @@ use crate::llm::dto::{
     OpenAiFunctionSchema, OpenAiImageUrl, OpenAiMessage, OpenAiMessageToolCall,
     OpenAiMessageToolCallFunction, OpenAiStreamOptions, OpenAiToolSchema, OpenAiUsage,
 };
+use crate::llm::provider::RetryReason;
 use crate::llm::responses::{
     ResponsesRequestOptions, ResponsesStreamAccumulator, ResponsesTerminal, to_responses_request,
 };
@@ -29,7 +30,7 @@ use crate::llm::{
     tool_surface_scoped_parallel_tool_calls_projection,
 };
 use crate::session::{FinishReason, TokenUsage};
-const RETRY_INITIAL_DELAY_MS: u64 = 10_000;
+const RETRY_INITIAL_DELAY_MS: u64 = 5_000;
 const RETRY_BACKOFF_FACTOR: u64 = 2;
 const RETRY_MAX_DELAY_MS: u64 = 300_000;
 const PROVIDER_FAILURE_BODY_LIMIT_BYTES: usize = 64 * 1024;
@@ -143,17 +144,43 @@ impl OpenAiCompatClient {
             let Err(error) = &result else {
                 return result;
             };
-            if !is_rate_limit_error(error)
-                || sink.replay_blocked
+            if sink.attempt == 0
                 || sink.failure_origin.is_some()
                 || sink.attempt > u16::from(deadlines.max_connect_retries)
             {
                 return result;
             }
+            let reason = match error {
+                LlmError::Http(e) if e.is_connect() && !e.is_timeout() => RetryReason::Connect,
+                error if is_disconnect(error) => RetryReason::Disconnected,
+                error if !sink.rate_limit_replay_blocked && is_rate_limit_error(error) => {
+                    RetryReason::RateLimit
+                }
+                _ => return result,
+            };
             let delay = sink.retry_after.map_or_else(
                 || Duration::from_millis(retry_delay_ms(sink.attempt)),
                 |(received, delay)| delay.saturating_sub(received.elapsed()),
             );
+            if !cancel.is_cancelled() && deadline.remaining().is_some_and(|left| left <= delay) {
+                // No retry fits. A stream may have made healthy progress beyond
+                // the initial request deadline. Keep its real disconnect cause.
+                if reason == RetryReason::Disconnected {
+                    return result;
+                }
+                return Err(LlmError::ProviderRequestTimeout {
+                    timeout_ms: deadlines.request_timeout_ms,
+                });
+            }
+            let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+            sink.last_progress_elapsed_ms = None;
+            sink.phase(ProviderPhase::RetryWait {
+                reason,
+                delay_ms,
+                retry_at_ms: chrono::Utc::now()
+                    .timestamp_millis()
+                    .saturating_add_unsigned(delay_ms),
+            })?;
             if !sleep_retry_delay_until_deadline(delay, &cancel, &deadline).await {
                 if cancel.is_cancelled() {
                     return Ok(LlmResponseSummary {
@@ -290,7 +317,7 @@ impl OpenAiCompatClient {
                     })?;
                 // Private reasoning and usage are progress too, even when no
                 // public delta has been projected yet. Never discard them by replay.
-                sink.replay_blocked |= chunk.usage.is_some()
+                sink.rate_limit_replay_blocked |= chunk.usage.is_some()
                     || chunk.choices.iter().any(|choice| {
                         let delta = &choice.delta;
                         delta
@@ -468,8 +495,8 @@ impl OpenAiCompatClient {
             };
 
             let Some(event) = next_event else {
-                return Err(LlmError::Message(
-                    "Responses stream closed before response.completed".to_string(),
+                return Err(LlmError::ProviderStreamClosed(
+                    "Responses stream closed before response.completed",
                 ));
             };
             let event = match event {
@@ -495,7 +522,8 @@ impl OpenAiCompatClient {
                 .and_then(|event| {
                     // Responses can buffer function arguments or private reasoning
                     // without an LlmEvent. Only metadata/error-only frames admit replay.
-                    sink.replay_blocked |= !responses_event_allows_rate_limit_replay(&event);
+                    sink.rate_limit_replay_blocked |=
+                        !responses_event_allows_rate_limit_replay(&event);
                     accumulator.push_value(&event)
                 })
                 .map_err(|error| match error {
@@ -564,77 +592,56 @@ impl OpenAiCompatClient {
             .endpoint()
             .join_api_path(endpoint_path)
             .map_err(|error| LlmError::Message(error.to_string()))?;
-        loop {
-            let attempt = trace.attempt.saturating_add(1);
-            trace.begin_attempt(attempt)?;
-            let request_builder = client
-                .post(endpoint_url.clone())
-                .headers(headers.clone())
-                .body(body.clone());
+        trace.begin_attempt(trace.attempt.saturating_add(1))?;
+        let request_builder = client.post(endpoint_url).headers(headers).body(body);
 
-            trace.phase(ProviderPhase::RequestInFlight)?;
+        trace.phase(ProviderPhase::RequestInFlight)?;
 
-            let result = if let Some(timeout) = deadline.remaining() {
-                match tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Ok(None),
-                    result = tokio::time::timeout(timeout, request_builder.send()) => result,
-                } {
-                    Ok(result) => result,
-                    Err(_) => {
-                        return Err(LlmError::ProviderRequestTimeout {
-                            timeout_ms: deadlines.request_timeout_ms,
-                        });
-                    }
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Ok(None),
-                    result = request_builder.send() => result,
-                }
-            };
-
-            match result {
-                Ok(response) => {
-                    trace.phase(ProviderPhase::HeadersReceived)?;
-                    if response.status().is_success() {
-                        return Ok(Some(StartedResponse { response }));
-                    }
-                    if response.status() == StatusCode::TOO_MANY_REQUESTS {
-                        let received = Instant::now();
-                        trace.retry_after =
-                            retry_after_delay(response.headers(), SystemTime::now())
-                                .map(|delay| (received, delay));
-                    }
-                    let Some(failure) =
-                        parse_response_failure_until_cancelled(response, cancel, deadline).await?
-                    else {
-                        return Ok(None);
-                    };
-                    return Err(LlmError::ProviderRejected {
-                        status: Some(failure.status.as_u16()),
-                        code: failure.code,
-                        param: failure.param,
-                        message: failure.message,
+        let result = if let Some(timeout) = deadline.remaining() {
+            match tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Ok(None),
+                result = tokio::time::timeout(timeout, request_builder.send()) => result,
+            } {
+                Ok(result) => result,
+                Err(_) => {
+                    return Err(LlmError::ProviderRequestTimeout {
+                        timeout_ms: deadlines.request_timeout_ms,
                     });
                 }
-                Err(error)
-                    if should_retry_transport_error(&error)
-                        && attempt <= u16::from(deadlines.max_connect_retries) =>
-                {
-                    let delay = Duration::from_millis(retry_delay_ms(attempt));
-                    if !sleep_retry_delay_until_deadline(delay, cancel, deadline).await {
-                        if cancel.is_cancelled() {
-                            return Ok(None);
-                        }
-                        return Err(LlmError::ProviderRequestTimeout {
-                            timeout_ms: deadlines.request_timeout_ms,
-                        });
-                    }
-                }
-                Err(error) => return Err(LlmError::Http(error.without_url())),
             }
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Ok(None),
+                result = request_builder.send() => result,
+            }
+        };
+
+        match result {
+            Ok(response) => {
+                trace.phase(ProviderPhase::HeadersReceived)?;
+                if response.status().is_success() {
+                    return Ok(Some(StartedResponse { response }));
+                }
+                if response.status() == StatusCode::TOO_MANY_REQUESTS {
+                    let received = Instant::now();
+                    trace.retry_after = retry_after_delay(response.headers(), SystemTime::now())
+                        .map(|delay| (received, delay));
+                }
+                let Some(failure) =
+                    parse_response_failure_until_cancelled(response, cancel, deadline).await?
+                else {
+                    return Ok(None);
+                };
+                Err(LlmError::ProviderRejected {
+                    status: Some(failure.status.as_u16()),
+                    code: failure.code,
+                    param: failure.param,
+                    message: failure.message,
+                })
+            }
+            Err(error) => Err(LlmError::Http(error.without_url())),
         }
     }
 }
@@ -649,7 +656,7 @@ struct ProviderTraceSink<'a> {
     first_progress_seen: bool,
     last_progress_elapsed_ms: Option<u64>,
     failure_origin: Option<ProviderTraceFailureOrigin>,
-    replay_blocked: bool,
+    rate_limit_replay_blocked: bool,
     retry_after: Option<(Instant, Duration)>,
 }
 
@@ -670,7 +677,7 @@ impl<'a> ProviderTraceSink<'a> {
             first_progress_seen: false,
             last_progress_elapsed_ms: None,
             failure_origin: None,
-            replay_blocked: false,
+            rate_limit_replay_blocked: false,
             retry_after: None,
         }
     }
@@ -689,6 +696,7 @@ impl<'a> ProviderTraceSink<'a> {
     fn begin_attempt(&mut self, attempt: u16) -> Result<(), LlmError> {
         self.attempt = attempt;
         self.retry_after = None;
+        self.rate_limit_replay_blocked = false;
         self.first_progress_seen = false;
         self.last_progress_elapsed_ms = None;
         self.phase(ProviderPhase::AttemptStarted)
@@ -709,7 +717,7 @@ impl<'a> ProviderTraceSink<'a> {
     }
 
     fn project_model_event(&mut self, event: LlmEvent) -> Result<(), LlmError> {
-        self.replay_blocked = true;
+        self.rate_limit_replay_blocked = true;
         let result = self.inner.push(event);
         self.record_projection_result(result)
     }
@@ -727,12 +735,13 @@ impl<'a> ProviderTraceSink<'a> {
     }
 
     fn record_progress(&mut self) -> Result<(), LlmError> {
-        self.last_progress_elapsed_ms = Some(self.elapsed_ms());
-        if self.first_progress_seen {
-            return Ok(());
+        if !self.first_progress_seen {
+            self.first_progress_seen = true;
+            self.phase(ProviderPhase::FirstProgress)?;
         }
-        self.first_progress_seen = true;
-        self.phase(ProviderPhase::FirstProgress)
+        // A single frame can be both first and last. Keep their timestamps ordered.
+        self.last_progress_elapsed_ms = Some(self.elapsed_ms());
+        Ok(())
     }
 
     fn finish(
@@ -876,6 +885,7 @@ impl<'a> ProviderTraceSink<'a> {
                 LlmError::Http(error) if error.is_connect() => {
                     (ProviderFailureKind::Connect, None, None)
                 }
+                error if is_disconnect(error) => (ProviderFailureKind::Disconnected, None, None),
                 // reqwest classifies bytes_stream body-receive errors as decode errors too.
                 LlmError::Http(error) if error.is_decode() => {
                     (ProviderFailureKind::Decode, None, None)
@@ -1372,8 +1382,8 @@ fn ensure_stream_limit(
 }
 
 fn stream_missing_terminal_signal_error() -> LlmError {
-    LlmError::Message(
-        "openai-compatible stream ended without terminal [DONE] event or finish_reason".to_string(),
+    LlmError::ProviderStreamClosed(
+        "openai-compatible stream ended without terminal [DONE] event or finish_reason",
     )
 }
 
@@ -1492,8 +1502,37 @@ fn summarize_failure_body(body: &str, source_was_truncated: bool) -> String {
     }
 }
 
-fn should_retry_transport_error(error: &reqwest::Error) -> bool {
-    error.is_connect()
+fn is_disconnect(error: &LlmError) -> bool {
+    use std::error::Error;
+    use std::io::ErrorKind;
+
+    let http = match error {
+        LlmError::ProviderStreamClosed(_) => return true,
+        LlmError::Http(e) if !e.is_timeout() && !e.is_connect() => e,
+        _ => return false,
+    };
+    // reqwest wraps a truncated body as Decode. Match the transport cause,
+    // never an arbitrary provider message, JSON failure or SSE parse error.
+    let mut source = http.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::NotConnected
+            ) {
+                return true;
+            }
+        } else if cause.to_string() == "connection closed before message completed" {
+            // HTTP/1 peer closed before headers. reqwest exposes no typed flag for it.
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 fn is_rate_limit_error(error: &LlmError) -> bool {
@@ -3658,16 +3697,17 @@ mod tests {
     #[test]
     fn connect_retry_backoff_is_bounded() {
         for (attempt, delay_ms) in [
-            (1, 10_000),
-            (2, 20_000),
-            (3, 40_000),
-            (4, 80_000),
-            (5, 160_000),
-            (6, 300_000),
+            (1, 5_000),
+            (2, 10_000),
+            (3, 20_000),
+            (4, 40_000),
+            (5, 80_000),
+            (6, 160_000),
+            (7, 300_000),
         ] {
             assert_eq!(retry_delay_ms(attempt), delay_ms);
         }
-        for attempt in 6..=u8::MAX {
+        for attempt in 7..=u8::MAX {
             assert_eq!(retry_delay_ms(attempt.into()), 300_000);
         }
     }
@@ -4016,27 +4056,154 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn truncated_http_body_is_decode_without_reposting_chat_before_progress() {
-        assert_truncated_http_body_is_decode(ProviderApiMode::ChatCompletions, false).await;
+    async fn truncated_http_body_with_retries_disabled_chat_before_progress() {
+        assert_truncated_http_body_reports_disconnect(ProviderApiMode::ChatCompletions, false)
+            .await;
     }
 
     #[tokio::test]
-    async fn truncated_http_body_is_decode_without_reposting_chat_after_progress() {
-        assert_truncated_http_body_is_decode(ProviderApiMode::ChatCompletions, true).await;
+    async fn truncated_http_body_with_retries_disabled_chat_after_progress() {
+        assert_truncated_http_body_reports_disconnect(ProviderApiMode::ChatCompletions, true).await;
     }
 
     #[tokio::test]
-    async fn truncated_http_body_is_decode_without_reposting_responses_before_progress() {
-        assert_truncated_http_body_is_decode(ProviderApiMode::Responses, false).await;
+    async fn truncated_http_body_with_retries_disabled_responses_before_progress() {
+        assert_truncated_http_body_reports_disconnect(ProviderApiMode::Responses, false).await;
     }
 
     #[tokio::test]
-    async fn truncated_http_body_is_decode_without_reposting_responses_after_progress() {
-        assert_truncated_http_body_is_decode(ProviderApiMode::Responses, true).await;
+    async fn truncated_http_body_with_retries_disabled_responses_after_progress() {
+        assert_truncated_http_body_reports_disconnect(ProviderApiMode::Responses, true).await;
     }
 
-    async fn assert_truncated_http_body_is_decode(api_mode: ProviderApiMode, after_progress: bool) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn receive_test_post(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+        let mut request_bytes = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        let (header_end, request_length) = loop {
+            let count = socket
+                .read(&mut buffer)
+                .await
+                .expect("read fixture headers");
+            assert_ne!(count, 0, "request ended before its headers");
+            request_bytes.extend_from_slice(&buffer[..count]);
+            if let Some(end) = request_bytes
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+            {
+                let headers = std::str::from_utf8(&request_bytes[..end]).unwrap();
+                assert!(headers.starts_with("POST "));
+                let length = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+                    .expect("fixture request has a known body length");
+                break (end + 4, length);
+            }
+            assert!(request_bytes.len() < 128 * 1024);
+        };
+        while request_bytes.len() - header_end < request_length {
+            let count = socket
+                .read(&mut buffer)
+                .await
+                .expect("drain fixture request");
+            assert_ne!(count, 0, "request ended before its body");
+            request_bytes.extend_from_slice(&buffer[..count]);
+        }
+        request_bytes[header_end..header_end + request_length].to_vec()
+    }
+
+    #[tokio::test]
+    async fn disconnect_before_headers_and_in_stream_replays_only_the_same_request() {
+        use tokio::io::AsyncWriteExt;
+        for mode in [ProviderApiMode::ChatCompletions, ProviderApiMode::Responses] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (_, completed) = rate_limit_frames(mode, json!("429"));
+            let partial = match mode {
+                ProviderApiMode::ChatCompletions => format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"index":0,"delta":{"content":"discard me"}}]})
+                ),
+                ProviderApiMode::Responses => responses_sse([
+                    json!({"type":"response.output_text.delta","item_id":"partial","output_index":0,"delta":"discard me"}),
+                ]),
+            };
+            let server = tokio::spawn(async move {
+                let mut bodies = Vec::new();
+                for part in [None, Some((partial, 128)), Some((completed, 0))] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    bodies.push(receive_test_post(&mut socket).await);
+                    if let Some((data, missing)) = part {
+                        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()+missing).as_bytes()).await.unwrap();
+                    }
+                    socket.shutdown().await.unwrap();
+                }
+                bodies
+            });
+            let mut request = rate_limit_request(&endpoint, mode);
+            let mut deadlines = request.provider_target().deadlines();
+            deadlines.max_connect_retries = 2;
+            replace_provider_deadlines(&mut request, deadlines);
+            let mut sink = RecordingLlmEventSink::default();
+            let result = OpenAiCompatClient::new(None)
+                .stream_chat(request, CancellationToken::new(), &mut sink)
+                .await;
+            assert!(result.is_ok(), "{result:?} {:?}", sink.phases);
+            let bodies = server.await.unwrap();
+            assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]));
+            assert_single_logical_request_with_attempts(&sink, 3);
+            let waits = sink
+                .phases
+                .iter()
+                .filter_map(|event| match event.phase {
+                    ProviderPhase::RetryWait {
+                        reason: crate::llm::provider::RetryReason::Disconnected,
+                        delay_ms,
+                        ..
+                    } => Some(delay_ms),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(waits, [5000, 10000]);
+            assert_eq!(concatenated_text(&sink.events), "Recovered.");
+        }
+    }
+
+    #[tokio::test]
+    async fn disconnect_after_tool_fragments_stops_at_retry_limit_without_finishing() {
+        let frame = format!(
+            "data: {}\n\n",
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+                "index":0,"id":"unfinished","type":"function","function":{"name":"write","arguments":"{\"path\":"}
+            }]}}]})
+        );
+        let (url, requests, server) = start_responses_fixture(vec![frame.clone(), frame]).await;
+        let mut sink = RecordingLlmEventSink::default();
+        let err = OpenAiCompatClient::new(None)
+            .stream_chat(
+                rate_limit_request(&url, ProviderApiMode::ChatCompletions),
+                CancellationToken::new(),
+                &mut sink,
+            )
+            .await
+            .unwrap_err();
+        server.abort();
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert_single_logical_request_with_attempts(&sink, 2);
+        assert_eq!(
+            err.provider_failure().unwrap().kind,
+            ProviderFailureKind::Disconnected
+        );
+        assert!(sink.events.is_empty());
+    }
+
+    async fn assert_truncated_http_body_reports_disconnect(
+        api_mode: ProviderApiMode,
+        after_progress: bool,
+    ) {
+        use tokio::io::AsyncWriteExt;
 
         const PRIVATE_BODY: &str = "private-body-fault-canary";
         let first_event = if after_progress {
@@ -4071,39 +4238,7 @@ mod tests {
         let server = tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.expect("accept fixture request");
-                let mut request_bytes = Vec::new();
-                let mut buffer = [0_u8; 4096];
-                let (header_end, request_length) = loop {
-                    let count = socket
-                        .read(&mut buffer)
-                        .await
-                        .expect("read fixture headers");
-                    assert_ne!(count, 0, "request ended before its headers");
-                    request_bytes.extend_from_slice(&buffer[..count]);
-                    if let Some(end) = request_bytes
-                        .windows(4)
-                        .position(|part| part == b"\r\n\r\n")
-                    {
-                        let headers = std::str::from_utf8(&request_bytes[..end]).unwrap();
-                        assert!(headers.starts_with("POST "));
-                        let length = headers
-                            .lines()
-                            .filter_map(|line| line.split_once(':'))
-                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                            .map(|(_, value)| value.trim().parse::<usize>().unwrap())
-                            .expect("fixture request has a known body length");
-                        break (end + 4, length);
-                    }
-                    assert!(request_bytes.len() < 128 * 1024);
-                };
-                while request_bytes.len() - header_end < request_length {
-                    let count = socket
-                        .read(&mut buffer)
-                        .await
-                        .expect("drain fixture request");
-                    assert_ne!(count, 0, "request ended before its body");
-                    request_bytes.extend_from_slice(&buffer[..count]);
-                }
+                receive_test_post(&mut socket).await;
                 server_posts.fetch_add(1, Ordering::SeqCst);
                 socket
                     .write_all(format!(
@@ -4136,7 +4271,7 @@ mod tests {
             ProviderDeadlines {
                 request_timeout_ms: 2_000,
                 connect_timeout_ms: 1_000,
-                max_connect_retries: 2,
+                max_connect_retries: 0,
             },
         );
         let mut sink = RecordingLlmEventSink::default();
@@ -4154,7 +4289,7 @@ mod tests {
                 if matches!(source.as_ref(), LlmError::Http(error) if error.is_decode())
         ));
         let failure = error.provider_failure().expect("typed receive failure");
-        assert_eq!(failure.kind, ProviderFailureKind::Decode);
+        assert_eq!(failure.kind, ProviderFailureKind::Disconnected);
         assert_eq!(
             failure.phase,
             if after_progress {
@@ -4168,20 +4303,7 @@ mod tests {
             "retain the lower transport cause"
         );
         assert!(failure.message.len() <= 1024);
-        if api_mode == ProviderApiMode::ChatCompletions && !after_progress {
-            eprintln!(
-                "fixture-only truncated HTTP body diagnostic: {}",
-                failure.message
-            );
-        }
-        assert_eq!(
-            concatenated_text(&sink.events),
-            match (api_mode, after_progress) {
-                (_, false) => "",
-                (ProviderApiMode::ChatCompletions, true) => "<|im_sta",
-                (ProviderApiMode::Responses, true) => "public progress",
-            }
-        );
+        assert!(sink.events.is_empty());
         assert!(
             !sink
                 .events
@@ -4195,7 +4317,7 @@ mod tests {
                 terminal_status: Some(ProviderTerminalStatus::Failed),
                 failure: Some(terminal_failure),
                 ..
-            }) if terminal_failure.kind == ProviderFailureKind::Decode
+            }) if terminal_failure.kind == ProviderFailureKind::Disconnected
         ));
         let diagnostics = format!(
             "{error:?}\n{}",
@@ -6515,7 +6637,7 @@ mod tests {
                     start_responses_fixture(vec![failed, completed]).await;
                 let mut request = rate_limit_request(&base_url, api_mode);
                 let mut deadlines = request.provider_target().deadlines();
-                deadlines.request_timeout_ms = 150;
+                deadlines.request_timeout_ms = if cancel_during_backoff { 30_000 } else { 150 };
                 replace_provider_deadlines(&mut request, deadlines);
                 let cancel = CancellationToken::new();
                 let task_cancel = cancel.clone();
@@ -7859,6 +7981,9 @@ mod tests {
             &mut self,
             event: ProviderPhaseEvent,
         ) -> Result<(), crate::error::LlmError> {
+            if event.discards_partial_response() {
+                self.events.clear();
+            }
             self.phases.push(event);
             Ok(())
         }

@@ -666,9 +666,18 @@ impl AppState {
                     });
                 }
             }
-            RunEvent::ProviderPhase { event, .. } => {
+            RunEvent::ProviderPhase { response_id, event } => {
+                if event.discards_partial_response() {
+                    self.transcript_entries.retain(|entry| {
+                        entry.response_id != Some(*response_id)
+                            || !matches!(
+                                entry.kind,
+                                TranscriptKind::Assistant | TranscriptKind::ReasoningSummary
+                            )
+                    });
+                }
                 self.progress.current_phase = RunProgressPhase::Provider(event.phase);
-                self.progress.active_step = provider_progress_step(event.phase).to_string();
+                self.progress.active_step = provider_progress_step(event.phase);
                 if let Some(failure) = &event.failure {
                     self.status_message = Some(failure.to_string());
                 }
@@ -1368,8 +1377,27 @@ fn transcript_kind_for_tool_pending(tool: ToolName) -> TranscriptKind {
     }
 }
 
-pub(crate) fn provider_progress_step(phase: crate::llm::ProviderPhase) -> &'static str {
+pub(crate) fn provider_progress_step(phase: crate::llm::ProviderPhase) -> String {
+    use crate::llm::provider::RetryReason;
     match phase {
+        crate::llm::ProviderPhase::RetryWait {
+            reason,
+            retry_at_ms,
+            ..
+        } => {
+            let message = match reason {
+                RetryReason::Connect => "AIに接続できませんでした",
+                RetryReason::Disconnected => "AIとの通信が切れました",
+                RetryReason::RateLimit => "AIの利用上限に達しました",
+            };
+            if let Some(at) = chrono::DateTime::from_timestamp_millis(retry_at_ms) {
+                return format!(
+                    "{message}。{} に再送します",
+                    at.with_timezone(&chrono::Local).format("%H:%M:%S")
+                );
+            }
+            return format!("{message}。再送を待っています");
+        }
         crate::llm::ProviderPhase::AttemptStarted => "LLMへの接続を準備しています",
         crate::llm::ProviderPhase::RequestInFlight => "LLMの応答を待っています",
         crate::llm::ProviderPhase::HeadersReceived => "LLMの応答を受信しています",
@@ -1377,6 +1405,7 @@ pub(crate) fn provider_progress_step(phase: crate::llm::ProviderPhase) -> &'stat
         crate::llm::ProviderPhase::LastProgress => "LLMの応答をまとめています",
         crate::llm::ProviderPhase::ProviderTerminal => "LLMの応答を反映しています",
     }
+    .to_owned()
 }
 
 pub(crate) const fn tool_action_label(tool: ToolName) -> &'static str {

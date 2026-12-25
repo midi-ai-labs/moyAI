@@ -198,7 +198,6 @@ provider_metadata_mode = "lm_studio_native_required"
 provider_api_mode = "responses"
 connect_timeout_ms = 10000
 request_timeout_ms = ${LIVE_TURN_TIMEOUT_MS}
-max_retries = 0
 context_window = 32768
 supports_tools = true
 supports_images = false

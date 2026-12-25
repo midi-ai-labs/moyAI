@@ -56,6 +56,7 @@ const scenarioDirectory = path.dirname(fileURLToPath(import.meta.url));
 const caseDirectory = path.resolve(scenarioDirectory, "..", "..", "manual_ST", "case5_2");
 const QUALITY_CONTEXT_WINDOW = 131_072;
 const QUALITY_REQUEST_TIMEOUT_MS = 3_600_000;
+const EXPECTED_DEFAULT_MAX_RETRIES = 10;
 const STAGE_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 const STAGE_POLL_MS = 5_000;
 const MANIFEST_POLL_MS = 30_000;
@@ -537,7 +538,6 @@ model = ${JSON.stringify(initialModel)}
 ${!options.configureMainViaGui && options.apiKeyEnv ? `api_key_env = ${JSON.stringify(options.apiKeyEnv)}\n` : ""}${providerConnection}
 connect_timeout_ms = 10000
 request_timeout_ms = ${QUALITY_REQUEST_TIMEOUT_MS}
-max_retries = 0
 context_window = ${QUALITY_CONTEXT_WINDOW}
 supports_tools = true
 supports_images = true
@@ -3033,7 +3033,7 @@ function mainConfigurationFailures(projection, options, { sessionRequired = fals
     ["model.api_key_env", options.apiKeyEnv ?? MAIN_API_KEY_ENV],
     ["model.provider_profile", options.providerProfile],
     ["model.request_timeout_ms", String(QUALITY_REQUEST_TIMEOUT_MS)],
-    ["model.max_retries", "0"],
+    ["model.max_retries", String(EXPECTED_DEFAULT_MAX_RETRIES)],
     ["model.context_window", String(QUALITY_CONTEXT_WINDOW)],
     ["model.supports_tools", "true"],
     ["model.parallel_tool_calls", "false"],
@@ -4765,7 +4765,7 @@ export function createCase52Scenario(rawOptions = {}) {
           provider_profile_exact: state.providerProfileExact,
           output_limit_owner: "provider",
           request_timeout_ms: QUALITY_REQUEST_TIMEOUT_MS,
-          max_retries: 0,
+          max_retries: EXPECTED_DEFAULT_MAX_RETRIES,
           access_mode: "auto_review",
           multi_agent_enabled: false,
           mcp_enabled: false,

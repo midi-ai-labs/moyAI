@@ -242,7 +242,7 @@ enum RuntimeMessage {
         owner_session_id: SessionId,
         side_chat_id: String,
         run_generation: u64,
-        phase: String,
+        phase: crate::llm::ProviderPhase,
     },
     SideChatFinished {
         owner_session_id: SessionId,
@@ -4704,7 +4704,10 @@ impl DesktopController {
                     if !run.owns(&side_chat_id, run_generation) {
                         continue;
                     }
-                    run.phase = phase;
+                    if matches!(phase, crate::llm::ProviderPhase::RetryWait { .. }) {
+                        run.streamed_text.clear();
+                    }
+                    run.phase = crate::tui::state::provider_progress_step(phase);
                 }
                 RuntimeMessage::SideChatFinished {
                     owner_session_id,

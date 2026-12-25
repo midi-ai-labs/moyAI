@@ -119,7 +119,7 @@ export async function runManualSession(options, { input = process.stdin, output 
   async function preparePC(pc, args) {
     pc.context = args.context; pc.sink = args.sink;
     await prepareDesktopFixture({ ...args, owner: ID, sentinelName: null, sentinelText: "",
-      configText: suppliedConfig ?? `[model]\nbase_url = ${JSON.stringify(provider.baseUrl)}\nmodel = "shared-workflow"\nprovider_profile = "openai_compatible"\nmax_retries = 0\n[multi_agent]\nenabled = false\n` });
+      configText: suppliedConfig ?? `[model]\nbase_url = ${JSON.stringify(provider.baseUrl)}\nmodel = "shared-workflow"\nprovider_profile = "openai_compatible"\n[multi_agent]\nenabled = false\n` });
     pc.runner = createManagedExecutionRunner({ context: pc.context, sink: pc.sink,
       runnerBinary: options["runner-binary"], runnerTestBinary: options["runner-test-binary"] });
   }

@@ -391,7 +391,7 @@ test("Responses compaction GUI fixture is host-owned and reaches the 32K stress 
   assert.match(config, new RegExp(`context_window = ${PROVIDER_RESPONSES_COMPACTION_CONTEXT_WINDOW}`, "u"));
   assert.match(config, /supports_tools = true/u);
   assert.match(config, /parallel_tool_calls = false/u);
-  assert.match(config, /max_retries = 0/u);
+  assert.doesNotMatch(config, /^max_retries\s*=/mu);
   assert.doesNotMatch(config, /api_key(?:_env)? =/u);
   assert.doesNotMatch(config, /max_(?:output_)?tokens|reasoning_(?:effort|summary)|supports_reasoning|temperature|top_p|top_k|presence_penalty|frequency_penalty|seed\s*=|stop(?:_sequences)?\s*=|\[model\.extra_body_json\]/u);
 
