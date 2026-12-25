@@ -148,26 +148,85 @@ impl Run {
                 Some("feedback" | "tool_result" | "invalidated" | "superseded" | "revised_request")
             )
         });
-        if let Some(event) = last
-            && event["kind"] != "revised_request"
+        let Some(event) = last else { return };
+        if event["kind"] == "revised_request" {
+            return;
+        }
+        chat.system_prompt.push_str(include_str!(
+            "../../assets/prompts/verification-feedback.md"
+        ));
+        let visible = event["kind"] == "tool_result"
+            && chat.messages.iter().any(|m| matches!(m, ModelMessage::Tool{tool_name,result,..}
+                if tool_name == "formal_check" && event["report"].as_str().is_some_and(|r|result.contains(r))));
+        if visible
+            && !chat
+                .messages
+                .iter()
+                .any(context_manager::is_semantic_compaction_message)
         {
-            chat.system_prompt.push_str(include_str!(
-                "../../assets/prompts/verification-feedback.md"
-            ));
-            // The conversation carries normal tool outputs. Only reconstruct
-            // missing evidence after compaction or a check without a tool call.
-            let visible=event["kind"]=="tool_result" && chat.messages.iter().any(|m|matches!(m,ModelMessage::Tool{tool_name,result,..} if tool_name=="formal_check" && event["report"].as_str().is_some_and(|r|result.contains(r))));
-            if !visible {
-                // An unlinked formula belongs to this reply only, never to the evidence list.
-                let report = event["report"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| self.report());
-                chat.messages.push(ModelMessage::Assistant {
-                    content: json!({"検査記録":bounded(&report,MAX_BYTES)}).to_string(),
-                });
+            return;
+        }
+        // This is input from the verifier, never a continuation of the assistant's answer.
+        // A checkpoint can omit limits even when a later tool result is still visible.
+        chat.messages.push(ModelMessage::Agent {
+            content: json!({"形式検証の参考情報（自動生成・返信不要）": self.conclusions()})
+                .to_string(),
+        });
+    }
+
+    fn conclusions(&self) -> String {
+        let mut lines = Vec::new();
+        for event in self
+            .events
+            .iter()
+            .rev()
+            .take_while(|e| e["kind"] != "revised_request")
+        {
+            match event["kind"].as_str() {
+                Some("invalidated") => {
+                    lines.push(event["report"].as_str().unwrap_or_default().to_owned())
+                }
+                Some("superseded") => lines.push(format!(
+                    "変更前の判定は無効　{}",
+                    event["evaluation"]["check"]["question"]
+                )),
+                Some("unlinked") => {
+                    let hint = event["conclusion"].as_str().unwrap_or_default();
+                    lines.push(format!(
+                        "資料との対応は未確認（式のみ・実績外）　{}　{hint}",
+                        event["question"]
+                    ));
+                }
+                _ => continue,
             }
         }
+        if let Some(scope) = &self.scope {
+            for part in &scope.remaining {
+                lines.push(format!("未確認　{}（{}）", part.question, part.reason));
+            }
+            for (_, target) in scope.missing(&self.evaluations) {
+                lines.push(format!("未確認　{}", target.quote));
+            }
+        }
+        for e in &self.evaluations {
+            let status = if e.grounded() {
+                "検査した式の判定"
+            } else {
+                "未確認（実績外）"
+            };
+            lines.push(format!(
+                "{status}　{}　{}",
+                e.check.question,
+                e.result.conclusion(e.check.method, &e.inputs)
+            ));
+        }
+        if !self.evaluations.iter().any(Evaluation::grounded) {
+            lines.push("資料に基づく有効な判定はありません。".into());
+        }
+        if !self.problems.is_empty() {
+            lines.push("資料の不足や検査できなかった範囲は未確認です。".into());
+        }
+        bounded(&lines.join("\n"), MAX_BYTES).to_owned()
     }
 
     pub(super) fn invalidate_previous(
@@ -904,6 +963,9 @@ impl Run {
                             Ok(pair) => pair,
                             Err(reason) => {
                                 notes.push(check.hypothesis(&reason, &result, &inputs));
+                                // No source binding: keep this out of the reusable evaluations.
+                                self.events.push(json!({"kind":"unlinked", "question":check.question,
+                                    "conclusion":(!during_work).then(|| result.conclusion(check.method, &inputs))}));
                                 continue;
                             }
                         };

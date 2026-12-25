@@ -375,7 +375,7 @@ async fn unnamed_documents_reach_the_solver_and_feedback_is_not_a_user_turn() {
     let last = &run.requests.last().unwrap().messages;
     let question = e["evaluations"][0]["check"]["question"].as_str().unwrap();
     assert!(last.iter().any(|m| {
-        matches!(m, ModelMessage::Assistant{content}
+        matches!(m, ModelMessage::Agent{content}
             if content.contains(question) && content.contains("反例"))
     }));
     for m in last {
@@ -383,7 +383,9 @@ async fn unnamed_documents_reach_the_solver_and_feedback_is_not_a_user_turn() {
             ModelMessage::User { content } => {
                 assert_eq!(content, "利用者向けの案内を作ってください。")
             }
-            ModelMessage::Developer { content } => assert!(!content.contains(question)),
+            ModelMessage::Developer { content } | ModelMessage::Assistant { content } => {
+                assert!(!content.contains(question))
+            }
             _ => {}
         }
     }
@@ -400,6 +402,58 @@ fn pasted() -> Value {
         (REQUEST, "登録済み", json!("member")),
         "consistent",
     )
+}
+
+#[tokio::test]
+#[ignore = "requires a locally staged Z3 executable"]
+async fn compaction_keeps_verdict_and_limits_without_an_assistant_ledger() {
+    let mut hypothesis = pasted();
+    hypothesis["question"] = json!("休会の扱いは同じか");
+    hypothesis["right"]["sources"][0]["quote"] = json!("原文にない引用");
+    let run = exercise_files(
+        RULE,
+        true,
+        &[("案内.md", RULE)],
+        vec![
+            call(
+                "check",
+                "formal_check",
+                json!({"operation":"check","checks":[pasted(),hypothesis]}),
+            ),
+            call("inspect", "read", json!({"path":"案内.md"})),
+            call(
+                "compact",
+                "compact_context",
+                json!({"summary":"案内の準備中。"}),
+            ),
+            reply("お知らせです。"),
+        ],
+    )
+    .await;
+    let row = &ledger(&run)[0];
+    assert_eq!(row["evaluations"].as_array().unwrap().len(), 1);
+    assert!(last_check(&run, 1).contains("原文にない引用"));
+    let messages = &run.requests[3].messages;
+    assert!(
+        messages
+            .iter()
+            .any(context_manager::is_semantic_compaction_message),
+        "{messages:?}"
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|m| matches!(m, ModelMessage::Tool {tool_name,..} if tool_name == "formal_check"))
+    );
+    assert!(!messages.iter().any(|m| matches!(m, ModelMessage::Assistant {content} if content.contains("検査記録") || content.contains("両立する例"))));
+    assert!(
+        messages
+            .iter()
+            .any(|m| matches!(m, ModelMessage::Agent {content} if
+        content.contains("処理の対象は同じか") && content.contains("両立する例")
+        && content.contains("休会の扱いは同じか") && content.contains("未確認")
+        && !content.contains("原文にない引用")))
+    );
 }
 
 #[tokio::test]
@@ -652,7 +706,7 @@ async fn an_unobserved_quote_allows_only_a_conditional_hint_during_completion() 
     assert!(e["launches"].as_u64().unwrap() > 0);
     assert!(e["evaluations"].as_array().unwrap().is_empty());
     assert!(run.requests.last().unwrap().messages.iter().any(|m|
-        matches!(m,ModelMessage::Assistant{content} if content.contains("資料との対応は未確認") && content.contains("両立する例"))));
+        matches!(m,ModelMessage::Agent{content} if content.contains("資料との対応は未確認") && content.contains("両立する例"))));
     assert!(
         e["report"]
             .as_str()
@@ -1138,7 +1192,15 @@ async fn completion_feedback_survives_another_read_without_another_evaluation() 
     assert!(run.summary.is_ok());
     assert_eq!(ledger(&run)[0]["requests"].as_array().unwrap().len(), 2);
     for req in &run.requests[3..] {
-        assert_eq!(req.messages.iter().filter(|m|matches!(m,ModelMessage::Assistant{content} if content.contains("両立する例"))).count(),1);
+        assert_eq!(
+            req.messages
+                .iter()
+                .filter(
+                    |m| matches!(m,ModelMessage::Agent{content} if content.contains("両立する例"))
+                )
+                .count(),
+            1
+        );
     }
 }
 

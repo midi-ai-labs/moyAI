@@ -86,6 +86,32 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
+    /// Carry the verdict without the working notes, examples or follow-up questions.
+    pub(super) fn conclusion(&self, method: Method, inputs: &Inputs) -> &'static str {
+        match self {
+            Self::Procedure(f) if f.proved => {
+                "手順は安全で、終了すれば終了条件が成立。終了自体は未確認"
+            }
+            Self::Procedure(f) if f.refuted() => "手順に反例あり",
+            Self::Procedure(f) if f.confirmed_input() => "試した入力のみで確認",
+            Self::Procedure(_) | Self::Undecided => "判定なし",
+            Self::Proved if method == Method::Implies => "前提から結論を証明",
+            Self::Proved => "同値を証明",
+            Self::Conditional { .. } | Self::Impossible(_) | Self::Counterexample(_)
+                if inputs.independent() =>
+            {
+                "左右を独立にした式に反例あり。実際の不一致は未確認"
+            }
+            Self::Conditional { .. } => "成立する例と反例の両方あり",
+            Self::Impossible(_) => "この前提で成立する場合なし",
+            Self::Counterexample(_) => "反例あり",
+            Self::Compatible(_) => "両立する例あり",
+            Self::Incompatible => "両立しない",
+            Self::EmptyPremise => "前提を満たす場合なし。結論は未確認",
+            Self::Trivial => "結論が前提に依存せず、対応は未確認",
+        }
+    }
+
     /// Even when the proposition holds, there is no verified link to the work.
     pub(super) fn hypothesis(&self, method: Method, inputs: &Inputs) -> String {
         match self {
