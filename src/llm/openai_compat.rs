@@ -362,7 +362,9 @@ impl OpenAiCompatClient {
             }
 
             if ended_by_eof && !saw_terminal_signal {
-                return Err(stream_missing_terminal_signal_error());
+                return Err(stream_budget.missing_terminal_error(
+                    "openai-compatible stream ended without terminal [DONE] event or finish_reason",
+                ));
             }
 
             let has_complete_tool_calls = validate_streamed_tool_calls(&accumulator.tool_calls)?;
@@ -495,9 +497,8 @@ impl OpenAiCompatClient {
             };
 
             let Some(event) = next_event else {
-                return Err(LlmError::ProviderStreamClosed(
-                    "Responses stream closed before response.completed",
-                ));
+                return Err(stream_budget
+                    .missing_terminal_error("Responses stream closed before response.completed"));
             };
             let event = match event {
                 Ok(event) => event,
@@ -1262,6 +1263,16 @@ impl ProviderStreamBudget {
         }
     }
 
+    fn missing_terminal_error(&self, message: &'static str) -> LlmError {
+        // A clean EOF without an SSE event can be a successful HTTP response
+        // from the wrong endpoint. Transport errors are handled separately.
+        if self.event_count == 0 {
+            LlmError::Message(message.to_owned())
+        } else {
+            LlmError::ProviderStreamClosed(message)
+        }
+    }
+
     fn record_event(&mut self) -> Result<(), LlmError> {
         self.idle_deadline = OperationDeadline::new(self.idle_timeout_ms);
         self.event_count = self.event_count.saturating_add(1);
@@ -1379,12 +1390,6 @@ fn ensure_stream_limit(
         });
     }
     Ok(())
-}
-
-fn stream_missing_terminal_signal_error() -> LlmError {
-    LlmError::ProviderStreamClosed(
-        "openai-compatible stream ended without terminal [DONE] event or finish_reason",
-    )
 }
 
 fn resolve_finish_reason(
@@ -4112,6 +4117,77 @@ mod tests {
             request_bytes.extend_from_slice(&buffer[..count]);
         }
         request_bytes[header_end..header_end + request_length].to_vec()
+    }
+
+    #[tokio::test]
+    async fn clean_eof_without_stream_events_reports_protocol_error_without_retry() {
+        for mode in [ProviderApiMode::ChatCompletions, ProviderApiMode::Responses] {
+            for body in [
+                "<html><body>Login</body></html>",
+                r#"{"error":{"message":"wrong endpoint"}}"#,
+                "",
+                ": keep-alive\n\n",
+            ] {
+                let (url, requests, server) =
+                    start_responses_fixture(vec![body.to_owned(); 2]).await;
+                let mut sink = RecordingLlmEventSink::default();
+                let error = OpenAiCompatClient::new(None)
+                    .stream_chat(
+                        rate_limit_request(&url, mode),
+                        CancellationToken::new(),
+                        &mut sink,
+                    )
+                    .await
+                    .unwrap_err();
+                server.abort();
+                assert_eq!(requests.lock().unwrap().len(), 1, "{mode:?} {body:?}");
+                assert_single_logical_request_with_attempts(&sink, 1);
+                assert!(
+                    !sink
+                        .phases
+                        .iter()
+                        .any(|e| matches!(e.phase, ProviderPhase::RetryWait { .. }))
+                );
+                assert_eq!(
+                    error.provider_failure().unwrap().kind,
+                    ProviderFailureKind::Protocol
+                );
+                assert!(error.public_message().contains("接続方式"));
+                assert!(sink.events.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn clean_eof_after_one_stream_event_retries_even_before_visible_text() {
+        for mode in [ProviderApiMode::ChatCompletions, ProviderApiMode::Responses] {
+            let event = match mode {
+                ProviderApiMode::ChatCompletions => {
+                    json!({"choices":[{"index":0,"delta":{"role":"assistant"}}]})
+                }
+                ProviderApiMode::Responses => {
+                    json!({"type":"response.created","response":{"id":"resp_started"}})
+                }
+            };
+            let (_, completed) = rate_limit_frames(mode, json!(429));
+            let (url, requests, server) =
+                start_responses_fixture(vec![format!("data: {event}\n\n"), completed]).await;
+            let mut sink = RecordingLlmEventSink::default();
+            OpenAiCompatClient::new(None)
+                .stream_chat(
+                    rate_limit_request(&url, mode),
+                    CancellationToken::new(),
+                    &mut sink,
+                )
+                .await
+                .expect("retry after a nonterminal event");
+            server.abort();
+            assert_single_logical_request_with_attempts(&sink, 2);
+            let posts = requests.lock().unwrap();
+            assert_eq!(posts.len(), 2);
+            assert_eq!(posts[0], posts[1]);
+            assert_eq!(concatenated_text(&sink.events), "Recovered.");
+        }
     }
 
     #[tokio::test]
