@@ -84,6 +84,7 @@ struct CompactionPrefixProjection {
 }
 
 enum CompactionSummaryOutcome {
+    RejectedSummary(AgentError),
     Summary {
         text: String,
         prompt_gap: u32,
@@ -677,6 +678,7 @@ impl AgentLoop {
                         )
                         .await
                     {
+                        _ if request.run_control.is_cancelled() => continue 'model_round,
                         Ok(true) => {
                             active_context_tokens.reset_after_compaction();
                             compaction_unavailable_at_revision = None;
@@ -1354,6 +1356,10 @@ impl AgentLoop {
             supports_images,
         )?;
         let mut selected_unit_count = selection.initial_count;
+        // A rejected summary keeps the same source. Only overflow or reasoning
+        // saturation can spend the separate retry that shrinks the source.
+        const MAX_SUMMARY_RETRIES: u8 = 3;
+        let mut summary_retry = 0;
         let mut retry_available = true;
         let mut required_prompt_gap = 0;
         let (
@@ -1363,6 +1369,9 @@ impl AgentLoop {
             required_prompt_gap,
             mut diagnostic,
         ) = loop {
+            if request.run_control.is_cancelled() {
+                return Ok(false);
+            }
             let selected_item_ids = flatten_compaction_unit_prefix(&units, selected_unit_count);
             if selected_item_ids.is_empty() {
                 return Ok(false);
@@ -1384,6 +1393,7 @@ impl AgentLoop {
                 .summarize_compaction_history(
                     request,
                     &compaction_source_template,
+                    summary_retry,
                     model_request_count,
                     latest_usage,
                     cumulative_token_usage,
@@ -1391,6 +1401,12 @@ impl AgentLoop {
                 )
                 .await?
             {
+                CompactionSummaryOutcome::RejectedSummary(error) => {
+                    if summary_retry >= MAX_SUMMARY_RETRIES {
+                        return Err(error);
+                    }
+                    summary_retry += 1;
+                }
                 CompactionSummaryOutcome::Summary {
                     text,
                     prompt_gap,
@@ -1798,6 +1814,7 @@ impl AgentLoop {
         &self,
         request: &AgentRunRequest,
         request_template: &ChatRequest,
+        summary_retry: u8,
         model_request_count: &mut usize,
         latest_usage: &mut Option<TokenUsage>,
         cumulative_token_usage: &mut crate::session::CumulativeTokenUsage,
@@ -1811,6 +1828,7 @@ impl AgentLoop {
             .run_compaction_request(
                 request,
                 compaction_request,
+                summary_retry,
                 model_request_count,
                 latest_usage,
                 cumulative_token_usage,
@@ -1832,6 +1850,7 @@ impl AgentLoop {
         &self,
         request: &AgentRunRequest,
         mut compaction_request: ChatRequest,
+        summary_retry: u8,
         model_request_count: &mut usize,
         latest_usage: &mut Option<TokenUsage>,
         cumulative_token_usage: &mut crate::session::CumulativeTokenUsage,
@@ -1842,6 +1861,7 @@ impl AgentLoop {
             ContextWindowTokenStatus::for_request(&compaction_request, 0).active_context_tokens;
         let mut diagnostic = CompactionDiagnostic {
             response_id,
+            summary_retry,
             provider_request_id: None,
             outcome: CompactionDiagnosticOutcome::PreparationFailed,
             finish_reason: None,
@@ -1976,7 +1996,7 @@ impl AgentLoop {
                 return Err(error.into());
             }
         }
-        if response.finish_reason == FinishReason::Cancelled {
+        if request.run_control.is_cancelled() || response.finish_reason == FinishReason::Cancelled {
             diagnostic.outcome = CompactionDiagnosticOutcome::Cancelled;
             sink.record_compaction_diagnostic(&diagnostic);
             return Err(AgentError::Message(
@@ -1995,8 +2015,10 @@ impl AgentLoop {
         if !collector.tool_calls.is_empty() {
             diagnostic.outcome = CompactionDiagnosticOutcome::UnexpectedToolCalls;
             sink.record_compaction_diagnostic(&diagnostic);
-            return Err(AgentError::Message(
-                "semantic compaction returned tool calls instead of a summary".to_string(),
+            return Ok(CompactionSummaryOutcome::RejectedSummary(
+                AgentError::Message(
+                    "semantic compaction returned tool calls instead of a summary".to_string(),
+                ),
             ));
         }
         let summary = collector.text.trim().to_string();
@@ -2013,17 +2035,19 @@ impl AgentLoop {
             }
             diagnostic.outcome = CompactionDiagnosticOutcome::EmptySummary;
             sink.record_compaction_diagnostic(&diagnostic);
-            return Err(AgentError::Message(
-                "semantic compaction returned an empty summary".to_string(),
+            return Ok(CompactionSummaryOutcome::RejectedSummary(
+                AgentError::Message("semantic compaction returned an empty summary".to_string()),
             ));
         }
-        compaction::validate_checkpoint_body(&summary).map_err(|error| {
+        if let Err(error) = compaction::validate_checkpoint_body(&summary) {
             diagnostic.outcome = CompactionDiagnosticOutcome::InvalidCheckpoint;
             sink.record_compaction_diagnostic(&diagnostic);
-            AgentError::Message(format!(
-                "semantic compaction checkpoint failed validation: {error}; canonical history was left unchanged"
-            ))
-        })?;
+            return Ok(CompactionSummaryOutcome::RejectedSummary(
+                AgentError::Message(format!(
+                    "semantic compaction checkpoint failed validation: {error}; canonical history was left unchanged"
+                )),
+            ));
+        }
         Ok(CompactionSummaryOutcome::Summary {
             text: summary,
             prompt_gap: provider_prompt_gap(response.usage.as_ref(), local_request_tokens),

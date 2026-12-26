@@ -1149,6 +1149,7 @@ mod tests {
         }
         let diagnostic = crate::runtime::CompactionDiagnostic {
             response_id: ModelResponseId::new(),
+            summary_retry: 1,
             provider_request_id: Some(crate::llm::ProviderRequestId::new()),
             outcome: crate::runtime::CompactionDiagnosticOutcome::EmptySummary,
             finish_reason: Some(crate::session::FinishReason::Stop),

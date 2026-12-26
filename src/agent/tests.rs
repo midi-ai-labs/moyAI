@@ -1025,12 +1025,14 @@ struct ScriptedClient {
     requests: Arc<Mutex<Vec<ChatRequest>>>,
 }
 
+#[derive(Clone)]
 struct ScriptedResponse {
     events: Vec<LlmEvent>,
     finish_reason: FinishReason,
 }
 
 enum ScriptedOutcome {
+    UserStop(RunControl),
     Response(ScriptedResponse),
     WithContinuation(ScriptedResponse, String),
     Error(LlmError),
@@ -1057,6 +1059,17 @@ impl LlmClient for ScriptedClient {
                 )),
             ),
             ScriptedOutcome::Error(error) => return Err(error),
+            ScriptedOutcome::UserStop(control) => {
+                assert!(control.interrupt(crate::protocol::TurnInterruptionCause::UserStop));
+                assert!(_cancel.is_cancelled());
+                (
+                    ScriptedResponse {
+                        events: Vec::new(),
+                        finish_reason: FinishReason::Cancelled,
+                    },
+                    None,
+                )
+            }
         };
         let scripted_usage = response.events.iter().find_map(|event| match event {
             LlmEvent::Finished { usage, .. } => Some(usage.clone()),
@@ -2886,7 +2899,130 @@ async fn compaction_accounts_incomplete_response_usage_before_returning_error() 
 }
 
 #[tokio::test]
-async fn rejected_successful_compaction_usage_remains_terminal_telemetry() {
+async fn compaction_retries_the_same_request_without_executing_summary_tool_calls() {
+    let mut config = ResolvedConfig::default();
+    config.model.context_window = 68_000;
+    config.model.max_output_tokens = 512;
+    config.session.overflow_margin_tokens = 128;
+    let budget = compaction_fixture_budget(&config, &["original-read"], false).await;
+    let run = run_scripted_with_control_and_tool(
+        config,
+        vec![
+            scripted_read_call_with_total("original-read", budget.hard_continuation_total_tokens),
+            scripted_read_call("never-execute"),
+            ScriptedResponse {
+                events: vec![LlmEvent::TextDelta(VALID_COMPACTION_CHECKPOINT.into())],
+                finish_reason: FinishReason::Stop,
+            },
+            ScriptedResponse {
+                events: vec![LlmEvent::TextDelta("done".into())],
+                finish_reason: FinishReason::Stop,
+            },
+        ],
+        RunControl::new(),
+        Arc::new(LargeReadOutputTool {
+            output_chars: budget.read_output_chars,
+        }),
+    )
+    .await
+    .expect("compaction run");
+    run.summary
+        .expect("a valid retry resumes the original turn");
+    assert_eq!(run.requests.len(), 4);
+    let first = &run.requests[1];
+    let retry = &run.requests[2];
+    assert!(first.tools.is_empty() && retry.tools.is_empty());
+    assert_eq!(first.system_prompt, retry.system_prompt);
+    assert_eq!(
+        serde_json::to_value(&first.messages).unwrap(),
+        serde_json::to_value(&retry.messages).unwrap()
+    );
+    assert_eq!(
+        run.events
+            .iter()
+            .filter(|e| matches!(e, RunEvent::ToolCallCompleted { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        run.events
+            .iter()
+            .filter(|e| matches!(e, RunEvent::CompactionCompleted { .. }))
+            .count(),
+        1
+    );
+    let history = run
+        .store
+        .protocol_event_store()
+        .list_history_items_for_session(run.session_id)
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&history)
+            .unwrap()
+            .contains("never-execute")
+    );
+    assert_eq!(
+        run.compaction_diagnostics
+            .iter()
+            .map(|d| (d.summary_retry, d.outcome))
+            .collect::<Vec<_>>(),
+        [
+            (0, CompactionDiagnosticOutcome::UnexpectedToolCalls),
+            (1, CompactionDiagnosticOutcome::Committed)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn user_stop_during_compaction_retry_cancels_the_turn_even_at_the_hard_limit() {
+    let mut config = ResolvedConfig::default();
+    config.model.context_window = 68_000;
+    config.model.max_output_tokens = 512;
+    config.session.overflow_margin_tokens = 128;
+    let budget = compaction_fixture_budget(&config, &["original-read"], false).await;
+    let control = RunControl::new();
+    let run = run_scripted_internal_with_pending_steers(
+        config,
+        vec![
+            ScriptedOutcome::Response(scripted_read_call_with_total(
+                "original-read",
+                budget.hard_continuation_total_tokens,
+            )),
+            ScriptedOutcome::Response(scripted_read_call("never-execute")),
+            ScriptedOutcome::UserStop(control.clone()),
+        ],
+        None,
+        Vec::new(),
+        crate::cli::ReviewDecision::Approved,
+        control,
+        Some(Arc::new(LargeReadOutputTool {
+            output_chars: budget.read_output_chars,
+        })),
+        false,
+    )
+    .await
+    .expect("interrupted compaction");
+    assert_eq!(run.summary.unwrap().status(), SessionStatus::Cancelled);
+    assert_eq!(run.requests.len(), 3);
+    assert_eq!(
+        run.compaction_diagnostics
+            .iter()
+            .map(|d| (d.summary_retry, d.outcome))
+            .collect::<Vec<_>>(),
+        [
+            (0, CompactionDiagnosticOutcome::UnexpectedToolCalls),
+            (1, CompactionDiagnosticOutcome::Cancelled)
+        ]
+    );
+    assert!(
+        !run.events
+            .iter()
+            .any(|e| matches!(e, RunEvent::CompactionCompleted { .. }))
+    );
+}
+
+#[tokio::test]
+async fn rejected_compaction_stops_after_three_retries_and_preserves_terminal_telemetry() {
     let empty_usage = TokenUsage {
         prompt_tokens: 21,
         completion_tokens: 4,
@@ -2942,6 +3078,9 @@ async fn rejected_successful_compaction_usage_remains_terminal_telemetry() {
             config,
             vec![
                 scripted_read_call_with_total(&call_id, budget.hard_continuation_total_tokens),
+                compaction_response.clone(),
+                compaction_response.clone(),
+                compaction_response.clone(),
                 compaction_response,
             ],
             RunControl::new(),
@@ -2952,19 +3091,20 @@ async fn rejected_successful_compaction_usage_remains_terminal_telemetry() {
         .await
         .expect("scripted rejected compaction run");
 
-        let [diagnostic] = run.compaction_diagnostics.as_slice() else {
-            panic!("exactly one rejected response must be diagnosed")
-        };
-        assert_eq!(diagnostic.finish_reason, Some(FinishReason::Stop));
-        assert_eq!(diagnostic.usage, Some(expected_usage.clone()));
-        assert_eq!(
-            diagnostic.outcome,
-            if label == "empty" {
-                CompactionDiagnosticOutcome::EmptySummary
-            } else {
-                CompactionDiagnosticOutcome::InvalidCheckpoint
-            }
-        );
+        assert_eq!(run.compaction_diagnostics.len(), 4);
+        for (index, diagnostic) in run.compaction_diagnostics.iter().enumerate() {
+            assert_eq!(usize::from(diagnostic.summary_retry), index);
+            assert_eq!(diagnostic.finish_reason, Some(FinishReason::Stop));
+            assert_eq!(diagnostic.usage, Some(expected_usage.clone()));
+            assert_eq!(
+                diagnostic.outcome,
+                if label == "empty" {
+                    CompactionDiagnosticOutcome::EmptySummary
+                } else {
+                    CompactionDiagnosticOutcome::InvalidCheckpoint
+                }
+            );
+        }
 
         assert!(
             run.summary
@@ -2973,7 +3113,7 @@ async fn rejected_successful_compaction_usage_remains_terminal_telemetry() {
                 .contains(expected_error),
             "{label} rejection"
         );
-        assert_eq!(run.requests.len(), 2, "{label} request count");
+        assert_eq!(run.requests.len(), 5, "{label} request count");
         let terminal = run
             .store
             .protocol_event_store()

@@ -9,6 +9,9 @@ use crate::session::{FinishReason, TokenUsage};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionDiagnostic {
     pub response_id: ModelResponseId,
+    /// Rejected summaries so far, independent of provider retries and source resizing.
+    #[serde(default)]
+    pub summary_retry: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_request_id: Option<ProviderRequestId>,
     pub outcome: CompactionDiagnosticOutcome,
