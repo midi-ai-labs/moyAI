@@ -106,7 +106,14 @@ enum SourceContent {
     },
 }
 
-/// The semantic body has no mandatory layout or size. Framing belongs only to
+pub(super) const WITHOUT_SUMMARY: &str = "No generated summary is available. Continue from the user's request and recorded results. Check earlier decisions and corrections with read_history. If unavailable, treat them as unconfirmed.";
+
+pub(super) fn usable_summary(body: &str, replaced_tokens: u32) -> bool {
+    validate_checkpoint_body(body).is_ok()
+        && (replaced_tokens < 8_000 || body.trim().chars().count() >= 200)
+}
+
+/// The semantic body has no mandatory layout. Framing belongs only to
 /// the host, which appends canonical protocol data after accepting the model text.
 pub(super) fn validate_checkpoint_body(body: &str) -> Result<(), String> {
     if body.trim().is_empty() {

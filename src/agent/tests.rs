@@ -1,9 +1,17 @@
 use super::*;
 
-include!("model_compaction_tests.rs");
 include!("security_review_tests.rs");
 
+mod recent;
 mod remote_wait;
+
+// These budget/transport fixtures put the entire pressure on the last
+// indivisible response. Exercise their original source shape with A off.
+tokio::task_local! { static ORIGINAL_SOURCE: (); }
+async fn original_source<T>(future: impl Future<Output = T>) -> T {
+    ORIGINAL_SOURCE.scope((), future).await
+}
+
 mod verification;
 
 use async_trait::async_trait;
@@ -814,7 +822,7 @@ async fn proactive_root_tool_surface_survives_compaction() {
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["large_read"], false).await;
-    let run = run_scripted_with_control_and_tool(
+    let run = original_source(run_scripted_with_control_and_tool(
             config,
             vec![
                 ScriptedResponse {
@@ -871,7 +879,7 @@ async fn proactive_root_tool_surface_survives_compaction() {
             Arc::new(LargeReadOutputTool {
                 output_chars: budget.read_output_chars,
             }),
-        )
+        ))
         .await
         .expect("run");
     let summary = run.summary.expect("summary");
@@ -1671,7 +1679,7 @@ async fn shared_project_compaction_fixture(root: bool) {
         "Build and verify the distributed application"
     });
     let budget = compaction_fixture_budget(&config, &["large-read"], false).await;
-    let run = run_scripted_internal_with_prior_user_and_api_key_resolver(
+    let run = original_source(run_scripted_internal_with_prior_user_and_api_key_resolver(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("large-read")),
@@ -1699,7 +1707,7 @@ async fn shared_project_compaction_fixture(root: bool) {
         None,
         Some(shared),
         None,
-    )
+    ))
     .await
     .expect("shared run compacts through the ordinary agent loop");
     run.summary.expect("shared run completes after compaction");
@@ -1767,7 +1775,7 @@ async fn automatic_compaction_warning_stays_display_only_and_next_request_ends_w
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["large-read"], false).await;
-    let run = run_scripted_with_control_tool_and_protocol_recording(
+    let run = original_source(run_scripted_with_control_tool_and_protocol_recording(
         config,
         vec![
             ScriptedResponse {
@@ -1796,7 +1804,7 @@ async fn automatic_compaction_warning_stays_display_only_and_next_request_ends_w
         Arc::new(LargeReadOutputTool {
             output_chars: budget.read_output_chars,
         }),
-    )
+    ))
     .await
     .expect("scripted compaction run");
     run.summary.expect("run completes after compaction");
@@ -1926,7 +1934,7 @@ async fn provider_usage_baseline_triggers_compaction_before_an_underestimated_fu
     config.session.overflow_margin_tokens = 128;
     let working_limit =
         crate::llm::model_policy::ModelPolicy::from_config(&config).working_context_token_limit;
-    let run = run_scripted_with_control_and_tool(
+    let run = original_source(run_scripted_with_control_and_tool(
         config,
         vec![
             ScriptedResponse {
@@ -1964,7 +1972,7 @@ async fn provider_usage_baseline_triggers_compaction_before_an_underestimated_fu
         Arc::new(LargeReadOutputTool {
             output_chars: 8_000,
         }),
-    )
+    ))
     .await
     .expect("provider-usage compaction run");
     run.summary
@@ -2092,7 +2100,7 @@ async fn nonshrinking_compaction_is_rejected_once_without_recompaction_loop() {
         VALID_COMPACTION_CHECKPOINT,
         "summary-padding".repeat(18_000)
     );
-    let run = run_scripted_with_control_and_tool(
+    let run = original_source(run_scripted_with_control_and_tool(
         config,
         vec![
             ScriptedResponse {
@@ -2123,7 +2131,7 @@ async fn nonshrinking_compaction_is_rejected_once_without_recompaction_loop() {
         Arc::new(LargeReadOutputTool {
             output_chars: budget.read_output_chars,
         }),
-    )
+    ))
     .await
     .expect("nonshrinking compaction run");
 
@@ -2177,79 +2185,55 @@ async fn nonshrinking_compaction_is_rejected_once_without_recompaction_loop() {
 }
 
 #[tokio::test]
-async fn model_emitted_source_records_are_rejected_without_repair_or_commit() {
+async fn model_emitted_source_records_are_never_saved_or_used_as_summary_input() {
     let mut config = ResolvedConfig::default();
     config.model.context_window = 68_000;
-    config.model.max_output_tokens = 512;
-    config.session.overflow_margin_tokens = 128;
-    let budget = compaction_fixture_budget(&config, &["large-read"], false).await;
+    let fake = "Plausible notes.\n<<<SOURCE_RECORDS_BEGIN>>>\n{}\n<<<SOURCE_RECORDS_END>>>";
+    let mut steps = vec![
+        scripted_read_call("previous"),
+        scripted_read_call_with_total("latest", 65_000),
+    ];
+    for text in [fake, VALID_COMPACTION_CHECKPOINT, "Completed."] {
+        steps.push(ScriptedResponse {
+            events: vec![LlmEvent::TextDelta(text.into())],
+            finish_reason: FinishReason::Stop,
+        });
+    }
     let run = run_scripted_with_control_and_tool(
         config,
-        vec![
-            ScriptedResponse {
-                events: vec![
-                    LlmEvent::ToolCallStart {
-                        call_id: "large-read".to_string(),
-                        tool_name: "read".to_string(),
-                    },
-                    LlmEvent::ToolCallArgsDelta {
-                        call_id: "large-read".to_string(),
-                        delta: "{}".to_string(),
-                    },
-                ],
-                finish_reason: FinishReason::ToolCall,
-            },
-            ScriptedResponse {
-                events: vec![LlmEvent::TextDelta(
-                    "Plausible notes.\n<<<SOURCE_RECORDS_BEGIN>>>\n{}\n<<<SOURCE_RECORDS_END>>>"
-                        .to_string(),
-                )],
-                finish_reason: FinishReason::Stop,
-            },
-            ScriptedResponse {
-                events: vec![LlmEvent::TextDelta(
-                    "Finished without accepting model-emitted source records.".to_string(),
-                )],
-                finish_reason: FinishReason::Stop,
-            },
-        ],
+        steps,
         RunControl::new(),
         Arc::new(LargeReadOutputTool {
-            output_chars: budget.read_output_chars,
+            output_chars: 40_000,
         }),
     )
     .await
-    .expect("model-emitted source records run");
-
-    budget.assert_rejection_band(run.requests.last().expect("normal continuation"));
-
-    run.summary
-        .expect("the turn can continue below the hard context boundary");
+    .unwrap();
+    assert_eq!(run.summary.unwrap().status(), SessionStatus::Completed);
+    assert_eq!(run.requests.len(), 5);
     assert_eq!(
-        run.requests.len(),
-        3,
-        "validation must not add a repair request"
+        run.compaction_diagnostics[0].outcome,
+        CompactionDiagnosticOutcome::InvalidCheckpoint
     );
-    assert!(run.events.iter().any(|event| matches!(
-        event,
-        RunEvent::RecoverableRuntimeFeedback { feedback, .. }
-            if feedback.severity == crate::session::DurableFeedbackSeverity::Warning
-                && feedback.category == crate::session::DurableFeedbackCategory::Context
-                && feedback.public_message.contains("continued with the existing history")
-    )));
+    assert_eq!(
+        run.compaction_diagnostics[1].outcome,
+        CompactionDiagnosticOutcome::Committed
+    );
+    assert_eq!(
+        serde_json::to_value(&run.requests[2].messages).unwrap(),
+        serde_json::to_value(&run.requests[3].messages).unwrap()
+    );
+    let history = run
+        .store
+        .protocol_event_store()
+        .list_history_items_for_session(run.session_id)
+        .unwrap();
     assert!(
-        !run.events
-            .iter()
-            .any(|event| matches!(event, RunEvent::CompactionCompleted { .. }))
+        !serde_json::to_string(&history)
+            .unwrap()
+            .contains("Plausible notes.")
     );
-    assert!(
-        run.store
-            .protocol_event_store()
-            .list_history_items_for_session(run.session_id)
-            .expect("canonical history")
-            .into_iter()
-            .all(|item| !matches!(item.payload, HistoryItemPayload::Compaction { .. }))
-    );
+    assert!(history.iter().any(|i|matches!(&i.payload,HistoryItemPayload::Compaction{summary,..} if summary.contains(VALID_COMPACTION_CHECKPOINT))));
 }
 
 #[tokio::test]
@@ -2270,7 +2254,7 @@ async fn compaction_retries_context_overflow_with_smaller_aligned_unit_prefix() 
             reasoning_tokens: None,
         }),
     });
-    let run = run_scripted_internal_with_pending_steers(
+    let run = original_source(run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("overflow-read-oldest")),
@@ -2298,7 +2282,7 @@ async fn compaction_retries_context_overflow_with_smaller_aligned_unit_prefix() 
             output_chars: 30_000,
         })),
         false,
-    )
+    ))
     .await
     .expect("scripted context-overflow retry run");
 
@@ -2371,7 +2355,7 @@ async fn reasoning_only_compaction_retries_one_gap_safe_aligned_unit_prefix() {
             reasoning_tokens: None,
         }),
     });
-    let run = run_scripted_internal_with_pending_steers(
+    let run = original_source(run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("reasoning-read-oldest")),
@@ -2405,7 +2389,7 @@ async fn reasoning_only_compaction_retries_one_gap_safe_aligned_unit_prefix() {
             output_chars: budget.read_output_chars,
         })),
         false,
-    )
+    ))
     .await
     .expect("scripted reasoning-only compaction retry run");
 
@@ -2511,7 +2495,7 @@ async fn reasoning_retry_rejects_actual_summary_that_exceeds_gap_safe_projection
             reasoning_tokens: None,
         }),
     });
-    let run = run_scripted_internal_with_pending_steers(
+    let run = original_source(run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("actual-summary-read-oldest")),
@@ -2547,7 +2531,7 @@ async fn reasoning_retry_rejects_actual_summary_that_exceeds_gap_safe_projection
             output_chars: budget.read_output_chars,
         })),
         false,
-    )
+    ))
     .await
     .expect("scripted actual-summary gate run");
 
@@ -2650,7 +2634,7 @@ async fn successful_initial_compaction_prompt_gap_reaches_commit_gate() {
             reasoning_tokens: None,
         }),
     });
-    let run = run_scripted_with_control_and_tool(
+    let run = original_source(run_scripted_with_control_and_tool(
         config,
         vec![
             scripted_read_call("success-gap-read-oldest"),
@@ -2679,7 +2663,7 @@ async fn successful_initial_compaction_prompt_gap_reaches_commit_gate() {
         Arc::new(LargeReadOutputTool {
             output_chars: 70_000,
         }),
-    )
+    ))
     .await
     .expect("scripted successful-compaction gap run");
 
@@ -2744,7 +2728,7 @@ async fn successful_overflow_retry_prompt_gap_reaches_commit_gate() {
             reasoning_tokens: None,
         }),
     });
-    let run = run_scripted_internal_with_pending_steers(
+    let run = original_source(run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("overflow-success-gap-read-oldest")),
@@ -2783,7 +2767,7 @@ async fn successful_overflow_retry_prompt_gap_reaches_commit_gate() {
             output_chars: 30_000,
         })),
         false,
-    )
+    ))
     .await
     .expect("scripted successful overflow-retry gap run");
 
@@ -2838,7 +2822,7 @@ async fn compaction_accounts_incomplete_response_usage_before_returning_error() 
         reasoning_tokens: Some(17),
     };
     let budget = compaction_fixture_budget(&config, &["incomplete-compaction-read"], true).await;
-    let run = run_scripted_internal_with_pending_steers(
+    let run = original_source(run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call_with_total(
@@ -2861,7 +2845,7 @@ async fn compaction_accounts_incomplete_response_usage_before_returning_error() 
             output_chars: budget.read_output_chars,
         })),
         false,
-    )
+    ))
     .await
     .expect("scripted incomplete compaction run");
 
@@ -2908,7 +2892,8 @@ async fn compaction_retries_the_same_request_without_executing_summary_tool_call
     let run = run_scripted_with_control_and_tool(
         config,
         vec![
-            scripted_read_call_with_total("original-read", budget.hard_continuation_total_tokens),
+            scripted_read_call("older"),
+            scripted_read_call_with_total("original-read", budget.hard_limit),
             scripted_read_call("never-execute"),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(VALID_COMPACTION_CHECKPOINT.into())],
@@ -2921,16 +2906,16 @@ async fn compaction_retries_the_same_request_without_executing_summary_tool_call
         ],
         RunControl::new(),
         Arc::new(LargeReadOutputTool {
-            output_chars: budget.read_output_chars,
+            output_chars: 40_000,
         }),
     )
     .await
     .expect("compaction run");
     run.summary
         .expect("a valid retry resumes the original turn");
-    assert_eq!(run.requests.len(), 4);
-    let first = &run.requests[1];
-    let retry = &run.requests[2];
+    assert_eq!(run.requests.len(), 5);
+    let first = &run.requests[2];
+    let retry = &run.requests[3];
     assert!(first.tools.is_empty() && retry.tools.is_empty());
     assert_eq!(first.system_prompt, retry.system_prompt);
     assert_eq!(
@@ -2942,7 +2927,7 @@ async fn compaction_retries_the_same_request_without_executing_summary_tool_call
             .iter()
             .filter(|e| matches!(e, RunEvent::ToolCallCompleted { .. }))
             .count(),
-        1
+        2
     );
     assert_eq!(
         run.events
@@ -2984,9 +2969,10 @@ async fn user_stop_during_compaction_retry_cancels_the_turn_even_at_the_hard_lim
     let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
+            ScriptedOutcome::Response(scripted_read_call("older")),
             ScriptedOutcome::Response(scripted_read_call_with_total(
                 "original-read",
-                budget.hard_continuation_total_tokens,
+                budget.hard_limit,
             )),
             ScriptedOutcome::Response(scripted_read_call("never-execute")),
             ScriptedOutcome::UserStop(control.clone()),
@@ -2996,14 +2982,14 @@ async fn user_stop_during_compaction_retry_cancels_the_turn_even_at_the_hard_lim
         crate::cli::ReviewDecision::Approved,
         control,
         Some(Arc::new(LargeReadOutputTool {
-            output_chars: budget.read_output_chars,
+            output_chars: 40_000,
         })),
         false,
     )
     .await
     .expect("interrupted compaction");
     assert_eq!(run.summary.unwrap().status(), SessionStatus::Cancelled);
-    assert_eq!(run.requests.len(), 3);
+    assert_eq!(run.requests.len(), 4);
     assert_eq!(
         run.compaction_diagnostics
             .iter()
@@ -3022,7 +3008,7 @@ async fn user_stop_during_compaction_retry_cancels_the_turn_even_at_the_hard_lim
 }
 
 #[tokio::test]
-async fn rejected_compaction_stops_after_three_retries_and_preserves_terminal_telemetry() {
+async fn rejected_compaction_continues_after_three_retries_with_attempt_telemetry() {
     let empty_usage = TokenUsage {
         prompt_tokens: 21,
         completion_tokens: 4,
@@ -3067,7 +3053,7 @@ async fn rejected_compaction_stops_after_three_retries_and_preserves_terminal_te
         ),
     ];
 
-    for (label, compaction_response, expected_error, expected_usage) in cases {
+    for (label, compaction_response, _expected_error, expected_usage) in cases {
         let mut config = ResolvedConfig::default();
         config.model.context_window = 68_000;
         config.model.max_output_tokens = 512;
@@ -3077,15 +3063,20 @@ async fn rejected_compaction_stops_after_three_retries_and_preserves_terminal_te
         let run = run_scripted_with_control_and_tool(
             config,
             vec![
-                scripted_read_call_with_total(&call_id, budget.hard_continuation_total_tokens),
+                scripted_read_call("earlier"),
+                scripted_read_call_with_total(&call_id, budget.hard_limit),
                 compaction_response.clone(),
                 compaction_response.clone(),
                 compaction_response.clone(),
                 compaction_response,
+                ScriptedResponse {
+                    events: vec![LlmEvent::TextDelta("continued".into())],
+                    finish_reason: FinishReason::Stop,
+                },
             ],
             RunControl::new(),
             Arc::new(LargeReadOutputTool {
-                output_chars: budget.read_output_chars,
+                output_chars: 40_000,
             }),
         )
         .await
@@ -3106,137 +3097,185 @@ async fn rejected_compaction_stops_after_three_retries_and_preserves_terminal_te
             );
         }
 
-        assert!(
-            run.summary
-                .expect_err("hard-limit compaction rejection must fail the turn")
-                .to_string()
-                .contains(expected_error),
-            "{label} rejection"
-        );
-        assert_eq!(run.requests.len(), 5, "{label} request count");
-        let terminal = run
-            .store
-            .protocol_event_store()
-            .list_runtime_events_for_session(run.session_id)
-            .expect("runtime events")
-            .into_iter()
-            .rev()
-            .find_map(|event| match event.msg {
-                crate::protocol::RuntimeEventMsg::TurnTerminal { terminal } => Some(*terminal),
-                _ => None,
-            })
-            .expect("canonical failure terminal");
-        assert_eq!(terminal.final_response_id, None, "{label} final response");
+        assert_eq!(run.summary.unwrap().status(), SessionStatus::Completed);
+        assert_eq!(run.requests.len(), 7);
+        let next = &run.requests[6];
+        assert!(request_contains_model_call(next, &call_id));
+        assert!(!request_contains_model_call(next, "earlier"));
+        assert!(next.messages.iter().any(|m|matches!(m,ModelMessage::User{content} if content.contains(compaction::WITHOUT_SUMMARY)&&content.contains("read_history"))));
         assert_eq!(
-            terminal.metrics.token_usage,
-            Some(expected_usage),
-            "{label} terminal usage"
+            run.events
+                .iter()
+                .filter(|e| matches!(e, RunEvent::ToolCallCompleted { .. }))
+                .count(),
+            2
         );
     }
 }
 
 #[tokio::test]
 async fn reasoning_only_compaction_allows_at_most_one_aligned_retry() {
-    let mut config = ResolvedConfig::default();
-    config.model.context_window = 68_000;
-    config.model.max_output_tokens = 512;
-    config.session.overflow_margin_tokens = 128;
-    let budget = compaction_fixture_budget(
-        &config,
-        &["retry-limit-read-oldest", "retry-limit-read-newer"],
-        false,
-    )
-    .await;
-    let mut second_read = scripted_read_call("retry-limit-read-newer");
-    second_read.events.push(LlmEvent::Finished {
-        finish_reason: FinishReason::ToolCall,
-        usage: Some(TokenUsage {
-            prompt_tokens: budget.hard_continuation_total_tokens - 100,
-            completion_tokens: 100,
-            total_tokens: budget.hard_continuation_total_tokens,
-            reasoning_tokens: None,
-        }),
-    });
-    let first_usage = TokenUsage {
-        prompt_tokens: budget.saturated_prompt_tokens,
-        completion_tokens: 1_000,
-        total_tokens: budget.saturated_total_tokens,
-        reasoning_tokens: Some(1_000),
-    };
-    let second_usage = TokenUsage {
-        prompt_tokens: budget.saturated_total_tokens - 1_200,
-        completion_tokens: 1_200,
-        total_tokens: budget.saturated_total_tokens,
-        reasoning_tokens: Some(1_200),
-    };
-    let reasoning_only = |usage| ScriptedResponse {
-        events: vec![LlmEvent::Finished {
-            finish_reason: FinishReason::Stop,
-            usage: Some(usage),
-        }],
-        finish_reason: FinishReason::Stop,
-    };
-    let run = run_scripted_with_control_and_tool(
-        config,
-        vec![
-            scripted_read_call("retry-limit-read-oldest"),
-            second_read,
-            reasoning_only(first_usage),
-            reasoning_only(second_usage.clone()),
-        ],
-        RunControl::new(),
-        Arc::new(LargeReadOutputTool {
-            output_chars: budget.read_output_chars,
-        }),
-    )
-    .await
-    .expect("scripted bounded retry run");
+    assert_compaction_limit_fallback(CompactionDiagnosticOutcome::ReasoningOnlySaturation).await;
+}
 
-    let error = run
-        .summary
-        .expect_err("the second empty summary must fail closed");
-    assert!(
-        error
-            .to_string()
-            .contains("no smaller safe semantic-unit prefix was available")
-    );
-    assert_eq!(
-        run.requests.len(),
-        4,
-        "one initial compaction attempt and one aligned retry are the hard maximum"
-    );
-    assert!(
-        run.store
+#[tokio::test]
+async fn provider_context_overflow_without_a_smaller_safe_unit_preserves_history() {
+    assert_compaction_limit_fallback(CompactionDiagnosticOutcome::SourceContextOverflow).await;
+}
+
+#[tokio::test]
+async fn compaction_discards_length_limited_text_and_preserves_history() {
+    assert_compaction_limit_fallback(CompactionDiagnosticOutcome::InvalidFinish).await;
+}
+
+async fn assert_compaction_limit_fallback(outcome: CompactionDiagnosticOutcome) {
+    // Keep the last round outside the summary. One older round is indivisible,
+    // two older rounds admit exactly one strictly smaller retry.
+    for older in 1..=2 {
+        let mut config = ResolvedConfig::default();
+        config.model.context_window = 68_000;
+        let limit = crate::llm::model_policy::ModelPolicy::from_config(&config)
+            .effective_context_token_limit;
+        let mut steps = vec![ScriptedOutcome::Response(scripted_read_call("first"))];
+        if older == 2 {
+            steps.push(ScriptedOutcome::Response(scripted_read_call("second")));
+        }
+        steps.push(ScriptedOutcome::Response(scripted_read_call_with_total(
+            "kept", limit,
+        )));
+        for _ in 0..older {
+            steps.push(match outcome {
+                CompactionDiagnosticOutcome::SourceContextOverflow => {
+                    ScriptedOutcome::Error(LlmError::ProviderRejected {
+                        status: Some(400),
+                        code: Some("context_length_exceeded".into()),
+                        param: None,
+                        message: "maximum context length exceeded".into(),
+                    })
+                }
+                CompactionDiagnosticOutcome::ReasoningOnlySaturation => {
+                    ScriptedOutcome::Response(ScriptedResponse {
+                        events: vec![LlmEvent::Finished {
+                            finish_reason: FinishReason::Stop,
+                            usage: Some(TokenUsage {
+                                prompt_tokens: 5_000,
+                                completion_tokens: limit - 5_000,
+                                total_tokens: limit,
+                                reasoning_tokens: Some(limit - 5_000),
+                            }),
+                        }],
+                        finish_reason: FinishReason::Stop,
+                    })
+                }
+                CompactionDiagnosticOutcome::InvalidFinish => {
+                    ScriptedOutcome::Response(ScriptedResponse {
+                        events: vec![LlmEvent::TextDelta(format!(
+                            "{VALID_COMPACTION_CHECKPOINT}\npartial-do-not-keep"
+                        ))],
+                        finish_reason: FinishReason::Length,
+                    })
+                }
+                _ => unreachable!(),
+            });
+        }
+        steps.push(ScriptedOutcome::Response(ScriptedResponse {
+            events: vec![LlmEvent::TextDelta("continued".into())],
+            finish_reason: FinishReason::Stop,
+        }));
+        let run = run_scripted_internal_with_pending_steers(
+            config,
+            steps,
+            None,
+            vec![],
+            crate::cli::ReviewDecision::Approved,
+            RunControl::new(),
+            Some(Arc::new(LargeReadOutputTool {
+                output_chars: 40_000,
+            })),
+            false,
+        )
+        .await
+        .expect("scripted compaction run");
+        assert_eq!(run.summary.unwrap().status(), SessionStatus::Completed);
+        assert_eq!(run.requests.len(), older * 2 + 2);
+        assert_eq!(run.compaction_diagnostics.len(), older);
+        for (i, d) in run.compaction_diagnostics.iter().enumerate() {
+            assert_eq!(d.outcome, outcome);
+            assert_eq!(d.summary_retry, 0);
+            if outcome == CompactionDiagnosticOutcome::InvalidFinish {
+                assert_eq!(d.finish_reason, Some(FinishReason::Length));
+            }
+            let source = &run.requests[older + 1 + i];
+            assert!(source.tools.is_empty());
+            assert!(request_contains_model_call(source, "first"));
+            assert_eq!(
+                request_contains_model_call(source, "second"),
+                older == 2 && i == 0
+            );
+            assert!(!request_contains_model_call(source, "kept"));
+        }
+        let resumed = run.requests.last().unwrap();
+        assert!(request_contains_model_call(resumed, "kept"));
+        assert!(resumed.messages.iter().any(|m| matches!(
+            m, ModelMessage::Tool {call_id, result, ..} if call_id == "kept" && result.len() >= 40_000
+        )));
+        assert!(resumed.messages.iter().any(|m| matches!(
+            m, ModelMessage::User {content} if content.contains(compaction::WITHOUT_SUMMARY)
+        )));
+        let history = run
+            .store
             .protocol_event_store()
             .list_history_items_for_session(run.session_id)
-            .expect("canonical history")
+            .unwrap();
+        assert!(
+            !serde_json::to_string(&history)
+                .unwrap()
+                .contains("partial-do-not-keep")
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|x| matches!(x.payload, HistoryItemPayload::Compaction { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            run.events
+                .iter()
+                .filter(|e| matches!(e, RunEvent::ToolCallCompleted { .. }))
+                .count(),
+            older + 1
+        );
+        let terminal = run
+            .store
+            .protocol_event_store()
+            .list_runtime_events_for_session(run.session_id)
+            .unwrap()
             .into_iter()
-            .all(|item| !matches!(item.payload, HistoryItemPayload::Compaction { .. }))
-    );
-    let terminal = run
-        .store
-        .protocol_event_store()
-        .list_runtime_events_for_session(run.session_id)
-        .expect("runtime events")
-        .into_iter()
-        .rev()
-        .find_map(|event| match event.msg {
-            crate::protocol::RuntimeEventMsg::TurnTerminal { terminal } => Some(*terminal),
-            _ => None,
-        })
-        .expect("canonical failure terminal");
-    assert_eq!(terminal.final_response_id, None);
-    assert_eq!(terminal.metrics.token_usage, Some(second_usage));
-    let cumulative = terminal.metrics.cumulative_token_usage.unwrap();
-    assert_eq!(terminal.metrics.model_request_count, 4);
-    assert_eq!(cumulative.reported_request_count, 4);
-    assert_eq!(cumulative.reasoning_reported_request_count, 2);
-    assert_eq!(cumulative.reasoning_tokens, Some(2_200));
-    assert_eq!(
-        cumulative.total_tokens,
-        15 + u64::from(budget.hard_continuation_total_tokens)
-            + 2 * u64::from(budget.saturated_total_tokens),
-    );
+            .rev()
+            .find_map(|event| match event.msg {
+                crate::protocol::RuntimeEventMsg::TurnTerminal { terminal } => Some(*terminal),
+                _ => None,
+            })
+            .unwrap();
+        assert!(terminal.final_response_id.is_some());
+        assert_eq!(
+            terminal.metrics.model_request_count as usize,
+            run.requests.len()
+        );
+        if outcome == CompactionDiagnosticOutcome::ReasoningOnlySaturation {
+            let total = terminal.metrics.cumulative_token_usage.unwrap();
+            assert_eq!(total.reasoning_reported_request_count as usize, older);
+            assert_eq!(
+                total.reasoning_tokens,
+                Some(u64::from(limit - 5_000) * older as u64)
+            );
+            assert_eq!(
+                total.total_tokens,
+                (15 + u64::from(limit)) * (older + 1) as u64
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -3246,7 +3285,7 @@ async fn compaction_does_not_trim_or_retry_a_non_context_provider_failure() {
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["invalid-read"], false).await;
-    let run = run_scripted_internal_with_pending_steers(
+    let run = original_source(run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call_with_total(
@@ -3268,7 +3307,7 @@ async fn compaction_does_not_trim_or_retry_a_non_context_provider_failure() {
             output_chars: budget.read_output_chars,
         })),
         false,
-    )
+    ))
     .await
     .expect("scripted non-context failure run");
 
@@ -3376,7 +3415,7 @@ async fn recoverable_compaction_failure_retains_only_typed_private_diagnostics()
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["private-compaction-read"], false).await;
-    let run = run_scripted_internal_with_pending_steers(
+    let run = original_source(run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("private-compaction-read")),
@@ -3407,7 +3446,7 @@ async fn recoverable_compaction_failure_retains_only_typed_private_diagnostics()
             output_chars: budget.read_output_chars,
         })),
         false,
-    )
+    ))
     .await
     .expect("recoverable private compaction failure fixture");
     run.summary
@@ -3460,7 +3499,7 @@ async fn recoverable_compaction_failure_retains_only_typed_private_diagnostics()
 }
 
 #[tokio::test]
-async fn automatic_compaction_covers_latest_settled_work_in_one_snapshot() {
+async fn automatic_compaction_keeps_latest_settled_work_in_one_snapshot() {
     const CHECKPOINT: &str = VALID_COMPACTION_CHECKPOINT;
 
     let mut config = ResolvedConfig::default();
@@ -3511,7 +3550,7 @@ async fn automatic_compaction_covers_latest_settled_work_in_one_snapshot() {
     assert!(compact.tool_choice.is_none());
     assert!(!compact.parallel_tool_calls);
     assert!(request_contains_model_call(compact, "bounded-read-oldest"));
-    assert!(request_contains_model_call(compact, "bounded-read-newer"));
+    assert!(!request_contains_model_call(compact, "bounded-read-newer"));
     assert!(matches!(
         compact.messages.last(),
         Some(ModelMessage::User { content })
@@ -3522,7 +3561,7 @@ async fn automatic_compaction_covers_latest_settled_work_in_one_snapshot() {
         ModelMessage::User { content } if content.contains("[partial summary")
     )));
     assert!(!request_contains_model_call(resumed, "bounded-read-oldest"));
-    assert!(!request_contains_model_call(resumed, "bounded-read-newer"));
+    assert!(request_contains_model_call(resumed, "bounded-read-newer"));
     assert!(resumed.messages.iter().any(|message| {
         context_manager::is_semantic_compaction_message(message)
             && matches!(
@@ -3586,7 +3625,7 @@ async fn automatic_compaction_covers_latest_settled_work_in_one_snapshot() {
         assert!(replacement_item_ids.contains(&item_id));
     }
     for item_id in history_tool_unit_ids(&history, "bounded-read-newer") {
-        assert!(replacement_item_ids.contains(&item_id));
+        assert!(!replacement_item_ids.contains(&item_id));
     }
     assert!(run.events.iter().any(|event| matches!(
         event,
@@ -3602,7 +3641,7 @@ async fn cancelled_compaction_does_not_commit_a_partial_checkpoint() {
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["large-read"], false).await;
-    let run = run_scripted_with_control_and_tool(
+    let run = original_source(run_scripted_with_control_and_tool(
         config,
         vec![
             ScriptedResponse {
@@ -3633,7 +3672,7 @@ async fn cancelled_compaction_does_not_commit_a_partial_checkpoint() {
         Arc::new(LargeReadOutputTool {
             output_chars: budget.read_output_chars,
         }),
-    )
+    ))
     .await
     .expect("scripted cancelled compaction run");
 
@@ -5608,7 +5647,7 @@ async fn auto_review_keeps_generation_after_compaction_without_reading_user_text
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["guardian_compaction_read"], false).await;
-    let run = run_scripted_internal_with_prior_user(
+    let run = original_source(run_scripted_internal_with_prior_user(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("guardian_compaction_read")),
@@ -5641,7 +5680,7 @@ async fn auto_review_keeps_generation_after_compaction_without_reading_user_text
         false,
         Some(USER_SCOPE.to_string()),
         None,
-    )
+    ))
     .await
     .expect("scripted post-compaction Guardian context run");
     run.summary.expect("completed post-compaction run");
@@ -8001,84 +8040,6 @@ async fn canonical_steer_cursor_is_bounded_ordered_and_exactly_once_across_late_
 }
 
 #[tokio::test]
-async fn provider_context_overflow_without_a_smaller_safe_unit_preserves_history() {
-    let mut config = ResolvedConfig::default();
-    config.model.context_window = 131_072;
-    config.model.max_output_tokens = 512;
-    config.session.overflow_margin_tokens = 128;
-    let budget = compaction_fixture_budget(&config, &["overflow-read"], false).await;
-    let outcomes = vec![
-        ScriptedOutcome::Response(scripted_read_call_with_total(
-            "overflow-read",
-            budget.hard_continuation_total_tokens,
-        )),
-        ScriptedOutcome::Error(LlmError::ProviderRejected {
-            status: Some(400),
-            code: Some("context_length_exceeded".to_string()),
-            param: None,
-            message: "maximum context length exceeded".to_string(),
-        }),
-    ];
-    let run = run_scripted_internal_with_pending_steers(
-        config,
-        outcomes,
-        None,
-        Vec::new(),
-        crate::cli::ReviewDecision::Approved,
-        RunControl::new(),
-        Some(Arc::new(LargeReadOutputTool {
-            output_chars: budget.read_output_chars,
-        })),
-        false,
-    )
-    .await
-    .expect("run setup");
-    let error = run.summary.expect_err("overflow must fail");
-    let error_text = error.to_string();
-    let history = run
-        .store
-        .protocol_event_store()
-        .list_history_items_for_session(run.session_id)
-        .expect("history");
-
-    assert!(
-        error_text.contains("context_length_exceeded"),
-        "unexpected overflow error: {error_text}"
-    );
-    assert_eq!(
-        run.requests.len(),
-        2,
-        "an indivisible response/tool-output unit has no smaller safe aligned retry"
-    );
-    let compact = &run.requests[1];
-    assert!(matches!(
-        compact.messages.last(),
-        Some(ModelMessage::User { content })
-            if content == include_str!("../../assets/prompts/compaction.md").trim()
-    ));
-    assert!(request_contains_model_call(compact, "overflow-read"));
-    assert!(matches!(
-        &compact.messages[compact.messages.len() - 2],
-        ModelMessage::Tool { result, .. } if result.len() == budget.read_output_chars
-    ));
-    assert!(
-        !run.events
-            .iter()
-            .any(|event| matches!(event, RunEvent::CompactionCompleted { .. }))
-    );
-    assert!(
-        history
-            .iter()
-            .any(|item| matches!(item.payload, HistoryItemPayload::UserTurn { .. }))
-    );
-    assert!(
-        !history
-            .iter()
-            .any(|item| matches!(item.payload, HistoryItemPayload::Compaction { .. }))
-    );
-}
-
-#[tokio::test]
 async fn next_model_request_projects_current_permission_mode_without_rewriting_turn_config() {
     for (from, to) in [
         (AccessMode::AutoReview, AccessMode::FullAccess),
@@ -9557,7 +9518,10 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
         outcomes: Mutex::new(outcomes),
         requests: Arc::clone(&requests),
     });
-    let agent = AgentLoop::new(llm, registry, store.clone(), PromptBuilder, tool_services);
+    let mut agent = AgentLoop::new(llm, registry, store.clone(), PromptBuilder, tool_services);
+    if ORIGINAL_SOURCE.try_with(|_| ()).is_ok() {
+        agent.retain_recent = false;
+    }
     let agent = if let Some(shared_run) = shared_run {
         agent.with_shared_run(shared_run)
     } else {

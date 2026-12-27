@@ -4,10 +4,10 @@ mod compaction;
 pub mod context_manager;
 pub(crate) mod goal_steering;
 pub mod mode;
-mod model_compaction;
 mod turn_settlement;
 mod turn_tally;
 mod verification;
+mod work_progress;
 use turn_tally::TurnTally;
 pub mod shared;
 pub mod step_context;
@@ -84,19 +84,15 @@ struct CompactionPrefixProjection {
 }
 
 enum CompactionSummaryOutcome {
-    RejectedSummary(AgentError),
+    RejectedSummary,
     Summary {
         text: String,
         prompt_gap: u32,
         diagnostic: CompactionDiagnostic,
     },
-    ReasoningOnlySaturation {
-        usage: TokenUsage,
+    SourceLimit {
         local_request_tokens: u32,
-    },
-    SourceContextOverflow {
-        error: crate::error::LlmError,
-        local_request_tokens: u32,
+        prompt_gap: u32,
     },
 }
 
@@ -283,6 +279,8 @@ impl MailboxDeliveryPhase {
 
 #[derive(Clone)]
 pub struct AgentLoop {
+    retain_recent: bool,
+    report_progress: bool,
     llm: Arc<dyn LlmClient>,
     hub_route: Option<crate::hub::HubTurnRoute>,
     registry: ToolRegistry,
@@ -347,6 +345,11 @@ impl AgentLoop {
         tool_services: ToolServices,
     ) -> Self {
         Self {
+            // Development builds can isolate A and B without changing any saved setting.
+            retain_recent: !(cfg!(debug_assertions)
+                && std::env::var("MOYAI_DEV_DISABLE_RECENT_CONTEXT").as_deref() == Ok("1")),
+            report_progress: !(cfg!(debug_assertions)
+                && std::env::var("MOYAI_DEV_DISABLE_WORK_PROGRESS").as_deref() == Ok("1")),
             llm,
             hub_route: None,
             registry,
@@ -598,7 +601,7 @@ impl AgentLoop {
                     .model
                     .input_modalities
                     .contains(&crate::llm::model_policy::InputModality::Image);
-                let messages = request.context.model_messages(supports_images);
+                let mut messages = request.context.model_messages(supports_images);
 
                 if let Some(agent) = request.agent_context.as_ref() {
                     agent.set_activity(format!("Preparing model request {}", tally.model_request_count + 1));
@@ -626,7 +629,7 @@ impl AgentLoop {
                     compaction_exclusions.insert(item_id);
                     must_sample_without_compaction = true;
                 }
-                let compaction_request = if pre_turn_item_id.is_some() {
+                let mut compaction_request = if pre_turn_item_id.is_some() {
                     let prior_messages = request
                         .context
                         .model_messages_excluding(&compaction_exclusions, supports_images);
@@ -641,7 +644,7 @@ impl AgentLoop {
                 } else {
                     prepared_request.chat_request.clone()
                 };
-                let compaction_context_status = if pre_turn_item_id.is_some() {
+                let mut compaction_context_status = if pre_turn_item_id.is_some() {
                     ContextWindowTokenStatus::for_request(
                         &compaction_request,
                         overflow_margin_tokens,
@@ -656,15 +659,37 @@ impl AgentLoop {
                 };
                 let should_compact = !must_sample_without_compaction
                     || pre_turn_item_id.is_some();
-                let should_compact = should_compact
+                let mut should_compact = should_compact
                     && compaction_context_status.active_context_tokens
                         >= request.turn.policy.model.working_context_token_limit;
                 let compaction_suppressed_for_revision =
                     compaction_unavailable_at_revision.as_deref()
                         == Some(request.context.revision().as_str());
+                // There is no private continuation at turn entry.
+                if should_compact && !compaction_suppressed_for_revision && self.retain_recent
+                    && pre_turn_item_id.is_none() && request.context.discard_old_thoughts()
+                {
+                    let before = estimate_model_messages_tokens(&messages);
+                    messages = request.context.model_messages(supports_images);
+                    active_context_tokens.discount_removed_tokens(
+                        before, estimate_model_messages_tokens(&messages),
+                    );
+                    prepared_request = self.chat_request(
+                        &request, &step, &messages, &tool_plan, goal_snapshot.as_ref(),
+                    )?;
+                    if let Some(run) = &verification {
+                        run.prepare(&mut prepared_request.chat_request);
+                    }
+                    compaction_request = prepared_request.chat_request.clone();
+                    compaction_context_status = active_context_tokens.status_for_request(
+                        &request.context, &compaction_request, supports_images, overflow_margin_tokens,
+                    );
+                    should_compact = u64::from(compaction_context_status.active_context_tokens) * 100
+                        >= u64::from(request.turn.policy.model.working_context_token_limit) * 85;
+                }
                 if should_compact && !compaction_suppressed_for_revision {
                     match self
-                        .compact_context(
+                        .compact_history(
                             &mut request,
                             &compaction_request,
                             &step,
@@ -680,6 +705,9 @@ impl AgentLoop {
                     {
                         _ if request.run_control.is_cancelled() => continue 'model_round,
                         Ok(true) => {
+                            if self.retain_recent {
+                                request.context.clear_chat_continuations();
+                            }
                             active_context_tokens.reset_after_compaction();
                             compaction_unavailable_at_revision = None;
                             must_sample_without_compaction = true;
@@ -689,9 +717,6 @@ impl AgentLoop {
                                 can_drain_pending_input = !model_needs_follow_up;
                             }
                             continue;
-                        }
-                        Ok(false) if compaction_context_status.token_limit_reached => {
-                            return Err(context_limit_error(&compaction_context_status));
                         }
                         Ok(false) => {
                             compaction_unavailable_at_revision =
@@ -753,13 +778,29 @@ impl AgentLoop {
                         request.session.session.id,
                     )));
                 }
-                let model_compaction_source_item_ids = request.context.model_compaction_source_item_ids();
-                let context_status = active_context_tokens.status_for_request(
+                let mut context_status = active_context_tokens.status_for_request(
                     &request.context,
                     &prepared_request.chat_request,
                     supports_images,
                     overflow_margin_tokens,
                 );
+                if self.retain_recent && context_status.token_limit_reached {
+                    let excess = context_status.active_context_tokens
+                        .saturating_sub(context_status.full_context_window_limit).saturating_add(1);
+                    let before = estimate_model_messages_tokens(&prepared_request.chat_request.messages);
+                    if request.context.fit_latest_results(&mut prepared_request.chat_request.messages, excess) {
+                        let after = estimate_model_messages_tokens(&prepared_request.chat_request.messages);
+                        // The tool result is in the local suffix, outside the
+                        // provider baseline. Count its clipped projection once.
+                        context_status = ContextWindowTokenStatus::from_provider_usage(
+                            &prepared_request.chat_request,
+                            overflow_margin_tokens,
+                            context_status.active_context_tokens.saturating_sub(before.saturating_sub(after)),
+                            &[],
+                            0,
+                        );
+                    }
+                }
                 if context_status.token_limit_reached {
                     return Err(context_limit_error(&context_status));
                 }
@@ -1068,7 +1109,6 @@ impl AgentLoop {
                         }));
                     }
                 }
-                let mut model_compaction_summary = None;
                 let single_call = prepared_tool_calls.len()==1;
                 for call in prepared_tool_calls {
                     if request.run_control.is_cancelled() {
@@ -1109,13 +1149,6 @@ impl AgentLoop {
                             sink,
                         )
                         .await?;
-                    if call.tool == crate::tool::ToolName::CompactContext
-                        && matches!(&tool_output, ToolDispatchOutcome::Completed { .. })
-                    {
-                        model_compaction_summary = Some(
-                            crate::tool::compact_context::parse_summary(call.arguments.clone())?
-                        );
-                    }
                     record_tool_dispatch_failure(
                         &tool_output,
                         &call.call.tool_name,
@@ -1156,28 +1189,6 @@ impl AgentLoop {
                     };
                     ensure_admission_active(&self.store, &request).await?;
                     tally.change_count += tool_change_count;
-                }
-                if let Some(summary) = model_compaction_summary {
-                    loop {
-                        let refreshed = refresh_committed_context_page(
-                            &self.store, request.session.session.id, &mut request.context,
-                        )?;
-                        if !refreshed.has_more { break; }
-                    }
-                    let current_messages = request.context.model_messages(supports_images);
-                    let current_template = self.chat_request(
-                        &request, &step, &current_messages, &tool_plan, goal_snapshot.as_ref(),
-                    )?.chat_request;
-                    let current_status = active_context_tokens.status_for_request(
-                        &request.context, &current_template, supports_images, overflow_margin_tokens,
-                    );
-                    if self.apply_model_compaction(
-                        &mut request, &current_status, summary,
-                        model_compaction_source_item_ids, sink,
-                    ).await? {
-                        active_context_tokens.reset_after_compaction();
-                        compaction_unavailable_at_revision = None;
-                    }
                 }
                 can_drain_pending_input = true;
                 model_needs_follow_up = true;
@@ -1319,7 +1330,7 @@ impl AgentLoop {
         })
     }
 
-    async fn compact_context(
+    async fn compact_history(
         &self,
         request: &mut AgentRunRequest,
         request_template: &ChatRequest,
@@ -1333,19 +1344,37 @@ impl AgentLoop {
         sink: &mut dyn RunEventSink,
     ) -> Result<bool, AgentError> {
         let excluded_item_ids = excluded_item_id.into_iter().collect::<HashSet<_>>();
-        let units = request
+        let mut units = request
             .context
             .automatic_compaction_units_excluding(&excluded_item_ids);
-        if units.is_empty() {
-            return Ok(false);
-        }
         let supports_images = request
             .turn
             .policy
             .model
             .input_modalities
             .contains(&crate::llm::model_policy::InputModality::Image);
+        let preferred = if self.retain_recent {
+            let (preferred, end) = request.context.recent_boundary(
+                &units,
+                request.turn.policy.model.context_window,
+                supports_images,
+            );
+            units.truncate(end);
+            preferred
+        } else {
+            units.len()
+        };
+        if units.is_empty() {
+            return Ok(false);
+        }
+        let progress = if self.report_progress {
+            work_progress::snapshot(&self.store, request)?
+        } else {
+            String::new()
+        };
         let selection = self.compaction_unit_selection(
+            preferred,
+            &progress,
             request,
             request_template,
             step,
@@ -1362,24 +1391,29 @@ impl AgentLoop {
         let mut summary_retry = 0;
         let mut retry_available = true;
         let mut required_prompt_gap = 0;
-        let (
-            selected_item_ids,
-            preserved_user_messages,
-            summary,
-            required_prompt_gap,
-            mut diagnostic,
-        ) = loop {
+        let (text, mut diagnostic) = loop {
             if request.run_control.is_cancelled() {
                 return Ok(false);
             }
-            let selected_item_ids = flatten_compaction_unit_prefix(&units, selected_unit_count);
-            if selected_item_ids.is_empty() {
+            if selected_unit_count == 0 {
+                // An indivisible source (e.g. yesterday's large tool result)
+                // cannot be submitted to the summarizer even once.
+                if self.retain_recent
+                    && request
+                        .context
+                        .model_messages_for_items(&units[0], supports_images)
+                        .iter()
+                        .any(|m| matches!(m, ModelMessage::Tool { .. }))
+                {
+                    break (None, None);
+                }
                 return Ok(false);
             }
-            let preserved_user_messages = bounded_compaction_user_messages(
+            let selected_item_ids = flatten_compaction_unit_prefix(&units, selected_unit_count);
+            let replaced_tokens = estimate_model_messages_tokens(
                 &request
                     .context
-                    .compaction_user_messages_for_items(&selected_item_ids),
+                    .model_messages_for_items(&selected_item_ids, supports_images),
             );
             let compaction_source_messages = request.context.compaction_source_messages_for_items(
                 &selected_item_ids,
@@ -1393,6 +1427,7 @@ impl AgentLoop {
                 .summarize_compaction_history(
                     request,
                     &compaction_source_template,
+                    replaced_tokens,
                     summary_retry,
                     model_request_count,
                     latest_usage,
@@ -1401,9 +1436,9 @@ impl AgentLoop {
                 )
                 .await?
             {
-                CompactionSummaryOutcome::RejectedSummary(error) => {
+                CompactionSummaryOutcome::RejectedSummary => {
                     if summary_retry >= MAX_SUMMARY_RETRIES {
-                        return Err(error);
+                        break (None, None);
                     }
                     summary_retry += 1;
                 }
@@ -1413,83 +1448,35 @@ impl AgentLoop {
                     diagnostic,
                 } => {
                     required_prompt_gap = required_prompt_gap.max(prompt_gap);
-                    let text = request
-                        .context
-                        .checkpoint_with_source_records(&text, &selected_item_ids)
-                        .map_err(|error| {
-                            AgentError::Message(format!(
-                                "semantic compaction source records could not be preserved: {error}; canonical history was left unchanged"
-                            ))
-                        })?;
-                    break (
-                        selected_item_ids,
-                        preserved_user_messages,
-                        text,
+                    break (Some(text), Some(diagnostic));
+                }
+                CompactionSummaryOutcome::SourceLimit {
+                    local_request_tokens,
+                    prompt_gap,
+                } => {
+                    // All size failures share one smaller, complete prefix.
+                    // No truncated text or tool call enters the checkpoint.
+                    required_prompt_gap = required_prompt_gap.max(prompt_gap);
+                    if !retry_available {
+                        break (None, None);
+                    }
+                    let Some(retry_count) = self.compaction_retry_unit_count(
+                        request,
+                        request_template,
+                        step,
+                        tool_plan,
+                        goal,
+                        &units,
+                        &excluded_item_ids,
+                        supports_images,
+                        selected_unit_count,
+                        local_request_tokens,
                         required_prompt_gap,
-                        diagnostic,
-                    );
-                }
-                CompactionSummaryOutcome::ReasoningOnlySaturation {
-                    usage,
-                    local_request_tokens,
-                } => {
-                    let observed_prompt_gap =
-                        provider_prompt_gap(Some(&usage), local_request_tokens);
-                    if !retry_available {
-                        return Err(reasoning_only_compaction_error(
-                            &usage,
-                            request.turn.policy.model.effective_context_token_limit,
-                            observed_prompt_gap,
-                        ));
-                    }
-                    retry_available = false;
-                    let Some(retry_count) = self.compaction_retry_unit_count(
-                        request,
-                        request_template,
-                        step,
-                        tool_plan,
-                        goal,
-                        &units,
-                        &excluded_item_ids,
-                        supports_images,
-                        selected_unit_count,
-                        local_request_tokens,
-                        observed_prompt_gap,
                     )?
                     else {
-                        return Err(reasoning_only_compaction_error(
-                            &usage,
-                            request.turn.policy.model.effective_context_token_limit,
-                            observed_prompt_gap,
-                        ));
+                        break (None, None);
                     };
-                    required_prompt_gap = observed_prompt_gap;
-                    selected_unit_count = retry_count;
-                }
-                CompactionSummaryOutcome::SourceContextOverflow {
-                    error,
-                    local_request_tokens,
-                } => {
-                    if !retry_available {
-                        return Err(AgentError::Llm(error));
-                    }
                     retry_available = false;
-                    let Some(retry_count) = self.compaction_retry_unit_count(
-                        request,
-                        request_template,
-                        step,
-                        tool_plan,
-                        goal,
-                        &units,
-                        &excluded_item_ids,
-                        supports_images,
-                        selected_unit_count,
-                        local_request_tokens,
-                        0,
-                    )?
-                    else {
-                        return Err(AgentError::Llm(error));
-                    };
                     selected_unit_count = retry_count;
                 }
             }
@@ -1499,33 +1486,77 @@ impl AgentLoop {
                 .context
                 .model_messages_excluding(&excluded_item_ids, supports_images),
         );
-        let after_context_tokens =
-            estimate_model_messages_tokens(&request.context.model_messages_after_compaction(
-                request.session.session.id,
-                request.turn_id(),
-                preserved_user_messages.clone(),
-                summary.clone(),
-                selected_item_ids.clone(),
-                &excluded_item_ids,
-                supports_images,
-            ));
         let before_request_tokens =
             ContextWindowTokenStatus::for_request(request_template, 0).active_context_tokens;
-        let (checkpoint_budget, usable) = compaction_checkpoint_budget(
-            before_context_tokens,
-            after_context_tokens,
-            before_request_tokens,
-            required_prompt_gap,
-            request.turn.policy.model.working_context_token_limit,
-        );
-        diagnostic.checkpoint_budget = Some(checkpoint_budget);
-        if !usable {
-            diagnostic.outcome = CompactionDiagnosticOutcome::CheckpointRejected;
-            sink.record_compaction_diagnostic(&diagnostic);
-            // The caller keeps the original history and suppresses another
-            // attempt at this revision. A hard-boundary request cannot continue.
+        let model = &request.turn.policy.model;
+        // Without generated text the last, possibly reduced, source size
+        // need not force extra old rounds back into the resumed request.
+        let mut count = if text.is_none() {
+            preferred.max(1).max(selected_unit_count)
+        } else {
+            selected_unit_count
+        };
+        let mut body = text.as_deref();
+        let (selected_item_ids, preserved_user_messages, summary) = loop {
+            if request.run_control.is_cancelled() {
+                return Ok(false);
+            }
+            let ids = flatten_compaction_unit_prefix(&units, count);
+            let users = bounded_compaction_user_messages(
+                &request.context.compaction_user_messages_for_items(&ids),
+            );
+            let mut summary = request
+                .context
+                .checkpoint_with_source_records(body.unwrap_or(compaction::WITHOUT_SUMMARY), &ids)
+                .map_err(AgentError::Message)?;
+            summary.push_str(&progress);
+            let after =
+                estimate_model_messages_tokens(&request.context.model_messages_after_compaction(
+                    request.session.session.id,
+                    request.turn_id(),
+                    users.clone(),
+                    summary.clone(),
+                    ids.clone(),
+                    &excluded_item_ids,
+                    supports_images,
+                ));
+            let (budget, usable) = compaction_checkpoint_budget(
+                before_context_tokens,
+                after,
+                before_request_tokens,
+                required_prompt_gap,
+                model.working_context_token_limit,
+            );
+            let fits = budget.provider_adjusted_projected_request_tokens
+                < model.effective_context_token_limit;
+            if let Some(d) = diagnostic.as_mut() {
+                d.checkpoint_budget = Some(budget);
+            }
+            if usable
+                || (body.is_none()
+                    && after < before_context_tokens
+                    && (fits || count == units.len()))
+            {
+                break (ids, users, summary);
+            }
+            if let Some(mut d) = diagnostic.take() {
+                d.outcome = CompactionDiagnosticOutcome::CheckpointRejected;
+                sink.record_compaction_diagnostic(&d);
+            }
+            // A summary must never claim to cover units it did not see.
+            if body.is_none() && count < units.len() {
+                count += 1;
+                continue;
+            }
+            if self.retain_recent
+                && body.is_some()
+                && before_request_tokens >= model.effective_context_token_limit
+            {
+                body = None;
+                continue;
+            }
             return Ok(false);
-        }
+        };
         let event = RunEvent::CompactionCompleted {
             layout: crate::protocol::CompactionLayout::UserAnchoredCheckpoint,
             clm_checkpoint: None,
@@ -1547,12 +1578,16 @@ impl AgentLoop {
             )
             .await
         {
-            diagnostic.outcome = CompactionDiagnosticOutcome::CommitFailed;
-            sink.record_compaction_diagnostic(&diagnostic);
+            if let Some(mut d) = diagnostic {
+                d.outcome = CompactionDiagnosticOutcome::CommitFailed;
+                sink.record_compaction_diagnostic(&d);
+            }
             return Err(error.into());
         }
-        diagnostic.outcome = CompactionDiagnosticOutcome::Committed;
-        sink.record_compaction_diagnostic(&diagnostic);
+        if let Some(mut d) = diagnostic {
+            d.outcome = CompactionDiagnosticOutcome::Committed;
+            sink.record_compaction_diagnostic(&d);
+        }
         // Canonical compaction is committed by the repository transaction above. A failed
         // publisher/UI projection cannot revoke it; the next loop iteration reloads the durable
         // append through ContextManager.
@@ -1569,6 +1604,8 @@ impl AgentLoop {
     #[allow(clippy::too_many_arguments)]
     fn compaction_unit_selection(
         &self,
+        preferred: usize,
+        progress: &str,
         request: &AgentRunRequest,
         request_template: &ChatRequest,
         step: &step_context::StepContext,
@@ -1588,7 +1625,7 @@ impl AgentLoop {
         );
         let before_request_tokens =
             ContextWindowTokenStatus::for_request(request_template, 0).active_context_tokens;
-        let checkpoint_reserve = "x".repeat(COMPACTION_CHECKPOINT_RESERVE_TOKENS * 4);
+        let checkpoint_reserve = "x".repeat(COMPACTION_CHECKPOINT_RESERVE_TOKENS * 4) + progress;
         let actual_source_limit = request
             .turn
             .policy
@@ -1617,7 +1654,7 @@ impl AgentLoop {
             Ok(projection)
         };
         let mut initial_count = compaction_prefix_count(
-            units.len(),
+            preferred.max(1),
             source_limit.min(actual_source_limit),
             actual_source_limit,
             &mut |unit_count| {
@@ -1814,48 +1851,15 @@ impl AgentLoop {
         &self,
         request: &AgentRunRequest,
         request_template: &ChatRequest,
+        replaced_tokens: u32,
         summary_retry: u8,
         model_request_count: &mut usize,
         latest_usage: &mut Option<TokenUsage>,
         cumulative_token_usage: &mut crate::session::CumulativeTokenUsage,
         sink: &mut dyn RunEventSink,
     ) -> Result<CompactionSummaryOutcome, AgentError> {
-        let compaction_request =
+        let mut compaction_request =
             compaction_request_with_messages(request_template, request_template.messages.clone());
-        let local_request_tokens =
-            ContextWindowTokenStatus::for_request(&compaction_request, 0).active_context_tokens;
-        match self
-            .run_compaction_request(
-                request,
-                compaction_request,
-                summary_retry,
-                model_request_count,
-                latest_usage,
-                cumulative_token_usage,
-                sink,
-            )
-            .await
-        {
-            Err(AgentError::Llm(error)) if error.is_context_window_exceeded() => {
-                Ok(CompactionSummaryOutcome::SourceContextOverflow {
-                    error,
-                    local_request_tokens,
-                })
-            }
-            outcome => outcome,
-        }
-    }
-
-    async fn run_compaction_request(
-        &self,
-        request: &AgentRunRequest,
-        mut compaction_request: ChatRequest,
-        summary_retry: u8,
-        model_request_count: &mut usize,
-        latest_usage: &mut Option<TokenUsage>,
-        cumulative_token_usage: &mut crate::session::CumulativeTokenUsage,
-        sink: &mut dyn RunEventSink,
-    ) -> Result<CompactionSummaryOutcome, AgentError> {
         let response_id = ModelResponseId::new();
         let local_request_tokens =
             ContextWindowTokenStatus::for_request(&compaction_request, 0).active_context_tokens;
@@ -1973,6 +1977,12 @@ impl AgentLoop {
                             .await?;
                     }
                 }
+                if error.is_context_window_exceeded() {
+                    return Ok(CompactionSummaryOutcome::SourceLimit {
+                        local_request_tokens,
+                        prompt_gap: 0,
+                    });
+                }
                 return Err(error.into());
             }
         };
@@ -2010,16 +2020,18 @@ impl AgentLoop {
         ) {
             diagnostic.outcome = CompactionDiagnosticOutcome::InvalidFinish;
             sink.record_compaction_diagnostic(&diagnostic);
+            if response.finish_reason == FinishReason::Length {
+                return Ok(CompactionSummaryOutcome::SourceLimit {
+                    local_request_tokens,
+                    prompt_gap: provider_prompt_gap(response.usage.as_ref(), local_request_tokens),
+                });
+            }
             return Err(error);
         }
         if !collector.tool_calls.is_empty() {
             diagnostic.outcome = CompactionDiagnosticOutcome::UnexpectedToolCalls;
             sink.record_compaction_diagnostic(&diagnostic);
-            return Ok(CompactionSummaryOutcome::RejectedSummary(
-                AgentError::Message(
-                    "semantic compaction returned tool calls instead of a summary".to_string(),
-                ),
-            ));
+            return Ok(CompactionSummaryOutcome::RejectedSummary);
         }
         let summary = collector.text.trim().to_string();
         if summary.is_empty() {
@@ -2028,25 +2040,19 @@ impl AgentLoop {
             {
                 diagnostic.outcome = CompactionDiagnosticOutcome::ReasoningOnlySaturation;
                 sink.record_compaction_diagnostic(&diagnostic);
-                return Ok(CompactionSummaryOutcome::ReasoningOnlySaturation {
-                    usage,
+                return Ok(CompactionSummaryOutcome::SourceLimit {
                     local_request_tokens,
+                    prompt_gap: provider_prompt_gap(Some(&usage), local_request_tokens),
                 });
             }
             diagnostic.outcome = CompactionDiagnosticOutcome::EmptySummary;
             sink.record_compaction_diagnostic(&diagnostic);
-            return Ok(CompactionSummaryOutcome::RejectedSummary(
-                AgentError::Message("semantic compaction returned an empty summary".to_string()),
-            ));
+            return Ok(CompactionSummaryOutcome::RejectedSummary);
         }
-        if let Err(error) = compaction::validate_checkpoint_body(&summary) {
+        if !compaction::usable_summary(&summary, replaced_tokens) {
             diagnostic.outcome = CompactionDiagnosticOutcome::InvalidCheckpoint;
             sink.record_compaction_diagnostic(&diagnostic);
-            return Ok(CompactionSummaryOutcome::RejectedSummary(
-                AgentError::Message(format!(
-                    "semantic compaction checkpoint failed validation: {error}; canonical history was left unchanged"
-                )),
-            ));
+            return Ok(CompactionSummaryOutcome::RejectedSummary);
         }
         Ok(CompactionSummaryOutcome::Summary {
             text: summary,
@@ -2889,22 +2895,6 @@ fn reasoning_only_saturated_usage(
         && usage.reasoning_tokens == Some(usage.completion_tokens)
         && usage.total_tokens >= effective_context_limit)
         .then(|| usage.clone())
-}
-
-fn reasoning_only_compaction_error(
-    usage: &TokenUsage,
-    effective_context_limit: u32,
-    observed_prompt_gap: u32,
-) -> AgentError {
-    AgentError::Message(format!(
-        "semantic compaction returned an empty summary after host-owned reasoning consumed the entire completion near the context limit (prompt {}, completion {}, reasoning {}, total {}, effective input limit {}, observed provider/local prompt gap {}); no smaller safe semantic-unit prefix was available and canonical history was left unchanged",
-        usage.prompt_tokens,
-        usage.completion_tokens,
-        usage.reasoning_tokens.unwrap_or_default(),
-        usage.total_tokens,
-        effective_context_limit,
-        observed_prompt_gap,
-    ))
 }
 
 fn compaction_request_with_messages(

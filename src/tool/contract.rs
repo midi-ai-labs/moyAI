@@ -132,7 +132,9 @@ pub enum ToolName {
     SharedSaveArtifact,
     SharedPublishArtifact,
     UpdatePlan,
-    CompactContext,
+    // Read old typed session events. No registry or execution route.
+    #[serde(rename = "compact_context")]
+    LegacyCompactContext,
     GetGoal,
     CreateGoal,
     UpdateGoal,
@@ -185,7 +187,7 @@ impl std::fmt::Display for ToolName {
             ToolName::SharedSaveArtifact => "shared_save_artifact",
             ToolName::SharedPublishArtifact => "shared_publish_artifact",
             ToolName::UpdatePlan => "update_plan",
-            ToolName::CompactContext => "compact_context",
+            ToolName::LegacyCompactContext => "compact_context",
             ToolName::GetGoal => "get_goal",
             ToolName::CreateGoal => "create_goal",
             ToolName::UpdateGoal => "update_goal",
@@ -241,7 +243,7 @@ impl ToolName {
             "shared_save_artifact" => Self::SharedSaveArtifact,
             "shared_publish_artifact" => Self::SharedPublishArtifact,
             "update_plan" => Self::UpdatePlan,
-            "compact_context" => Self::CompactContext,
+            "compact_context" => Self::LegacyCompactContext,
             "get_goal" => Self::GetGoal,
             "create_goal" => Self::CreateGoal,
             "update_goal" => Self::UpdateGoal,
@@ -287,16 +289,22 @@ mod tests {
     }
 
     #[test]
-    fn compact_context_has_one_canonical_tool_name() {
-        assert_eq!(ToolName::CompactContext.to_string(), "compact_context");
-        assert_eq!(ToolName::parse("compact_context"), ToolName::CompactContext);
+    fn retired_compaction_name_round_trips_in_old_session_events() {
         assert_eq!(
-            serde_json::to_string(&ToolName::CompactContext).unwrap(),
+            ToolName::LegacyCompactContext.to_string(),
+            "compact_context"
+        );
+        assert_eq!(
+            ToolName::parse("compact_context"),
+            ToolName::LegacyCompactContext
+        );
+        assert_eq!(
+            serde_json::to_string(&ToolName::LegacyCompactContext).unwrap(),
             "\"compact_context\""
         );
         assert_eq!(
             serde_json::from_str::<ToolName>("\"compact_context\"").unwrap(),
-            ToolName::CompactContext
+            ToolName::LegacyCompactContext
         );
     }
 

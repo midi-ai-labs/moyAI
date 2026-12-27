@@ -205,10 +205,6 @@ impl ToolRegistry {
             "update_plan".to_string(),
             Arc::new(crate::tool::update_plan::UpdatePlanTool),
         );
-        tools.insert(
-            "compact_context".to_string(),
-            Arc::new(crate::tool::compact_context::CompactContextTool),
-        );
         insert_goal_tools(&mut tools);
         Self {
             tools,
@@ -452,10 +448,6 @@ fn insert_core_agent_tools(tools: &mut HashMap<String, Arc<dyn Tool>>) {
         "update_plan".to_string(),
         Arc::new(crate::tool::update_plan::UpdatePlanTool),
     );
-    tools.insert(
-        "compact_context".to_string(),
-        Arc::new(crate::tool::compact_context::CompactContextTool),
-    );
     tools.insert("write".to_string(), Arc::new(crate::tool::write::WriteTool));
     tools.insert("shell".to_string(), Arc::new(crate::tool::shell::ShellTool));
     insert_managed_shell_tools(tools);
@@ -658,7 +650,6 @@ mod tests {
             super::ToolRegistry::core_agent().available_tool_names(),
             vec![
                 "apply_patch",
-                "compact_context",
                 "create_goal",
                 "current_time",
                 "get_goal",
@@ -703,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_context_is_available_as_an_internal_read_in_all_agent_configs() {
+    fn retired_compaction_is_neither_advertised_nor_routable() {
         let mut config = crate::config::ResolvedConfig::default();
         for enabled in [false, true] {
             config.multi_agent.enabled = enabled;
@@ -716,19 +707,18 @@ mod tests {
                 &[],
             );
             assert!(
-                registry
+                !registry
                     .available_tool_names()
-                    .contains(&"compact_context".to_string())
+                    .contains(&"compact_context".to_owned())
             );
-            assert_eq!(
+            assert!(
                 registry
                     .validate_call_effect(
                         "compact_context",
-                        &serde_json::json!({ "summary": "Continue verifying" }),
-                        &config.mcp,
+                        &serde_json::json!({"summary":"old request"}),
+                        &config.mcp
                     )
-                    .expect("internal read"),
-                crate::tool::ToolEffectClass::Read
+                    .is_err()
             );
         }
     }

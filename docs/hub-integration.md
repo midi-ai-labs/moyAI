@@ -29,7 +29,7 @@
 
 共有Runnerも同じWindows利用者のMain選択と明示したApprove選択を仕事の開始時に読み、Hub identity・現在のrevision・候補を検証する。実行PCへAIのURLやAPIキーを再入力させず、RunnerからMain/Sub/Approve設定を書き換えない。
 
-Mainの自動圧縮には実行PCの`model.compaction_budget_tokens`を使い、通常の作業用上限との小さい方を開始基準にする。未指定なら通常の作業用上限を使う。モデルが`compact_context`へ渡す要約も、同じAgentLoopとcanonical historyで検証・保存する。この設定とツールはHubの割当policyやproviderの生成量を変更しない。
+Mainの自動圧縮には実行PCの`model.compaction_budget_tokens`を使い、通常の作業用上限との小さい方を開始基準にする。未指定なら通常の作業用上限を使う。実行PCが古い思考を外し、必要に応じて直近の応答と結果を残して要約する。履歴から進捗を作るための追加の問い合わせは発生しない。Hubの割り当てや生成量は変えない。
 
 ## カタログと変更の確認
 

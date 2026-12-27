@@ -101,6 +101,28 @@ impl ContextManager {
         self.chat_continuations.clear();
     }
 
+    /// Keep private continuations only for the newest distinct responses.
+    /// Messages without a continuation still count towards this window.
+    pub(super) fn discard_old_thoughts(&mut self) -> bool {
+        if self.chat_continuations.is_empty() {
+            return false;
+        }
+        let mut recent = HashSet::new();
+        for item in self.history_items.iter().rev() {
+            if let HistoryItemPayload::AssistantMessage { response_id, .. }
+            | HistoryItemPayload::ToolCall { response_id, .. } = &item.payload
+            {
+                recent.insert(*response_id);
+                if recent.len() == 3 {
+                    break;
+                }
+            }
+        }
+        let before = self.chat_continuations.len();
+        self.chat_continuations.retain(|id, _| recent.contains(id));
+        self.chat_continuations.len() != before
+    }
+
     pub(crate) fn record_chat_continuation(
         &mut self,
         response_id: ModelResponseId,
@@ -242,45 +264,6 @@ impl ContextManager {
         )
     }
 
-    /// A model-written continuation note covers completed history before its
-    /// request. Keep explicit input and the most recent response verbatim;
-    /// response units already include every native tool call and output.
-    pub(crate) fn model_compaction_source_item_ids(&self) -> Vec<HistoryItemId> {
-        let active = self.active_history_items();
-        let latest_response = active.iter().rev().find_map(|item| match item.payload {
-            HistoryItemPayload::AssistantMessage { response_id, .. }
-            | HistoryItemPayload::ToolCall { response_id, .. } => Some(response_id),
-            _ => None,
-        });
-        let protected = active
-            .iter()
-            .filter(|item| match &item.payload {
-                HistoryItemPayload::UserTurn { .. } | HistoryItemPayload::SteerTurn { .. } => true,
-                HistoryItemPayload::InterAgentCommunication { communication } => {
-                    communication.trigger_turn
-                }
-                HistoryItemPayload::AssistantMessage { response_id, .. }
-                | HistoryItemPayload::ToolCall { response_id, .. } => {
-                    Some(*response_id) == latest_response
-                }
-                // Legacy replay snapshots can hold the only exact initial task.
-                // Retain them rather than interpreting their model-written body
-                // as new user authority or guessing at a historical split.
-                HistoryItemPayload::Compaction {
-                    clm_checkpoint: Some(_),
-                    ..
-                } => true,
-                _ => false,
-            })
-            .map(|item| item.id)
-            .collect::<HashSet<_>>();
-        self.semantic_compaction_units()
-            .into_iter()
-            .filter(|unit| !unit.iter().any(|id| protected.contains(id)))
-            .flatten()
-            .collect()
-    }
-
     /// Snapshot completed work up to the current boundary. Keep the newest
     /// actual input of each kind raw, rather than converting it into generated
     /// user authority. Older input is available through canonical history.
@@ -324,6 +307,131 @@ impl ContextManager {
             .collect()
     }
 
+    /// Return the preferred and maximum source prefix lengths. The newest
+    /// complete response is indivisible, including any sibling calls.
+    pub(super) fn recent_boundary(
+        &self,
+        units: &[Vec<HistoryItemId>],
+        window: u32,
+        images: bool,
+    ) -> (usize, usize) {
+        let items = self
+            .history_items
+            .iter()
+            .map(|i| (i.id, i))
+            .collect::<HashMap<_, _>>();
+        let Some(latest) = units.iter().rposition(|unit| {
+            unit.iter().any(|id| {
+                matches!(
+                    items[id].payload,
+                    HistoryItemPayload::AssistantMessage { .. }
+                        | HistoryItemPayload::ToolCall { .. }
+                )
+            })
+        }) else {
+            return (units.len(), units.len());
+        };
+        let mut left = window / 8;
+        let mut preferred = latest;
+        for (i, unit) in units[..=latest].iter().enumerate().rev() {
+            if unit
+                .iter()
+                .any(|id| matches!(items[id].payload, HistoryItemPayload::Compaction { .. }))
+            {
+                break;
+            }
+            let records = unit.iter().map(|id| items[id].clone()).collect::<Vec<_>>();
+            let cost = estimate_model_messages_tokens(&project_model_messages(
+                &records,
+                images,
+                &HashMap::new(),
+            ));
+            if i != latest && cost > left {
+                break;
+            }
+            left = left.saturating_sub(cost);
+            preferred = i;
+        }
+        (preferred, latest)
+    }
+
+    /// A single response can be larger than the entire request budget. Clip
+    /// only its projected results. Never touch the call, ID, or durable row.
+    pub(super) fn fit_latest_results(
+        &self,
+        messages: &mut [ModelMessage],
+        mut excess: u32,
+    ) -> bool {
+        let Some(latest) = latest_model_response_id(&self.active_history_items()) else {
+            return false;
+        };
+        let calls = self
+            .history_items
+            .iter()
+            .filter_map(|item| match &item.payload {
+                HistoryItemPayload::ToolCall {
+                    response_id,
+                    call_id,
+                    model_call_id,
+                    ..
+                } if *response_id == latest => Some((
+                    *call_id,
+                    if model_call_id.trim().is_empty() {
+                        call_id.to_string()
+                    } else {
+                        model_call_id.clone()
+                    },
+                )),
+                _ => None,
+            })
+            .collect::<HashMap<_, _>>();
+        let mut outputs = Vec::new();
+        for item in &self.history_items {
+            if let HistoryItemPayload::ToolOutput {
+                call_id,
+                status,
+                success,
+                ..
+            } = &item.payload
+                && let Some(id) = calls.get(call_id)
+                && let Some(idx) = messages
+                    .iter()
+                    .rposition(|m| matches!(m,ModelMessage::Tool{call_id,..} if call_id==id))
+                && let ModelMessage::Tool { result, .. } = &messages[idx]
+            {
+                let outcome = if *success == Some(false) {
+                    "failed"
+                } else {
+                    tool_lifecycle_status_label(*status)
+                };
+                let marker = format!(
+                    "\n[Middle omitted. Result: {outcome}. Original: read_history item_id={}. Do not repeat this operation.]\n",
+                    item.id
+                );
+                outputs.push((result.len(), idx, marker));
+            }
+        }
+        outputs.sort_unstable_by_key(|(len, ..)| std::cmp::Reverse(*len));
+        let mut changed = false;
+        for (len, i, marker) in outputs {
+            if excess == 0 {
+                break;
+            }
+            if let ModelMessage::Tool { result, .. } = &mut messages[i] {
+                let target = len
+                    .saturating_sub(excess as usize * 4)
+                    .max(marker.len() + 8);
+                if target < len {
+                    *result = clip_text_head_tail_with_marker(result, target, &marker);
+                    excess =
+                        excess.saturating_sub((len.div_ceil(4) - result.len().div_ceil(4)) as u32);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub(crate) fn compaction_source_messages_for_items(
         &self,
         item_ids: &[HistoryItemId],
@@ -357,6 +465,12 @@ impl ContextManager {
             })
             .cloned()
             .collect::<Vec<_>>();
+        let mut input = input;
+        for item in &mut input {
+            if let HistoryItemPayload::Compaction { summary, .. } = &mut item.payload {
+                super::work_progress::remove_previous(summary);
+            }
+        }
         project_model_messages(&input, supports_images, &self.chat_continuations)
     }
 
@@ -754,6 +868,15 @@ impl ActiveContextTokenState {
             ),
             known_item_ids: known_item_ids.into_iter().collect(),
         });
+    }
+
+    pub(super) fn discount_removed_tokens(&mut self, before: u32, after: u32) {
+        // Keep the provider's calibration for everything we still send.
+        if let Some(baseline) = &mut self.provider_baseline {
+            baseline.total_tokens = baseline
+                .total_tokens
+                .saturating_sub(before.saturating_sub(after));
+        }
     }
 
     pub(crate) fn reset_after_compaction(&mut self) {
@@ -1563,6 +1686,49 @@ mod tests {
             user_id,
             response_id,
         )
+    }
+
+    #[test]
+    fn compaction_drops_private_reasoning_before_the_last_three_responses() {
+        let mut c = ContextManager::rehydrate(vec![]);
+        let request = token_status_request(vec![]);
+        let mut responses = Vec::new();
+        for _ in 0..5 {
+            let (round, _, id) = provider_tool_round();
+            c.ingest_committed_delta(round.history_items, None);
+            responses.push(id);
+            c.record_chat_continuation(
+                id,
+                ChatToolContinuation::new(request.continuation_scope(), "private".into()),
+            );
+        }
+        assert!(c.discard_old_thoughts());
+        assert_eq!(c.chat_continuations.len(), 3);
+        for id in &responses[2..] {
+            assert!(c.chat_continuations.contains_key(id));
+        }
+        assert!(!c.discard_old_thoughts());
+        let messages = c.model_messages(false);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| matches!(
+                    m,
+                    ModelMessage::AssistantToolCalls {
+                        continuation: Some(_),
+                        ..
+                    }
+                ))
+                .count(),
+            3
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| matches!(m, ModelMessage::Tool { .. }))
+                .count(),
+            5
+        );
     }
 
     #[test]

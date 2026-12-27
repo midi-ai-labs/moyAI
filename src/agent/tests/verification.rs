@@ -420,12 +420,21 @@ async fn compaction_keeps_verdict_and_limits_without_an_assistant_ledger() {
                 "formal_check",
                 json!({"operation":"check","checks":[pasted(),hypothesis]}),
             ),
-            call("inspect", "read", json!({"path":"案内.md"})),
-            call(
-                "compact",
-                "compact_context",
-                json!({"summary":"案内の準備中。"}),
-            ),
+            {
+                let mut read = call("inspect", "read", json!({"path":"案内.md"}));
+                let total = ResolvedConfig::default().model.context_window;
+                read.events.push(LlmEvent::Finished {
+                    finish_reason: FinishReason::ToolCall,
+                    usage: Some(TokenUsage {
+                        prompt_tokens: total - 100,
+                        completion_tokens: 100,
+                        total_tokens: total,
+                        reasoning_tokens: None,
+                    }),
+                });
+                read
+            },
+            reply("案内の準備中。"),
             reply("お知らせです。"),
         ],
     )
