@@ -6,7 +6,7 @@ use crate::workspace::WorkspaceDiscovery;
 mod identity;
 mod python_gate;
 
-fn fixture() -> (tempfile::TempDir, Utf8PathBuf, WorkspaceWriteSandboxProfile) {
+pub(super) fn fixture() -> (tempfile::TempDir, Utf8PathBuf, WorkspaceWriteSandboxProfile) {
     let parent = std::env::current_dir().unwrap().join("target");
     std::fs::create_dir_all(&parent).unwrap();
     let fixture = tempfile::Builder::new()
@@ -177,7 +177,44 @@ Write-Output next-effect-rw-ok;
 
 #[test]
 fn directory_handoff_inherits_to_future_children_without_changing_existing_child_acl() {
+    check_directory_handoff(false);
+}
+
+#[test]
+fn directory_handoff_legacy_inheritance_remains_effective_after_a_parent_update() {
+    check_directory_handoff(true);
+}
+
+fn check_directory_handoff(legacy: bool) {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, SetKernelObjectSecurity};
     let (_fixture, root, profile) = fixture();
+    let token = open_current_process_token().unwrap();
+    let sid = crate::sandbox_broker::token::user_sid(token.raw()).unwrap();
+    let host = LocalSid::from_string(&sid).unwrap();
+    let acl = |extra: &str| {
+        let dacl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid}){extra}");
+        let mut sd = null_mut();
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    to_wide(&dacl).as_ptr(),
+                    1,
+                    &mut sd,
+                    null_mut(),
+                )
+            },
+            0
+        );
+        LocalAllocation(sd)
+    };
+    if legacy {
+        let pin = open_walk_object(&root, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES).unwrap();
+        assert_ne!(
+            unsafe { SetKernelObjectSecurity(pin.raw(), DACL_SECURITY_INFORMATION, acl("").0) },
+            0
+        );
+    }
     let directory = root.join("recovered");
     std::fs::create_dir(&directory).unwrap();
     let existing = directory.join("existing.txt");
@@ -189,9 +226,6 @@ fn directory_handoff_inherits_to_future_children_without_changing_existing_child
         .find(|snapshot| snapshot.requested == root)
         .unwrap();
     let capability = LocalSid::from_string(&capability_sid_for_root(snapshot)).unwrap();
-    let token = open_current_process_token().unwrap();
-    let host = LocalSid::from_string(&crate::sandbox_broker::token::user_sid(token.raw()).unwrap())
-        .unwrap();
     let _root_pin = open_verified_identity_path(snapshot).unwrap();
     let pin = open_walk_object(
         &directory,
@@ -199,7 +233,18 @@ fn directory_handoff_inherits_to_future_children_without_changing_existing_child
     )
     .unwrap();
     checked_walk_object(pin.raw(), &directory, &snapshot.canonical).unwrap();
-    handoff_security(pin.raw(), &directory, host.raw(), capability.raw()).unwrap();
+    handoff_security(
+        pin.raw(),
+        &directory,
+        host.raw(),
+        capability.raw(),
+        &profile,
+        &mut WalkBudget {
+            objects: 0,
+            deadline: Instant::now() + HANDOFF_TIMEOUT,
+        },
+    )
+    .unwrap();
     assert_eq!(
         dacl_bytes(&existing),
         before,
@@ -220,6 +265,36 @@ fn directory_handoff_inherits_to_future_children_without_changing_existing_child
             "future host child lost root capability: {path}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "host input");
+    }
+    if legacy {
+        // A later, intentional parent update must still reach the existing child.
+        let next = acl(&format!(
+            "(A;OICI;0x1301bf;;;{})",
+            capability_sid_for_root(snapshot)
+        ));
+        let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut());
+        assert_ne!(
+            unsafe { GetSecurityDescriptorDacl(next.0, &mut present, &mut dacl, &mut defaulted) },
+            0
+        );
+        assert!(!dacl.is_null());
+        assert_eq!(
+            unsafe {
+                SetSecurityInfo(
+                    pin.raw(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                )
+            },
+            ERROR_SUCCESS
+        );
+        let child = open_walk_object(&existing, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+        assert!(has_capability_write(child.raw(), capability.raw()).unwrap());
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "unchanged");
     }
 }
 

@@ -7,7 +7,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, UNICODE_STRING};
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{
-    GetKernelObjectSecurity, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION,
+    GetKernelObjectSecurity, GetSecurityDescriptorSacl, INHERITED_ACE, LABEL_SECURITY_INFORMATION,
     SYSTEM_MANDATORY_LABEL_ACE, SetKernelObjectSecurity,
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
@@ -265,7 +265,10 @@ impl Tree<'_> {
         if self.cancel.is_cancelled() {
             return Err(refused("sandbox preparation cancelled"));
         }
-        if protected(&path, self.profile)
+        // Exclusions prevent granting write access. A new child can still
+        // inherit the registered directory's label before our next visit.
+        let excluded = protected(&path, self.profile);
+        if (excluded && self.profile.is_some())
             || self
                 .remaining
                 .iter()
@@ -305,6 +308,16 @@ impl Tree<'_> {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
         let granted = has_capability_write(pin.raw(), self.capability)?;
+        // Never adopt pre-existing, explicit labels in excluded subtrees.
+        // Only follow a matching inherited grant and mandatory label on release.
+        if excluded
+            && (!granted
+                || !label
+                    .as_deref()
+                    .is_some_and(|l| low(l) && l[1] & INHERITED_ACE as u8 != 0))
+        {
+            return Ok(None);
+        }
         if self.profile.is_some() && !granted && !root {
             // WRITE_DAC is acquired with the caller's token, only after link checks.
             let Ok(write) =
@@ -332,6 +345,7 @@ impl Tree<'_> {
         parent: &Candidate,
         depth: usize,
         apply: &mut impl FnMut(&[Candidate]) -> Result<()>,
+        mut missed: Option<&mut Vec<Utf8PathBuf>>,
     ) -> Result<()> {
         if !parent.directory {
             return Ok(());
@@ -364,15 +378,31 @@ impl Tree<'_> {
                     let Ok(child) = Utf8PathBuf::from_path_buf(entry.path()) else {
                         continue;
                     };
-                    if let Some(item) = self.inspect(child, false)? {
-                        batch.push(item);
+                    match self.inspect(child.clone(), false) {
+                        Ok(Some(item)) => batch.push(item),
+                        Ok(None) => {}
+                        Err(e) => match missed.as_deref_mut() {
+                            Some(paths) => paths.push(child),
+                            None if self.profile.is_none() => {
+                                return Err(refused(format!(
+                                    "restore sandbox label at {child}: {e}"
+                                )));
+                            }
+                            None => return Err(e),
+                        },
                     }
                 }
                 Ok((batch, false))
             })?;
             apply(&batch)?;
             for child in batch.iter().filter(|item| item.directory) {
-                self.visit(child, depth + 1, apply)?;
+                if let Err(error) = self.visit(child, depth + 1, apply, missed.as_deref_mut()) {
+                    if let Some(paths) = missed.as_deref_mut() {
+                        paths.push(child.path.clone());
+                    } else {
+                        return Err(error);
+                    }
+                }
             }
             if done {
                 break;
@@ -485,7 +515,7 @@ pub(super) fn prepare(
         };
         apply(std::slice::from_ref(&top))?;
         if !temporary {
-            tree.visit(&top, 0, &mut apply)?;
+            tree.visit(&top, 0, &mut apply, None)?;
         }
     }
     // Reconcile removed additional directories when the new profile is used.
@@ -568,7 +598,7 @@ fn restore(
                     };
                     if !item.had_grant
                         || exceptions.contains(item.id.as_slice())
-                        || label[1] & !0x10 != if item.directory { 3 } else { 0 }
+                        || label[1] & !(INHERITED_ACE as u8) != if item.directory { 3 } else { 0 }
                     {
                         continue;
                     }
@@ -585,15 +615,26 @@ fn restore(
                     };
                     if let Err(e) = clear_one() {
                         if owner.is_some() {
-                            return Err(e);
+                            return Err(refused(format!(
+                                "restore sandbox label at {}: {e}",
+                                item.path
+                            )));
                         }
                         missed.push(item.path.clone());
                     }
                 }
                 Ok(())
             };
-            tree.visit(&top, 0, &mut clear)?;
-            clear(std::slice::from_ref(&top))
+            let mut unvisited = Vec::new();
+            tree.visit(
+                &top,
+                0,
+                &mut clear,
+                owner.is_none().then_some(&mut unvisited),
+            )?;
+            clear(std::slice::from_ref(&top))?;
+            missed.extend(unvisited);
+            Ok(())
         };
         if let Err(e) = remove() {
             if owner.is_some() {
@@ -638,4 +679,186 @@ pub(crate) fn release(owner: Option<(&str, &Utf8Path)>) -> Result<Vec<Utf8PathBu
         std::fs::remove_dir(dir).map_err(|e| refused(e.to_string()))?;
     }
     Ok(missed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::fixture;
+    use super::*;
+
+    fn grant(path: &Utf8Path, cap: *mut c_void) {
+        let pin = open_walk_object(path, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES).unwrap();
+        update_opened_path_acl(pin.raw(), path, cap, AclChange::AllowWrite).unwrap();
+    }
+
+    fn label(path: &Utf8Path) -> Option<Vec<u8>> {
+        let pin = open_walk_object(path, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+        ace(&mut read_label(pin.raw()).unwrap()).unwrap()
+    }
+
+    fn registered(root: &SandboxPathSnapshot) -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE registered(sid TEXT, workspace TEXT, root TEXT, snapshot TEXT);
+                          CREATE TABLE preexisting_low(identity BLOB PRIMARY KEY) WITHOUT ROWID;",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO registered VALUES('test','workspace',?1,?2)",
+            params![key(&root.canonical), serde_json::to_string(root).unwrap()],
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn release_preserves_existing_labels_and_links_and_reports_unreadable_paths() {
+        let (_dir, workspace, profile) = fixture();
+        let root = profile
+            .writable_roots
+            .iter()
+            .find(|r| r.requested == workspace)
+            .unwrap();
+        let cap = LocalSid::from_string(&capability_sid_for_root(root)).unwrap();
+        let db = registered(root);
+        let cancel = CancellationToken::new();
+        let outside = workspace.parent().unwrap().join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        let explicit = workspace.join(".agents");
+        std::fs::write(&explicit, b"prior").unwrap();
+        let prior = descriptor("S:(ML;;NW;;;LW)").unwrap();
+        for path in [&outside, &explicit] {
+            let pin =
+                open_walk_object(path, READ_CONTROL | WRITE_OWNER | FILE_READ_ATTRIBUTES).unwrap();
+            set_label(pin.raw(), prior.0).unwrap();
+            grant(path, cap.raw());
+        }
+        std::fs::hard_link(&outside, workspace.join("link")).unwrap();
+        let directory = descriptor("S:(ML;OICI;NW;;;LW)").unwrap();
+        grant(&workspace, cap.raw());
+        let pin = open_walk_object(
+            &workspace,
+            READ_CONTROL | WRITE_OWNER | FILE_READ_ATTRIBUTES,
+        )
+        .unwrap();
+        set_label(pin.raw(), directory.0).unwrap();
+        drop(pin);
+        let locked = workspace.join(".claude");
+        let sibling = workspace.join(".git");
+        std::fs::write(&locked, b"busy").unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        let leaf = sibling.join("child");
+        std::fs::write(&leaf, b"ok").unwrap();
+        assert!(low(&label(&leaf).unwrap()));
+        let before = [label(&outside).unwrap(), label(&explicit).unwrap()];
+        // An exclusive data handle still permits security metadata access.
+        // Deny READ_CONTROL for this disposable file and retain a restore handle.
+        let pin =
+            open_walk_object(&locked, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES).unwrap();
+        let mut previous = vec![0usize; 1024];
+        let mut needed = 0;
+        assert_ne!(
+            unsafe {
+                GetKernelObjectSecurity(
+                    pin.raw(),
+                    DACL_SECURITY_INFORMATION,
+                    previous.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&previous[..]) as u32,
+                    &mut needed,
+                )
+            },
+            0
+        );
+        let denied = descriptor("D:P(D;;RC;;;OW)(A;;FA;;;OW)(A;;FA;;;SY)").unwrap();
+        assert_ne!(
+            unsafe { SetKernelObjectSecurity(pin.raw(), DACL_SECURITY_INFORMATION, denied.0) },
+            0
+        );
+        let inaccessible = open_walk_object(&locked, READ_CONTROL | FILE_READ_ATTRIBUTES).is_err();
+        let result = restore(&db, None, &[], &cancel);
+        assert_ne!(
+            unsafe {
+                SetKernelObjectSecurity(
+                    pin.raw(),
+                    DACL_SECURITY_INFORMATION,
+                    previous.as_mut_ptr().cast(),
+                )
+            },
+            0
+        );
+        assert!(inaccessible);
+        assert_eq!(result.unwrap(), vec![locked]);
+        assert!(label(&sibling).is_none() && label(&leaf).is_none());
+        assert_eq!(
+            [label(&outside).unwrap(), label(&explicit).unwrap()],
+            before
+        );
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn release_restores_inherited_labels_even_on_names_excluded_from_preparation() {
+        for uninstall in [true, false] {
+            let (_dir, workspace, profile) = fixture();
+            let root = profile
+                .writable_roots
+                .iter()
+                .find(|r| r.requested == workspace)
+                .unwrap();
+            let cap = LocalSid::from_string(&capability_sid_for_root(root)).unwrap();
+            let db = registered(root);
+            let cache = workspace.join("cache");
+            std::fs::create_dir(&cache).unwrap();
+            let prior = cache.join(".codex");
+            std::fs::write(&prior, b"").unwrap();
+            let dir = descriptor("S:(ML;OICI;NW;;;LW)").unwrap();
+            for path in [&workspace, &cache] {
+                grant(path, cap.raw());
+                let target =
+                    open_walk_object(path, READ_CONTROL | WRITE_OWNER | FILE_READ_ATTRIBUTES)
+                        .unwrap();
+                set_label(target.raw(), dir.0).unwrap();
+            }
+            let cancel = CancellationToken::new();
+            let check = Tree {
+                root,
+                capability: cap.raw(),
+                profile: Some(&profile),
+                remaining: &[],
+                caller: None,
+                cancel: &cancel,
+            };
+            assert!(check.inspect(prior.clone(), false).unwrap().is_none());
+            assert!(label(&prior).is_none());
+            let mut paths = vec![];
+            for (name, data) in [
+                ("empty", ""),
+                ("normal", "abc"),
+                (".git", ""),
+                (".moyai", "abc"),
+                (".agents", "other"),
+            ] {
+                let p = cache.join(name);
+                std::fs::write(&p, data).unwrap();
+                let tag = label(&p).unwrap();
+                assert!(low(&tag));
+                let pin = open_walk_object(&p, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+                assert!(has_capability_write(pin.raw(), cap.raw()).unwrap());
+                if name.starts_with('.') {
+                    assert!(check.inspect(p.clone(), false).unwrap().is_none());
+                }
+                assert_ne!(tag[1] & INHERITED_ACE as u8, 0);
+                paths.push(p);
+            }
+            let owner = (!uninstall).then_some(("test", "workspace"));
+            let missed = restore(&db, owner, &[], &cancel).unwrap();
+            let left = paths
+                .iter()
+                .filter(|path| label(path).is_some())
+                .collect::<Vec<_>>();
+
+            assert!(left.is_empty() && missed.is_empty());
+            assert!(label(&prior).is_none());
+        }
+    }
 }

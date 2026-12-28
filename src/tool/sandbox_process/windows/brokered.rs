@@ -600,7 +600,7 @@ fn walk(
                     "sandbox handoff object identity changed at `{path}`"
                 )));
             }
-            handoff_security(writable.raw(), path, host, capability)?;
+            handoff_security(writable.raw(), path, host, capability, profile, budget)?;
         }
     }
     Ok(())
@@ -725,20 +725,128 @@ fn owned_by(handle: HANDLE, expected: *mut c_void) -> Result<bool, SandboxExecut
     Ok(unsafe { EqualSid(owner, expected) } != 0)
 }
 
+// Legacy NTFS directories may have no SE_DACL_AUTO_INHERITED bit. In that
+// case GetSecurityInfo infers inherited ACEs by matching the current parent.
+// Record that exact view before adding a capability to the parent, without
+// propagating new permissions or rewriting protected / unrelated objects.
+fn retain_inherited_entries(
+    directory: &camino::Utf8Path,
+    owner: *mut c_void,
+    profile: &WorkspaceWriteSandboxProfile,
+    budget: &mut WalkBudget,
+) -> Result<(), SandboxExecutionError> {
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorControl, INHERITED_ACE, SE_DACL_AUTO_INHERIT_REQ,
+        SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SetKernelObjectSecurity,
+        SetSecurityDescriptorControl,
+    };
+    let list_error = |e| {
+        SandboxExecutionError::Initialization(format!(
+            "inspect inherited permissions in {directory}: {e}"
+        ))
+    };
+    for item in std::fs::read_dir(directory).map_err(list_error)? {
+        budget.visit(1)?;
+        let child = Utf8PathBuf::from_path_buf(item.map_err(list_error)?.path()).map_err(|_| {
+            SandboxExecutionError::Initialization("sandbox handoff path is not UTF-8".into())
+        })?;
+        if profile
+            .read_only_roots
+            .iter()
+            .any(|p| path_is_within(&child, &p.requested) || path_is_within(&child, &p.canonical))
+        {
+            continue;
+        }
+        let pin = open_walk_object(&child, READ_CONTROL | FILE_READ_ATTRIBUTES)?;
+        let info = walk_object_information(pin.raw())?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (info.dwFileAttributes & 0x10 == 0 && info.nNumberOfLinks != 1)
+            || !owned_by(pin.raw(), owner)?
+        {
+            continue;
+        }
+        verify_opened_path(pin.raw(), &child)?;
+        let mut descriptor = null_mut();
+        let mut acl = null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                pin.raw(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(SandboxExecutionError::Initialization(format!(
+                "read inherited DACL for {child}: Win32 {status}"
+            )));
+        }
+        let _sd = LocalAllocation(descriptor);
+        let (mut control, mut revision) = (0, 0);
+        if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+            return Err(win32("read DACL inheritance state"));
+        }
+        if acl.is_null() || control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED) != 0 {
+            continue;
+        }
+        let mut inherited = false;
+        for i in 0..u32::from(unsafe { (*acl).AceCount }) {
+            let mut ace = null_mut();
+            if unsafe { GetAce(acl, i, &mut ace) } == 0 {
+                return Err(win32("read inherited ACE"));
+            }
+            if unsafe { (*ace.cast::<ACE_HEADER>()).AceFlags } & INHERITED_ACE as u8 != 0 {
+                inherited = true;
+                break;
+            }
+        }
+        if !inherited {
+            continue;
+        }
+        let write = open_walk_object(&child, READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC)?;
+        checked_walk_object(write.raw(), &child, directory)?;
+        if opened_object_identity(write.raw())? != opened_object_identity(pin.raw())?
+            || !owned_by(write.raw(), owner)?
+        {
+            return Err(SandboxExecutionError::Initialization(
+                "inherited DACL target changed".into(),
+            ));
+        }
+        let flags = SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+        // Set only the pinned child's DACL. The same ACEs, masks and order are
+        // preserved. SetSecurityInfo would also visit unchecked descendants.
+        if unsafe { SetSecurityDescriptorControl(descriptor, flags, flags) } == 0
+            || unsafe {
+                SetKernelObjectSecurity(write.raw(), DACL_SECURITY_INFORMATION, descriptor)
+            } == 0
+        {
+            return Err(win32("retain child DACL inheritance"));
+        }
+    }
+    Ok(())
+}
+
 fn handoff_security(
     handle: HANDLE,
     path: &camino::Utf8Path,
     host: *mut c_void,
     capability: *mut c_void,
+    profile: &WorkspaceWriteSandboxProfile,
+    budget: &mut WalkBudget,
 ) -> Result<(), SandboxExecutionError> {
     let mut descriptor = null_mut();
     let mut existing = null_mut();
+    let mut owner = null_mut();
     let status = unsafe {
         GetSecurityInfo(
             handle,
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
+            DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION,
+            &mut owner,
             null_mut(),
             &mut existing,
             null_mut(),
@@ -786,6 +894,9 @@ fn handoff_security(
         )));
     }
     let acl = LocalAcl(acl);
+    if inheritance != 0 {
+        retain_inherited_entries(path, owner, profile, budget)?;
+    }
     apply_handoff_dacl(handle, path, acl.0)?;
     let status = unsafe {
         SetSecurityInfo(
