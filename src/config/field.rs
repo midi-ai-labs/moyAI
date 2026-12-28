@@ -629,6 +629,9 @@ impl ConfigField {
         matches!(
             self,
             ConfigField::Temperature
+                | ConfigField::ContextWindow
+                | ConfigField::SideChatContextWindow
+                | ConfigField::ApproveContextWindow
                 | ConfigField::CompactionBudgetTokens
                 | ConfigField::TopP
                 | ConfigField::TopK
@@ -667,7 +670,10 @@ impl ConfigField {
             ConfigField::SideChatProviderProfile => {
                 config.side_chat.provider_profile.as_str().to_string()
             }
-            ConfigField::SideChatContextWindow => config.side_chat.context_window.to_string(),
+            ConfigField::SideChatContextWindow => config
+                .side_chat
+                .window_source
+                .input(config.side_chat.context_window),
             ConfigField::SideChatRequestTimeoutMs => {
                 config.side_chat.request_timeout_ms.to_string()
             }
@@ -681,7 +687,10 @@ impl ConfigField {
                 config.approve_model().provider_profile.as_str().to_string()
             }
             ConfigField::ApproveApiKeyEnv => config.approve_model().api_key_env.unwrap_or_default(),
-            ConfigField::ApproveContextWindow => config.approve_model().context_window.to_string(),
+            ConfigField::ApproveContextWindow => {
+                let model = config.approve_model();
+                model.window_source.input(model.context_window)
+            }
             ConfigField::ApproveRequestTimeoutMs => {
                 config.approve_model().request_timeout_ms.to_string()
             }
@@ -705,7 +714,10 @@ impl ConfigField {
             ConfigField::FrequencyPenalty => option_value(config.model.frequency_penalty),
             ConfigField::Seed => option_value(config.model.seed),
             ConfigField::StopSequences => config.model.stop_sequences.join(", "),
-            ConfigField::ContextWindow => config.model.context_window.to_string(),
+            ConfigField::ContextWindow => config
+                .model
+                .window_source
+                .input(config.model.context_window),
             ConfigField::CompactionBudgetTokens => {
                 option_value(config.model.compaction_budget_tokens)
             }
@@ -816,6 +828,19 @@ pub(crate) fn build_resolved_config_from_field_values(
             continue;
         }
         match field {
+            ConfigField::ContextWindow => config
+                .model
+                .window_source
+                .reset(&mut config.model.context_window),
+            ConfigField::SideChatContextWindow => config
+                .side_chat
+                .window_source
+                .reset(&mut config.side_chat.context_window),
+            ConfigField::ApproveContextWindow => {
+                if let Some(approve) = &mut config.approve {
+                    approve.window_source.reset(&mut approve.context_window);
+                }
+            }
             ConfigField::CompactionBudgetTokens => config.model.compaction_budget_tokens = None,
             ConfigField::Temperature => config.model.temperature = None,
             ConfigField::TopP => config.model.top_p = None,

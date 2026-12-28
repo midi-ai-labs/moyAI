@@ -373,7 +373,10 @@ fn default_config_patch(config: &ResolvedConfig) -> PartialResolvedConfig {
             legacy_stream_idle_timeout_ms: None,
             connect_timeout_ms: Some(config.model.connect_timeout_ms),
             max_retries: Some(config.model.max_retries),
-            context_window: Some(config.model.context_window),
+            context_window: config
+                .model
+                .window_source
+                .configured(config.model.context_window),
             compaction_budget_tokens: config.model.compaction_budget_tokens,
             max_output_tokens: None,
             temperature: None,
@@ -396,7 +399,10 @@ fn default_config_patch(config: &ResolvedConfig) -> PartialResolvedConfig {
             api_key_env: config.side_chat.api_key_env.clone().map(Some),
             system_prompt: Some(config.side_chat.system_prompt.clone()),
             provider_profile: Some(config.side_chat.provider_profile),
-            context_window: Some(config.side_chat.context_window),
+            context_window: config
+                .side_chat
+                .window_source
+                .configured(config.side_chat.context_window),
             request_timeout_ms: Some(config.side_chat.request_timeout_ms),
             connect_timeout_ms: Some(config.side_chat.connect_timeout_ms),
             max_retries: Some(config.side_chat.max_retries),
@@ -407,7 +413,7 @@ fn default_config_patch(config: &ResolvedConfig) -> PartialResolvedConfig {
             provider_profile: Some(approve.provider_profile),
             api_key_env: Some(Some(approve.api_key_env.clone().unwrap_or_default())),
             extra_headers: Some(approve.extra_headers.clone()),
-            context_window: Some(approve.context_window),
+            context_window: approve.window_source.configured(approve.context_window),
             request_timeout_ms: Some(approve.request_timeout_ms),
             connect_timeout_ms: Some(approve.connect_timeout_ms),
             max_retries: Some(approve.max_retries),

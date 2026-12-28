@@ -169,7 +169,7 @@ export function providerCapabilities(
   } = {},
 ): Pick<UiCapabilities, "canLoadProviderModels" | "canApplyProvider"> {
   const urlValid = validateProviderBaseUrl(state.provider_base_url).ok;
-  const limitsValid = positiveInteger(state.provider_context_window);
+  const limitsValid = !state.provider_context_window.trim() || positiveInteger(state.provider_context_window);
   return {
     canLoadProviderModels: !state.provider_loading && urlValid && limitsValid,
     canApplyProvider: state.config_draft.external_owner_mutation_open

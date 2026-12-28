@@ -1772,6 +1772,7 @@ async fn global_provider_candidate_does_not_mix_root_effective_overrides() {
     let mut global = controller.state.global_config().clone();
     global.model.base_url = "http://127.0.0.1:1234".to_string();
     global.model.model = "global-model".to_string();
+    global.model.window_source = crate::config::ContextWindowSource::Configured;
     global.model.context_window = 32_768;
     global.model.max_output_tokens = 2_048;
     global.model.supports_tools = false;
@@ -4888,6 +4889,104 @@ async fn provider_global_persistence_does_not_reapply_legacy_host_generation_fie
     assert_eq!(
         resolved.model.extra_body_json,
         defaults.model.extra_body_json
+    );
+}
+
+#[tokio::test]
+async fn provider_settings_poll_until_host_hints_arrive_then_stay_idle() {
+    let (_temp, _root, mut controller) = empty_access_test_controller().await;
+    let mut config = controller.state.global_config().clone();
+    config.model.base_url = "http://127.0.0.1:0".into();
+    config.side_chat.base_url.clone_from(&config.model.base_url);
+    config.approve = None;
+    controller.state.replace_global_config(config);
+    assert!(controller.state.show_provider_editor());
+    let pending = controller.next_web_state().unwrap();
+    assert!(pending.async_polling_required);
+    assert!(
+        pending
+            .pending_async_operations
+            .iter()
+            .any(|v| v == "context_windows")
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            controller.drain_runtime_messages();
+            let projection = controller.next_web_state().unwrap();
+            if !projection
+                .pending_async_operations
+                .iter()
+                .any(|v| v == "context_windows")
+            {
+                let field = projection
+                    .config_fields
+                    .iter()
+                    .find(|f| f.key == "model.context_window")
+                    .unwrap();
+                assert!(field.value.is_empty());
+                assert!(field.window_hint.as_deref().unwrap().contains("既定"));
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !controller
+            .next_web_state()
+            .unwrap()
+            .pending_async_operations
+            .iter()
+            .any(|v| v == "context_windows")
+    );
+}
+
+#[tokio::test]
+async fn provider_blank_follows_catalog_and_can_clear_a_saved_limit() {
+    use crate::config::ContextWindowSource;
+    let (_temp, _root, mut controller) = empty_access_test_controller().await;
+    let mut global = controller.state.global_config().clone();
+    global.model.window_source = ContextWindowSource::Configured;
+    let baseline = global.model.clone();
+    let advertised = baseline.context_window.saturating_add(1);
+    controller.state.replace_global_config(global);
+    controller.state.show_provider_editor();
+    controller
+        .state
+        .begin_provider_model_load(baseline.base_url.clone());
+    controller
+        .state
+        .finish_provider_model_load(vec![ProviderModelInfo {
+            id: baseline.model.clone(),
+            display_name: None,
+            context_window: Some(advertised),
+            max_output_tokens: None,
+            supports_images: None,
+            supports_reasoning: None,
+            supports_tools: None,
+            max_parallel_predictions: None,
+            load_state: crate::llm::ProviderModelLoadState::Loaded,
+            source: "provider_catalog".into(),
+        }]);
+    let fixed = controller
+        .apply_provider_selection_to_global_config()
+        .unwrap();
+    assert_eq!(fixed.model.context_window, baseline.context_window);
+    assert_eq!(fixed.model.window_source, ContextWindowSource::Configured);
+    controller
+        .state
+        .provider_config
+        .provider_context_window_input
+        .clear();
+    let auto = controller
+        .apply_provider_selection_to_global_config()
+        .unwrap();
+    assert_eq!(auto.model.context_window, advertised);
+    assert_eq!(auto.model.window_source, ContextWindowSource::Host);
+    assert_eq!(
+        crate::config::ConfigField::ContextWindow.editor_value(&auto),
+        ""
     );
 }
 

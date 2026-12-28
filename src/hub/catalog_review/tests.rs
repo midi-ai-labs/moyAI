@@ -4,6 +4,7 @@ use serde_json::json;
 
 fn catalog(revision: u64) -> HubCatalog {
     HubCatalog {
+        context_windows: Default::default(),
         hub_id: "hub-a".into(),
         revision: CatalogRevision::new(revision).unwrap(),
         software_version: "0.1.0".into(),

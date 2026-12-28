@@ -408,7 +408,20 @@ impl DesktopController {
             .checked_add(1)
             .ok_or_else(|| "side chat request generation is exhausted".to_string())?;
         let conversation_session_id = binding.conversation_session_id;
-        let preflight_context_window = binding.context_window;
+        // Use the admitted Side target, including its own credential reference.
+        let effective = &self.state.provider_config.effective_config;
+        let automatic =
+            effective.side_chat.window_source != crate::config::ContextWindowSource::Configured;
+        let side_probe = automatic.then(|| {
+            let mut c = crate::llm::model_probe::side_probe_config(effective);
+            c.model.base_url.clone_from(&binding.base_url);
+            c.model.model.clone_from(&binding.model);
+            c.model.provider_profile = binding.provider_profile;
+            c.model.api_key_env.clone_from(&binding.api_key_env);
+            c.model.connect_timeout_ms = binding.connect_timeout_ms;
+            c
+        });
+        let mut preflight_context_window = binding.context_window;
         let preflight_system_prompt = side_chat_system_prompt(&binding.system_prompt);
         let preflight_provider_target = binding.provider_target();
         let side_chat_id_text = binding.id.to_string();
@@ -430,6 +443,12 @@ impl DesktopController {
             .transpose()
             .map_err(|error| error.to_string())?
             .flatten();
+        if automatic && let Some(route) = &hub_route {
+            preflight_context_window = route
+                .context_window()
+                .limit()
+                .unwrap_or(crate::config::DEFAULT_MODEL_CONTEXT_WINDOW);
+        }
         if hub_route.is_none() && binding.route_kind == SideChatRouteKind::Hub {
             return Err("この会話にDirect設定を適用してから送信してください。Hubの管理URLには送信しません。".into());
         }
@@ -483,6 +502,17 @@ impl DesktopController {
                         publish_start_failure(error.to_string());
                         return;
                     }
+                    if hub_route.is_none()
+                        && let Some(probe) = side_probe
+                    {
+                        let models = tokio::select! {
+                            _ = worker_cancel.cancelled() => Vec::new(),
+                            models = crate::llm::model_probe::model_catalog(&probe) => models,
+                        };
+                        preflight_context_window =
+                            crate::llm::model_probe::catalog_window(&models, &probe.model.model)
+                                .unwrap_or(crate::config::DEFAULT_MODEL_CONTEXT_WINDOW);
+                    }
                     let prepared = match prepare_side_chat_input(
                         &store,
                         stream_owner_session_id,
@@ -535,6 +565,7 @@ impl DesktopController {
                     };
                     let run_generation = admitted.generation;
                     let mut profile = side_chat_request_profile(&admitted.binding);
+                    profile.context_window = preflight_context_window;
                     if let Some(route) = &hub_route {
                         profile.base_url = route.hub_endpoint().into();
                         profile.model = route.logical_model().into();

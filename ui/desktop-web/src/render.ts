@@ -2132,7 +2132,7 @@ function renderProviderOverlay(
         <div class="provider-limit-grid">
           <div>
             <label class="field-label" for="provider-context-window">moyAIの入力整理上限</label>
-            <input id="provider-context-window" inputmode="numeric" value="${escapeHtml(state.provider_context_window)}" />
+            <input id="provider-context-window" inputmode="numeric" placeholder="ホストに合わせる" value="${escapeHtml(state.provider_context_window)}" />
             <small class="provider-url-help">moyAIが会話を整理する際の上限です。AI側の設定値は変更しません。</small>
           </div>
         </div>
@@ -2274,7 +2274,10 @@ function renderApproveSettings(
       <h3 id="settings-approve-title">Approve（承認）</h3>
       <p id="approve-settings-help">「代理で承認」でツール操作を審査するモデルです。承認方法は下の「権限」で変更できます。</p>
     </div></div>
-    ${managed ? renderManagedAiConnection(local.hub, "approve", local.deviceNetwork) : `
+    ${managed ? `${renderManagedAiConnection(local.hub, "approve", local.deviceNetwork)}
+      ${local.hub?.projection?.approve_review
+        ? renderConfigTextField(state, "approve.context_window", "入力の整理上限（トークン）", "number")
+        : `<p class="hub-help" data-settings-passive="window-approve.context_window">${escapeHtml(configField(state, "approve.context_window")?.field.window_hint ?? "")}</p>`}` : `
       <p class="hub-help" data-settings-passive="approve-config-inheritance">${state.approve_model_configured
         ? "Approve専用の接続設定を使います。Mainのモデル変更はApproveに反映されません。"
         : "Approveは未設定のため、実行時のMainのモデルを使います。以下はMainの設定です。Approveの項目を変更・保存すると、専用の接続設定になります。"}</p>
@@ -2704,8 +2707,9 @@ function renderConfigTextField(
   return `
     <div class="settings-field">
       <label for="${controlId}">${escapeHtml(label)}${options.initialSetup ? renderEnvBadge(found.field) : ""}</label>
-      <input id="${controlId}" class="settings-control" data-config-index="${found.index}" data-config-key="${escapeHtml(key)}" type="${type === "number" ? "text" : type}"${inputMode}${sensitiveConfigInputAttributes(found.field)} value="${escapeHtml(found.field.value)}" aria-describedby="${configFieldDescriptionIds(found.field, [...(options.descriptionIds ?? [])], !options.initialSetup)}"${configFieldValidationAttribute(state, found.field)} ${state.config_draft.edit_enabled && !options.disabled ? "" : "disabled"} />
+      <input id="${controlId}" class="settings-control" data-config-index="${found.index}" data-config-key="${escapeHtml(key)}" type="${type === "number" ? "text" : type}"${inputMode}${found.field.window_hint ? ' placeholder="ホストに合わせる"' : ""}${sensitiveConfigInputAttributes(found.field)} value="${escapeHtml(found.field.value)}" aria-describedby="${configFieldDescriptionIds(found.field, [...(options.descriptionIds ?? [])], !options.initialSetup)}"${configFieldValidationAttribute(state, found.field)} ${state.config_draft.edit_enabled && !options.disabled ? "" : "disabled"} />
       ${renderSensitiveConfigStatus(found.field)}
+      ${found.field.window_hint ? `<small class="settings-field-help" data-settings-passive="window-${escapeHtml(key)}">${escapeHtml(state.config_draft.dirty || options.initialSetup ? "空欄にするとホストに合わせます。" : found.field.window_hint)}</small>` : ""}
       ${renderConfigFieldHelp(found.field, help, options.initialSetup)}
     </div>
   `;

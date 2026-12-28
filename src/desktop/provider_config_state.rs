@@ -77,7 +77,10 @@ impl DesktopProviderConfigState {
             .api_key_env
             .clone()
             .unwrap_or_default();
-        let provider_context_window_input = effective_config.model.context_window.to_string();
+        let provider_context_window_input = effective_config
+            .model
+            .window_source
+            .input(effective_config.model.context_window);
         let provider_selected_model_id_input = effective_config.model.model.clone();
         let provider_status = DesktopProviderStatus::idle(
             "AIの接続先とモデルを設定できます",
@@ -126,7 +129,10 @@ impl DesktopProviderConfigState {
             .unwrap_or(-1);
         self.provider_profile_input = config.model.provider_profile;
         self.provider_api_key_env_input = config.model.api_key_env.clone().unwrap_or_default();
-        self.provider_context_window_input = config.model.context_window.to_string();
+        self.provider_context_window_input = config
+            .model
+            .window_source
+            .input(config.model.context_window);
         self.provider_selected_model_id_input = config.model.model.clone();
         self.provider_loaded_base_url = preserve_loaded_catalog.then_some(normalized_base_url);
         self.provider_loaded_profile =

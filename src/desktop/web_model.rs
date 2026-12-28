@@ -101,6 +101,8 @@ pub struct DesktopInitialSetupMutationTargetProjection {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DesktopConfigFieldProjection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_hint: Option<String>,
     pub key: String,
     pub value: String,
     pub sensitive: bool,
@@ -1060,9 +1062,12 @@ pub(crate) fn desktop_web_state_with_permission(
     let confirmation_text = pending_permission
         .map(|(_, request)| format_permission_confirmation_text(request))
         .unwrap_or_default();
+    let effective = &state.provider_config.effective_config;
     let token_meter = token_meter_projection(
         state.app_state.latest_context_window.as_ref(),
-        state.provider_config.effective_config.model.context_window,
+        hub.as_ref().map_or(effective.model.context_window, |hub| {
+            hub.main_context_limit(effective)
+        }),
     );
     let startup = startup_projection(state);
     let config_draft_edit_open = !state.background_mutation_pending();
@@ -1097,6 +1102,20 @@ pub(crate) fn desktop_web_state_with_permission(
         config_draft_commit_open && !runtime.agent_tree_active,
         access_mode_mutation_open,
     );
+    let config_fields = ConfigField::ALL
+        .into_iter()
+        .filter(|field| !field.is_host_owned_generation())
+        .map(|field| {
+            let mut row = config_field_projection(field, state.global_config());
+            if let Some(hint) = hub
+                .as_ref()
+                .and_then(|hub| hub_window_hint(hub, field, state.global_config()))
+            {
+                row.window_hint = Some(hint);
+            }
+            row
+        })
+        .collect();
     DesktopWebState {
         hub,
         mcp_publish: state
@@ -1355,12 +1374,8 @@ pub(crate) fn desktop_web_state_with_permission(
             .api_key_env
             .clone()
             .unwrap_or_default(),
-        provider_effective_context_window: state
-            .provider_config
-            .effective_config
-            .model
-            .context_window
-            .to_string(),
+        provider_effective_context_window: ConfigField::ContextWindow
+            .editor_value(&state.provider_config.effective_config),
         provider_effective_model_id: state.provider_config.effective_config.model.model.clone(),
         provider_catalog_base_url: state.provider_config.provider_loaded_base_url.clone(),
         provider_catalog_profile: state
@@ -1382,11 +1397,7 @@ pub(crate) fn desktop_web_state_with_permission(
         provider_loading: state.provider_config.provider_loading,
         provider_apply_enabled: state.can_apply_provider_selection(),
         docling_readiness: state.docling_readiness.clone(),
-        config_fields: ConfigField::ALL
-            .into_iter()
-            .filter(|field| !field.is_host_owned_generation())
-            .map(|field| config_field_projection(field, state.global_config()))
-            .collect(),
+        config_fields,
         approve_model_configured: state.global_config().approve.is_some(),
         config_target: DesktopConfigMutationTargetProjection {
             workspace_path: state.snapshot.workspace_path.clone(),
@@ -1430,6 +1441,68 @@ pub(crate) fn desktop_web_state_with_permission(
     }
 }
 
+fn window_hint(source: crate::config::ContextWindowSource, value: u32) -> String {
+    use crate::config::ContextWindowSource::*;
+    match source {
+        Host => format!("ホストに合わせます。現在の上限は {value} トークンです。"),
+        Fallback => {
+            format!("ホストから上限を取得できないため、既定の {value} トークンを使います。")
+        }
+        Configured | Unresolved => "空欄にするとホストに合わせます。".to_string(),
+    }
+}
+
+fn hub_window_hint(
+    hub: &crate::hub::HubConnectionProjection,
+    field: ConfigField,
+    config: &ResolvedConfig,
+) -> Option<String> {
+    use crate::hub::HubRouteMode::Hub;
+    let main = (
+        &hub.main_review,
+        config.model.window_source,
+        config.model.context_window,
+    );
+    let (review, source, value) = match field {
+        ConfigField::ContextWindow if hub.main_mode == Hub => main,
+        ConfigField::SideChatContextWindow if hub.side_chat_mode == Hub => (
+            &hub.side_chat_review,
+            config.side_chat.window_source,
+            config.side_chat.context_window,
+        ),
+        ConfigField::ApproveContextWindow if hub.main_mode == Hub => {
+            if hub.approve_mode == Hub && hub.approve_review.is_some() {
+                let model = config.approve_model();
+                (
+                    &hub.approve_review,
+                    model.window_source,
+                    model.context_window,
+                )
+            } else {
+                main
+            }
+        }
+        _ => return None,
+    };
+    if source == crate::config::ContextWindowSource::Configured {
+        return Some(format!("指定した上限 {value} トークンを使います。"));
+    }
+    let Some((selection, catalog)) = review.as_ref().zip(hub.catalog.as_ref()) else {
+        return Some("Hubでモデルを確認すると、入力の上限が表示されます。".into());
+    };
+    let window = selection.selection.context_window(catalog);
+    let fallback = crate::config::DEFAULT_MODEL_CONTEXT_WINDOW;
+    Some(match window.limit() {
+        Some(n) if window.has_unknown => format!(
+            "Hubの割り当て先に上限不明のホストがあります。不明な分を既定の {fallback} として、最小の {n} トークンを使います。"
+        ),
+        Some(n) => format!("Hubの割り当て先で最も小さいホストの上限 {n} トークンを使います。"),
+        None => {
+            format!("Hubからホストの上限を取得できないため、既定の {fallback} トークンを使います。")
+        }
+    })
+}
+
 fn config_field_projection(
     field: ConfigField,
     config: &ResolvedConfig,
@@ -1437,6 +1510,21 @@ fn config_field_projection(
     let descriptor = field.descriptor();
     let public = field.public_value(config);
     DesktopConfigFieldProjection {
+        window_hint: match field {
+            ConfigField::ContextWindow => Some(window_hint(
+                config.model.window_source,
+                config.model.context_window,
+            )),
+            ConfigField::SideChatContextWindow => Some(window_hint(
+                config.side_chat.window_source,
+                config.side_chat.context_window,
+            )),
+            ConfigField::ApproveContextWindow => {
+                let model = config.approve_model();
+                Some(window_hint(model.window_source, model.context_window))
+            }
+            _ => None,
+        },
         key: descriptor.key().to_string(),
         value: public.value,
         sensitive: public.sensitive,
@@ -1759,9 +1847,25 @@ fn provider_status_details(state: &DesktopState) -> String {
         ProviderProfile::OpenAiResponses => "接続方式: OpenAI Responses API.",
         ProviderProfile::LmStudioChatCompletions => "接続方式: LM Studio (Chat Completions).",
     };
+    let input = state.provider_config.provider_context_window_input.trim();
+    let limit = if !input.is_empty() {
+        format!("入力の整理上限は {input} トークンです。")
+    } else if state.provider_catalog_owns_current_target()
+        && let Some(info) = state.selected_provider_model_info()
+        && info.source != "config"
+    {
+        let mut source = crate::config::ContextWindowSource::Unresolved;
+        let mut value = crate::config::DEFAULT_MODEL_CONTEXT_WINDOW;
+        source.resolve(&mut value, info.context_window);
+        window_hint(source, value)
+    } else if state.provider_input_matches_global_target() {
+        let model = &state.global_config().model;
+        window_hint(model.window_source, model.context_window)
+    } else {
+        "空欄にするとホストに合わせます。".to_string()
+    };
     let limits = format!(
-        "moyAIの入力整理上限: {}。回答の長さや生成方法には、AIサーバー側の設定を使います。",
-        state.provider_config.provider_context_window_input,
+        "moyAIの入力整理上限　{limit} 回答の長さや生成方法には、AIサーバー側の設定を使います。"
     );
     [
         state.provider_config.provider_status.details.as_str(),
@@ -2180,6 +2284,7 @@ mod tests {
             ("side_chat.system_prompt", "SIDE_PRIVATE_PROMPT"),
         ] {
             let field = DesktopConfigFieldProjection {
+                window_hint: None,
                 key: key.to_string(),
                 value: prompt.to_string(),
                 sensitive: false,
@@ -2300,6 +2405,35 @@ mod tests {
             display_status_projection(DesktopStatusCode::ConfigImportFailed, message);
         assert!(config_import.contains("Importできませんでした"));
         assert_eq!(config_import_detail, message);
+    }
+
+    #[test]
+    fn host_and_fallback_are_hints_and_never_input_values() {
+        let mut config = ResolvedConfig::default();
+        let advertised = config.model.context_window.saturating_add(1);
+        config
+            .model
+            .window_source
+            .resolve(&mut config.model.context_window, Some(advertised));
+        config
+            .side_chat
+            .window_source
+            .resolve(&mut config.side_chat.context_window, None);
+        for field in [
+            ConfigField::ContextWindow,
+            ConfigField::ApproveContextWindow,
+        ] {
+            let row = config_field_projection(field, &config);
+            assert!(!row.required && row.value.is_empty());
+            assert!(row.window_hint.unwrap().contains(&advertised.to_string()));
+        }
+        let side = config_field_projection(ConfigField::SideChatContextWindow, &config);
+        assert!(side.value.is_empty());
+        let hint = side.window_hint.unwrap();
+        assert!(
+            hint.contains("取得できない")
+                && hint.contains(&config.side_chat.context_window.to_string())
+        );
     }
 
     #[test]
@@ -3161,6 +3295,7 @@ mod tests {
     fn preferences_config_fields_project_global_values_not_root_effective_overrides() {
         let mut global = crate::config::ResolvedConfig::default();
         global.model.model = "global-model".to_string();
+        global.model.window_source = crate::config::ContextWindowSource::Configured;
         global.model.context_window = 32_768;
         let mut state = DesktopState::new(
             super::super::models::DesktopSnapshot {
@@ -3229,6 +3364,7 @@ mod tests {
     #[test]
     fn inherited_session_local_context_projects_as_a_blank_optional_override() {
         let mut global = crate::config::ResolvedConfig::default();
+        global.model.window_source = crate::config::ContextWindowSource::Configured;
         global.model.context_window = 32_768;
         global.model.max_output_tokens = 2_048;
         let session = crate::session::SessionRecord {

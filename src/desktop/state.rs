@@ -1602,6 +1602,11 @@ impl DesktopState {
         self.provider_config.replace_effective_config(effective);
     }
 
+    pub(super) fn display_host_windows(&mut self, windows: crate::llm::model_probe::HostWindows) {
+        windows.apply_main(&mut self.global_config);
+        windows.apply_side(&mut self.global_config);
+    }
+
     pub fn global_config(&self) -> &ResolvedConfig {
         &self.global_config
     }
@@ -1813,7 +1818,7 @@ impl DesktopState {
         self.provider_config.provider_api_key_env_input =
             global_config.model.api_key_env.clone().unwrap_or_default();
         self.provider_config.provider_context_window_input =
-            self.global_config.model.context_window.to_string();
+            crate::config::ConfigField::ContextWindow.editor_value(&self.global_config);
         self.provider_config.provider_selected_model_id_input = global_config.model.model.clone();
         if self.provider_config.provider_loaded_base_url.is_none() {
             self.provider_config.provider_models = initial_provider_models(&global_config);
@@ -2307,12 +2312,9 @@ impl DesktopState {
             .api_key_env
             .clone()
             .unwrap_or_default();
-        self.provider_config.provider_context_window_input = self
-            .provider_config
-            .effective_config
-            .model
-            .context_window
-            .to_string();
+        self.provider_config.provider_context_window_input =
+            crate::config::ConfigField::ContextWindow
+                .editor_value(&self.provider_config.effective_config);
         self.provider_config.provider_loaded_base_url = None;
         self.provider_config.provider_loaded_profile = None;
         self.provider_config.provider_loaded_api_key_env = None;
@@ -2365,7 +2367,14 @@ fn session_provider_settings_match(current: &ResolvedConfig, next: &ResolvedConf
         && current.model.provider_profile == next.model.provider_profile
         && current.model.api_key_env == next.model.api_key_env
         && current.model.extra_headers == next.model.extra_headers
-        && current.model.context_window == next.model.context_window
+        && current
+            .model
+            .window_source
+            .configured(current.model.context_window)
+            == next
+                .model
+                .window_source
+                .configured(next.model.context_window)
 }
 
 const fn session_status_from_run_status(status: RunStatus) -> SessionStatus {
@@ -2428,7 +2437,8 @@ fn provider_info_from_config(config: &ResolvedConfig) -> ProviderModelInfo {
     ProviderModelInfo {
         id: config.model.model.clone(),
         display_name: Some(config.model.model.clone()),
-        context_window: Some(config.model.context_window),
+        context_window: (config.model.window_source == crate::config::ContextWindowSource::Host)
+            .then_some(config.model.context_window),
         max_output_tokens: None,
         supports_images: Some(config.model.supports_images),
         supports_tools: Some(config.model.supports_tools),
@@ -4347,6 +4357,7 @@ mod tests {
         let mut global = ResolvedConfig::default();
         global.model.base_url = "http://127.0.0.1:1234".to_string();
         global.model.model = "global-model".to_string();
+        global.model.window_source = crate::config::ContextWindowSource::Configured;
         global.model.context_window = 32_768;
         global.model.max_output_tokens = 2_048;
         let mut state = DesktopState::new(snapshot(Vec::new(), 0), global.clone());
@@ -4592,6 +4603,7 @@ mod tests {
         let session_id = SessionId::new();
         let current = session_record(session_id);
         let mut global = ResolvedConfig::default();
+        global.model.window_source = crate::config::ContextWindowSource::Configured;
         global.model.context_window = 32_768;
         let mut state = DesktopState::new(
             snapshot(

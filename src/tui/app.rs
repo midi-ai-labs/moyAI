@@ -1128,7 +1128,12 @@ impl TuiController {
             provider_connection: Some(
                 crate::session::SessionProviderConnection::from_model_config(&candidate.model),
             ),
-            context_window: Some(candidate.model.context_window),
+            context_window: candidate
+                .model
+                .window_source
+                .configured(candidate.model.context_window),
+            reset_model_parameters: current.model_parameters.context_window.is_some()
+                && candidate.model.window_source != crate::config::ContextWindowSource::Configured,
             ..Default::default()
         };
         match self
@@ -1162,6 +1167,7 @@ impl TuiController {
                 applied.model.extra_headers = durable.model.extra_headers;
                 applied.model.extra_body_json = durable.model.extra_body_json;
                 applied.model.context_window = durable.model.context_window;
+                applied.model.window_source = durable.model.window_source;
                 applied.model.max_output_tokens = durable.model.max_output_tokens;
                 applied.model.temperature = durable.model.temperature;
                 applied.model.top_p = durable.model.top_p;
@@ -4074,6 +4080,7 @@ mod key_tests {
             std::collections::BTreeMap::from([("X-Provider".to_string(), "omlx-test".to_string())]);
         candidate.model.extra_body_json =
             Some(serde_json::json!({"api_key": "must-not-be-session-owned"}));
+        candidate.model.window_source = crate::config::ContextWindowSource::Configured;
         candidate.model.context_window = 65_536;
         candidate.model.max_output_tokens = 4_096;
         candidate.model.temperature = Some(0.3);
@@ -4134,6 +4141,28 @@ mod key_tests {
         assert_eq!(controller.effective_config.model.temperature, None);
         assert_eq!(controller.effective_config.model.top_p, None);
         assert_eq!(controller.effective_config.model.top_k, None);
+
+        controller.config_editor = ConfigEditorState::from_tui_config(&controller.effective_config);
+        controller
+            .config_editor
+            .fields
+            .iter_mut()
+            .find(|field| field.key == crate::config::ConfigField::ContextWindow)
+            .expect("context window field")
+            .value
+            .clear();
+        controller
+            .handle_config_editor_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE))
+            .await
+            .expect("F2 clear context window");
+        let reloaded = controller
+            .app
+            .session_service
+            .get_session(session_id)
+            .await
+            .expect("durable session after clearing the override");
+        assert_eq!(reloaded.model_parameters.context_window, None);
+        assert_eq!(reloaded.model, durable.model);
     }
 
     fn set_tui_access_mode_field(controller: &mut TuiController, value: &str) {

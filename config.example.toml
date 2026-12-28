@@ -11,7 +11,7 @@ provider_profile = "lm_studio"
 connect_timeout_ms = 10000
 request_timeout_ms = 3600000
 max_retries = 10
-context_window = 131072
+# Optional context_window: omit to use the capacity reported by this model host.
 # Optional automatic compaction threshold; omit to use the normal working context limit.
 # Must be positive and no greater than the effective input limit derived from context_window.
 # The earlier of this threshold and the normal working context limit starts compaction.
@@ -35,7 +35,7 @@ provider_profile = "lm_studio"
 connect_timeout_ms = 10000
 request_timeout_ms = 3600000
 max_retries = 10
-context_window = 131072
+# Optional context_window: omit to use the capacity reported by this model host.
 # Side Chat does not inherit Main's API-key reference, headers, tools, or images.
 
 # Optional independent connection for the tool-free Guardian in auto_review mode.
@@ -47,7 +47,7 @@ context_window = 131072
 # provider_profile = "lm_studio"
 # api_key_env = "" # Empty means no API-key reference; use a variable name when needed.
 # extra_headers = {}
-# context_window = 131072
+# Optional context_window: omit to use the capacity reported by this model host.
 # request_timeout_ms = 60000 # Total review deadline, including authority retrieval.
 # connect_timeout_ms = 10000
 # max_retries = 10

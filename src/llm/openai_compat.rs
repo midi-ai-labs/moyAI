@@ -115,6 +115,10 @@ impl fmt::Debug for OpenAiCompatClient {
 
 #[async_trait(?Send)]
 impl LlmClient for OpenAiCompatClient {
+    fn uses_direct_catalog(&self) -> bool {
+        true
+    }
+
     async fn stream_chat(
         &self,
         request: ChatRequest,

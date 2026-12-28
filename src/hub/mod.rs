@@ -84,6 +84,42 @@ pub struct CatalogChange {
     pub summary: String,
 }
 
+/// Observed host allocations, separate from the reviewed model definitions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubContextWindow {
+    pub minimum: Option<u32>,
+    pub has_unknown: bool,
+}
+
+impl HubConnectionProjection {
+    /// Until the first request reports actual usage, show the limit the selected
+    /// Main route would use, including a session-specific numeric override.
+    pub(crate) fn main_context_limit(&self, config: &crate::config::ResolvedConfig) -> u32 {
+        let mut value = config.model.context_window;
+        if self.main_mode == HubRouteMode::Hub {
+            let capacity = self
+                .main_review
+                .as_ref()
+                .zip(self.catalog.as_ref())
+                .and_then(|(review, catalog)| review.selection.context_window(catalog).limit());
+            let mut source = config.model.window_source;
+            source.resolve(&mut value, capacity);
+        }
+        value
+    }
+}
+
+impl HubContextWindow {
+    pub(crate) fn limit(self) -> Option<u32> {
+        let minimum = self.minimum?;
+        Some(if self.has_unknown {
+            minimum.min(crate::config::DEFAULT_MODEL_CONTEXT_WINDOW)
+        } else {
+            minimum
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubCatalog {
     pub hub_id: String,
@@ -91,6 +127,8 @@ pub struct HubCatalog {
     pub revision: CatalogRevision,
     pub models: Vec<HubModel>,
     pub changes: Vec<CatalogChange>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub context_windows: std::collections::BTreeMap<String, HubContextWindow>,
     #[serde(default)]
     pub team_default_model_id: Option<String>,
     #[serde(default)]
@@ -139,6 +177,9 @@ impl HubCatalog {
                 return Err(HubError::InvalidCatalog);
             }
         }
+        if self.context_windows.keys().any(|k| !ids.contains(k)) {
+            return Err(HubError::InvalidCatalog);
+        }
         self.default_selections.validate_shape()?;
         let mut previous = None;
         for change in &self.changes {
@@ -164,7 +205,12 @@ impl HubCatalog {
             return Err(HubError::RevisionRollback);
         }
         if self.revision == previous.revision && self != previous {
-            return Err(HubError::InvalidCatalog);
+            // A reload can change the allocation without changing any reviewed fact.
+            let mut expected = previous.clone();
+            expected.context_windows.clone_from(&self.context_windows);
+            if self != &expected {
+                return Err(HubError::InvalidCatalog);
+            }
         }
         let mut diff = CatalogDiff {
             software_changed: self.software_version != previous.software_version,
@@ -237,6 +283,20 @@ pub struct HubSelection {
 }
 
 impl HubSelection {
+    pub(crate) fn context_window(&self, catalog: &HubCatalog) -> HubContextWindow {
+        let mut result = HubContextWindow::default();
+        for model in self.selectable_models(catalog) {
+            let window = catalog.context_windows.get(&model.id);
+            if let Some(n) = window.and_then(|w| w.minimum).filter(|n| *n > 0) {
+                result.minimum = Some(result.minimum.map_or(n, |min| min.min(n)));
+            } else {
+                result.has_unknown = true;
+            }
+            result.has_unknown |= window.is_some_and(|w| w.has_unknown);
+        }
+        result
+    }
+
     pub(super) fn selectable_models<'a>(
         &'a self,
         catalog: &'a HubCatalog,

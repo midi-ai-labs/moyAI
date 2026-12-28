@@ -27,6 +27,7 @@ impl HubCatalogBaseline {
 
     fn catalog(&self) -> HubCatalog {
         HubCatalog {
+            context_windows: Default::default(),
             hub_id: self.hub_id.clone(),
             revision: self.revision,
             software_version: self.software_version.clone(),

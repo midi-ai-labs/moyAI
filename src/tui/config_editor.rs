@@ -547,12 +547,24 @@ fn prepare_config_section_update(
             if base.approve.is_none() && !approve_values.is_empty() {
                 // These edits were explicit relative to the original Main.
                 // Equality with the newly saved Main must not erase ownership.
-                base.approve = Some(ApproveConfig::from_model(&base.model));
+                let mut approve = ApproveConfig::from_model(&base.model);
+                approve.window_source.reset(&mut approve.context_window);
+                base.approve = Some(approve);
             }
             let resolved = build_resolved_config_from_field_values(&base, &approve_values)?;
             if let Some(approve) = resolved.approve {
                 let mut snapshot =
                     toml::Value::try_from(&approve).map_err(|error| error.to_string())?;
+                if approve
+                    .window_source
+                    .configured(approve.context_window)
+                    .is_none()
+                {
+                    snapshot
+                        .as_table_mut()
+                        .expect("Approve table")
+                        .remove("context_window");
+                }
                 // An omitted credential reference would inherit Main when this
                 // independent snapshot is loaded into a fresh config owner.
                 snapshot
@@ -778,6 +790,56 @@ mod tests {
     }
 
     #[test]
+    fn saved_context_windows_can_be_cleared_without_pin_on_next_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(temp.path().join("config.toml")).unwrap();
+        let value = crate::config::DEFAULT_MODEL_CONTEXT_WINDOW;
+        std::fs::write(&path,format!("[model]\ncontext_window={value}\n[side_chat]\ncontext_window={value}\n[approve]\ncontext_window={value}\n")).unwrap();
+        let base = load_saved_config(&path);
+        let fields = [
+            ConfigField::ContextWindow,
+            ConfigField::ApproveContextWindow,
+            ConfigField::SideChatContextWindow,
+        ];
+        for field in fields {
+            assert_eq!(field.editor_value(&base), value.to_string());
+        }
+        let editor = ConfigEditorState::from_config_values(
+            &base,
+            fields
+                .map(|field| (field.label().to_string(), String::new()))
+                .into(),
+        )
+        .unwrap();
+        let mut auto = save_config_sections_resolved(&path, &editor).unwrap();
+        auto.model
+            .window_source
+            .resolve(&mut auto.model.context_window, Some(value + 1));
+        assert_eq!(auto.model.context_window, value + 1);
+        for field in fields {
+            assert_eq!(field.editor_value(&auto), "");
+        }
+        let full = ConfigEditorState::from_complete_config_values(
+            &auto,
+            ConfigField::ALL
+                .into_iter()
+                .map(|f| (f.label().to_string(), f.editor_value(&auto)))
+                .collect(),
+        )
+        .unwrap();
+        save_config_sections_resolved(&path, &full).unwrap();
+        let reloaded = load_saved_config(&path);
+        for field in fields {
+            assert_eq!(field.editor_value(&reloaded), "");
+        }
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("context_window")
+        );
+    }
+
+    #[test]
     fn first_approval_edit_persists_a_complete_independent_snapshot() {
         let temp = tempfile::tempdir().unwrap();
         let path = Utf8PathBuf::from_path_buf(temp.path().join("config.toml")).unwrap();
@@ -794,7 +856,8 @@ mod tests {
         assert_eq!(snapshot.extra_headers, base.model.extra_headers);
         let document: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(document["approve"].as_table().unwrap().len(), 9);
+        assert_eq!(document["approve"].as_table().unwrap().len(), 8);
+        assert!(document["approve"].get("context_window").is_none());
         let editor = ConfigEditorState::from_config_values(
             &committed,
             vec![
@@ -841,7 +904,8 @@ mod tests {
         assert_eq!(loaded.model.base_url, "https://new-main.example/v1");
         let document: toml::Value =
             toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(document["approve"].as_table().unwrap().len(), 9);
+        assert_eq!(document["approve"].as_table().unwrap().len(), 8);
+        assert!(document["approve"].get("context_window").is_none());
     }
 
     #[test]

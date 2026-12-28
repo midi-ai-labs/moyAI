@@ -701,6 +701,11 @@ pub fn validate_toolless_text_response(
 
 #[async_trait(?Send)]
 pub trait LlmClient: Send + Sync {
+    /// Only Direct clients may query the configured endpoint for metadata.
+    fn uses_direct_catalog(&self) -> bool {
+        false
+    }
+
     /// None for ordinary clients; Some reserves additional routed input before compaction.
     fn pending_system_prompt_tokens(&self) -> Option<usize> {
         None

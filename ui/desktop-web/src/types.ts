@@ -160,6 +160,7 @@ export interface InitialSetupMutationTarget {
 }
 
 export interface ConfigFieldProjection {
+  window_hint?: string | null;
   key: string;
   value: string;
   sensitive: boolean;

@@ -9960,12 +9960,24 @@ mod tests {
                 loaded.approve.as_ref().unwrap().base_url,
                 config.model.base_url
             );
+            let document: toml::Value = toml::from_str(&saved_text).unwrap();
+            let approval = document["approve"].as_table().unwrap();
+            for key in [
+                "api_key_env",
+                "base_url",
+                "connect_timeout_ms",
+                "extra_headers",
+                "max_retries",
+                "model",
+                "provider_profile",
+                "request_timeout_ms",
+            ] {
+                assert!(approval.contains_key(key), "missing approve.{key}");
+            }
+            assert!(!approval.contains_key("context_window"));
             assert_eq!(
-                toml::from_str::<toml::Value>(&saved_text).unwrap()["approve"]
-                    .as_table()
-                    .unwrap()
-                    .len(),
-                9
+                crate::config::ConfigField::ApproveContextWindow.editor_value(&loaded),
+                ""
             );
             return;
         }

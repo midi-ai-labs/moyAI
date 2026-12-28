@@ -329,6 +329,43 @@ pub struct FormatterRule {
     pub command: Vec<String>,
 }
 
+/// Runtime provenance only. A discovered capacity must never become an editor override.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContextWindowSource {
+    #[default]
+    Configured,
+    Unresolved,
+    Host,
+    Fallback,
+}
+
+impl ContextWindowSource {
+    pub fn configured(self, value: u32) -> Option<u32> {
+        (self == Self::Configured).then_some(value)
+    }
+
+    pub fn input(self, value: u32) -> String {
+        self.configured(value)
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn resolve(&mut self, value: &mut u32, capacity: Option<u32>) {
+        if *self == Self::Configured {
+            return;
+        }
+        (*self, *value) = match capacity.filter(|n| *n > 0) {
+            Some(n) => (Self::Host, n),
+            None => (Self::Fallback, DEFAULT_MODEL_CONTEXT_WINDOW),
+        };
+    }
+
+    pub fn reset(&mut self, value: &mut u32) {
+        *self = Self::Unresolved;
+        *value = DEFAULT_MODEL_CONTEXT_WINDOW;
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ModelConfig {
     pub base_url: String,
@@ -345,6 +382,8 @@ pub struct ModelConfig {
     pub connect_timeout_ms: u64,
     pub max_retries: u8,
     pub context_window: u32,
+    #[serde(skip)]
+    pub window_source: ContextWindowSource,
     /// Optional automatic compaction threshold; generation limits remain host-owned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_budget_tokens: Option<u32>,
@@ -442,6 +481,8 @@ pub struct SideChatConfig {
     pub system_prompt: String,
     pub provider_profile: ProviderProfile,
     pub context_window: u32,
+    #[serde(skip)]
+    pub window_source: ContextWindowSource,
     pub request_timeout_ms: u64,
     pub connect_timeout_ms: u64,
     pub max_retries: u8,
@@ -456,6 +497,7 @@ impl Default for SideChatConfig {
             system_prompt: String::new(),
             provider_profile: ProviderProfile::LmStudio,
             context_window: DEFAULT_MODEL_CONTEXT_WINDOW,
+            window_source: ContextWindowSource::Unresolved,
             request_timeout_ms: DEFAULT_MODEL_REQUEST_TIMEOUT_MS,
             connect_timeout_ms: 10_000,
             max_retries: DEFAULT_MODEL_MAX_RETRIES,
@@ -489,6 +531,8 @@ pub struct ApproveConfig {
     pub api_key_env: Option<String>,
     pub extra_headers: BTreeMap<String, String>,
     pub context_window: u32,
+    #[serde(skip)]
+    pub window_source: ContextWindowSource,
     pub request_timeout_ms: u64,
     pub connect_timeout_ms: u64,
     pub max_retries: u8,
@@ -503,6 +547,7 @@ impl ApproveConfig {
             api_key_env: model.api_key_env.clone(),
             extra_headers: model.extra_headers.clone(),
             context_window: model.context_window,
+            window_source: model.window_source,
             request_timeout_ms: model.request_timeout_ms,
             connect_timeout_ms: model.connect_timeout_ms,
             max_retries: model.max_retries,
@@ -749,6 +794,7 @@ impl ResolvedConfig {
             model.api_key_env = approve.api_key_env.clone();
             model.extra_headers = approve.extra_headers.clone();
             model.context_window = approve.context_window;
+            model.window_source = approve.window_source;
             model.request_timeout_ms = approve.request_timeout_ms;
             model.connect_timeout_ms = approve.connect_timeout_ms;
             model.max_retries = approve.max_retries;
@@ -1154,6 +1200,7 @@ impl Default for ResolvedConfig {
                 connect_timeout_ms: 10_000,
                 max_retries: DEFAULT_MODEL_MAX_RETRIES,
                 context_window: DEFAULT_MODEL_CONTEXT_WINDOW,
+                window_source: ContextWindowSource::Unresolved,
                 compaction_budget_tokens: None,
                 max_output_tokens: DEFAULT_MODEL_MAX_OUTPUT_TOKENS,
                 temperature: None,

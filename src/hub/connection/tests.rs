@@ -2144,6 +2144,86 @@ async fn heartbeat_reports_current_main_and_side_owners_and_drops_cancelled_or_f
 }
 
 #[tokio::test]
+async fn hub_limits_follow_selectable_hosts_and_preserve_manual_windows() {
+    use crate::config::{
+        ContextWindowSource, DEFAULT_MODEL_CONTEXT_WINDOW as fallback, ResolvedConfig,
+    };
+    let large = fallback + 21;
+    let small = fallback / 2;
+    for (windows, policy, expected) in [
+        (
+            json!({"fast":{"minimum":large,"has_unknown":false},"deep":{"minimum":small,"has_unknown":false}}),
+            HubWaitPolicy::WaitForPreferred,
+            large,
+        ),
+        (
+            json!({"fast":{"minimum":large,"has_unknown":false},"deep":{"minimum":small,"has_unknown":false}}),
+            HubWaitPolicy::AllowSelectedFallback,
+            small,
+        ),
+        (
+            json!({"fast":{"minimum":large,"has_unknown":true}}),
+            HubWaitPolicy::WaitForPreferred,
+            fallback,
+        ),
+        (
+            json!({"fast":{"minimum":small,"has_unknown":true}}),
+            HubWaitPolicy::WaitForPreferred,
+            small,
+        ),
+        (
+            json!({"fast":{"minimum":large,"has_unknown":false}}),
+            HubWaitPolicy::AllowSelectedFallback,
+            fallback,
+        ),
+        (Value::Null, HubWaitPolicy::WaitForPreferred, fallback),
+    ] {
+        let server = Server::start(60_000).await;
+        if !windows.is_null() {
+            *server.state.catalog_override.lock().unwrap() = json!({"context_windows":windows});
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let service = HubConnection::new(store(&temp));
+        let connected = connect_service(&service, &server).await;
+        let mut chosen = selection("fast");
+        chosen.allowed_model_ids.insert("deep".into());
+        chosen.wait_policy = policy;
+        let reviewed = service
+            .save_review(
+                HubReviewContext::Main,
+                chosen,
+                connected.hub_id.unwrap(),
+                connected.catalog.unwrap().revision,
+                connected.settings_revision,
+                connected.connection_generation,
+            )
+            .await
+            .unwrap();
+        enable(&service, reviewed, HubReviewContext::Main).await;
+        let route = service
+            .begin_turn(HubReviewContext::Main, CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        let view = service.projection().await;
+        let mut direct = ResolvedConfig::default();
+        assert_eq!(route.runtime_config(&direct).model.context_window, expected);
+        assert_eq!(view.main_context_limit(&direct), expected);
+        direct.model.window_source = ContextWindowSource::Host;
+        direct.model.context_window = large + 5;
+        assert_eq!(route.runtime_config(&direct).model.context_window, expected);
+        assert_eq!(view.main_context_limit(&direct), expected);
+        direct.model.window_source = ContextWindowSource::Configured;
+        assert_eq!(view.main_context_limit(&direct), large + 5);
+        assert_eq!(
+            route.runtime_config(&direct).model.context_window,
+            large + 5
+        );
+        route.finish().await;
+        service.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn runtime_envelope_uses_only_selectable_models() {
     let preferred_prompt = "Use the preferred model's instructions.";
     let fallback_prompt = "Fallback instructions. ".repeat(200).trim_end().to_string();
@@ -3016,6 +3096,7 @@ async fn runtime_policy_preserves_local_settings_and_refuses_catalog_drift_befor
         .insert("x-private".into(), "secret".into());
     direct.model.system_prompt = "user's instruction".into();
     direct.model.context_window = 12345;
+    direct.model.window_source = crate::config::ContextWindowSource::Configured;
     direct.multi_agent.enabled = true;
     let runtime = route.runtime_config(&direct);
     assert_eq!(runtime.model.model, "deep");

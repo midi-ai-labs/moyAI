@@ -3,6 +3,7 @@ use axum::{Router, routing::get};
 
 fn catalog(revision: u64) -> HubCatalog {
     HubCatalog {
+        context_windows: Default::default(),
         hub_id: "hub-fixture".into(),
         software_version: "0.1.0".into(),
         revision: CatalogRevision::new(revision).unwrap(),
@@ -116,6 +117,15 @@ fn identity_revision_rollback_and_same_revision_mutation_are_distinct() {
         Err(HubError::DifferentHub)
     );
     other = old.clone();
+    other.context_windows.insert(
+        other.models[0].id.clone(),
+        HubContextWindow {
+            minimum: Some(98765),
+            has_unknown: false,
+        },
+    );
+    assert!(other.diff(&old).unwrap().changed.is_empty());
+    assert_eq!(reviewed.check_admission(&other), Ok(()));
     other.models[0].label = "Changed without revision".into();
     assert_eq!(other.diff(&old), Err(HubError::InvalidCatalog));
 }

@@ -425,6 +425,10 @@ impl HubTurnRoute {
         config.model.api_key_env = None;
         config.model.extra_headers.clear();
         config.model.clear_legacy_generation_settings();
+        config.model.window_source.resolve(
+            &mut config.model.context_window,
+            self.context_window().limit(),
+        );
         // All selectable fallback models must support the advertised turn envelope.
         let models: Vec<_> = self
             .inner
@@ -440,6 +444,13 @@ impl HubTurnRoute {
             .all(|model| model.capabilities.contains("vision"));
         config.model.supports_reasoning = false;
         config
+    }
+
+    pub(crate) fn context_window(&self) -> crate::hub::HubContextWindow {
+        self.inner
+            .review
+            .selection
+            .context_window(&self.inner.catalog)
     }
 
     pub fn client(&self) -> Arc<dyn LlmClient> {

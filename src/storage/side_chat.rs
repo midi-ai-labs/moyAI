@@ -1548,6 +1548,7 @@ mod tests {
             provider_profile: ProviderProfile::OpenAiCompatible,
             api_key_env: Some("SIDE_KEY".to_string()),
             context_window: 32_768,
+            window_source: crate::config::ContextWindowSource::Configured,
             request_timeout_ms: 90_000,
             connect_timeout_ms: 7_500,
             max_retries: 3,

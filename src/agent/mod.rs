@@ -299,6 +299,10 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
+    pub(crate) fn uses_direct_catalog(&self) -> bool {
+        self.llm.uses_direct_catalog()
+    }
+
     pub(crate) fn managed_shells(&self) -> crate::tool::shell::ManagedShells {
         let shells = self
             .tool_services

@@ -1577,6 +1577,18 @@ impl RunService {
             .map_or(effective_config.clone(), |route| {
                 route.runtime_config(&effective_config)
             });
+        // Resolve against this turn's connection, after session and per-run overrides.
+        if self.hub_route.is_none() && self.agent_loop.uses_direct_catalog() {
+            let cancel = request.run_control.token();
+            let windows = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                windows = crate::llm::model_probe::discover_context_windows(&runtime_config, false) => Some(windows),
+            };
+            if let Some(windows) = windows {
+                windows.apply_main(&mut runtime_config);
+            }
+        }
         if !image_parts.is_empty() && !runtime_config.model.supports_images {
             return Err(AppRunError::Message(format!(
                 "configured model `{}` does not advertise image support; choose a vision-capable model before sending images",

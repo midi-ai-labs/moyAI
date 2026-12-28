@@ -137,6 +137,7 @@ fn apply_model(target: &mut crate::config::ModelConfig, patch: PartialModelConfi
     }
     if let Some(value) = patch.context_window {
         target.context_window = value;
+        target.window_source = crate::config::ContextWindowSource::Configured;
     }
     if let Some(value) = patch.compaction_budget_tokens {
         target.compaction_budget_tokens = Some(value);
@@ -193,6 +194,7 @@ fn apply_side_chat(target: &mut crate::config::SideChatConfig, patch: PartialSid
     }
     if let Some(value) = patch.context_window {
         target.context_window = value;
+        target.window_source = crate::config::ContextWindowSource::Configured;
     }
     if let Some(value) = patch.request_timeout_ms {
         target.request_timeout_ms = value;
@@ -244,6 +246,7 @@ fn apply_approve(target: &mut crate::config::ApproveConfig, patch: PartialApprov
     }
     if let Some(value) = patch.context_window {
         target.context_window = value;
+        target.window_source = crate::config::ContextWindowSource::Configured;
     }
     if let Some(value) = patch.request_timeout_ms {
         target.request_timeout_ms = value;
@@ -429,7 +432,8 @@ pub fn apply_patch(mut target: ResolvedConfig, patch: PartialResolvedConfig) -> 
         apply_side_chat(&mut target.side_chat, value);
     }
     if let Some(value) = patch.approve {
-        let initial = crate::config::ApproveConfig::from_model(&target.model);
+        let mut initial = crate::config::ApproveConfig::from_model(&target.model);
+        initial.window_source.reset(&mut initial.context_window);
         apply_approve(target.approve.get_or_insert(initial), value);
     }
     if let Some(value) = patch.session {

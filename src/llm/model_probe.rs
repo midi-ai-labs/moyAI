@@ -161,6 +161,132 @@ pub async fn fetch_provider_model_infos(
     Ok(models)
 }
 
+/// Only the selected model's advertised input capacity is used. Never persist
+/// catalogue results or transfer Main credentials to a different connection.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HostWindows {
+    pub main: Option<u32>,
+    pub approve: Option<u32>,
+    pub side: Option<u32>,
+}
+
+impl HostWindows {
+    pub(crate) fn apply_main(self, config: &mut ResolvedConfig) {
+        let model = &mut config.model;
+        model
+            .window_source
+            .resolve(&mut model.context_window, self.main);
+        if let Some(approve) = &mut config.approve {
+            approve
+                .window_source
+                .resolve(&mut approve.context_window, self.approve);
+        }
+    }
+
+    pub(crate) fn apply_side(self, config: &mut ResolvedConfig) {
+        let side = &mut config.side_chat;
+        side.window_source
+            .resolve(&mut side.context_window, self.side);
+    }
+}
+
+pub(crate) fn side_probe_config(config: &ResolvedConfig) -> ResolvedConfig {
+    let mut probe = config.clone();
+    let side = &config.side_chat;
+    let target = &mut probe.model;
+    target.base_url.clone_from(&side.base_url);
+    target.model.clone_from(&side.model);
+    target.provider_profile = side.provider_profile;
+    target.api_key_env.clone_from(&side.api_key_env);
+    target.extra_headers.clear();
+    target.extra_body_json = None;
+    target.connect_timeout_ms = side.connect_timeout_ms;
+    target.request_timeout_ms = side.request_timeout_ms;
+    target.max_retries = side.max_retries;
+    target.context_window = side.context_window;
+    target.window_source = side.window_source;
+    target.compaction_budget_tokens = None;
+    probe
+}
+
+fn same_catalog(a: &crate::config::ModelConfig, b: &crate::config::ModelConfig) -> bool {
+    a.base_url == b.base_url
+        && a.provider_profile == b.provider_profile
+        && a.api_key_env == b.api_key_env
+        && a.extra_headers == b.extra_headers
+}
+
+pub(crate) async fn model_catalog(config: &ResolvedConfig) -> Vec<ProviderModelInfo> {
+    let model = &config.model;
+    if model.window_source == crate::config::ContextWindowSource::Configured {
+        return Vec::new();
+    }
+    // Discovery is optional. A host without metadata must still be usable.
+    tokio::time::timeout(
+        Duration::from_millis(model.connect_timeout_ms),
+        fetch_provider_model_infos(config, &model.base_url),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default()
+}
+
+pub(crate) fn catalog_window(infos: &[ProviderModelInfo], model: &str) -> Option<u32> {
+    infos
+        .iter()
+        .find(|m| m.id == model.trim())
+        .and_then(|m| m.context_window)
+        .filter(|n| *n > 0)
+}
+
+pub(crate) async fn discover_context_windows(
+    config: &ResolvedConfig,
+    include_side: bool,
+) -> HostWindows {
+    let approve = config
+        .approve
+        .as_ref()
+        .map(|_| config.approve_runtime_config());
+    let side = include_side.then(|| side_probe_config(config));
+    let main = &config.model;
+    let reuse_main = |other: &ResolvedConfig| {
+        main.window_source != crate::config::ContextWindowSource::Configured
+            && same_catalog(main, &other.model)
+    };
+    async fn probe(
+        other: Option<&ResolvedConfig>,
+        main: &crate::config::ModelConfig,
+    ) -> Vec<ProviderModelInfo> {
+        match other {
+            Some(c)
+                if main.window_source == crate::config::ContextWindowSource::Configured
+                    || !same_catalog(main, &c.model) =>
+            {
+                model_catalog(c).await
+            }
+            _ => Vec::new(),
+        }
+    }
+    let (primary, review, sub) = tokio::join!(
+        model_catalog(config),
+        probe(approve.as_ref(), main),
+        probe(side.as_ref(), main)
+    );
+    let window = |other: Option<&ResolvedConfig>, models: &[ProviderModelInfo]| {
+        let c = other?;
+        catalog_window(
+            if reuse_main(c) { &primary } else { models },
+            &c.model.model,
+        )
+    };
+    HostWindows {
+        main: catalog_window(&primary, &main.model),
+        approve: window(approve.as_ref(), &review),
+        side: window(side.as_ref(), &sub),
+    }
+}
+
 pub async fn check_model_availability(
     config: &ResolvedConfig,
     model_override: Option<&str>,
@@ -414,9 +540,9 @@ pub fn apply_provider_model_info_to_config(
     config: &mut crate::config::model::ModelConfig,
     model: &ProviderModelInfo,
 ) {
-    if let Some(context_window) = model.context_window {
-        config.context_window = context_window;
-    }
+    config
+        .window_source
+        .resolve(&mut config.context_window, model.context_window);
     if let Some(value) = model.supports_images {
         config.supports_images = value;
     }
@@ -751,19 +877,14 @@ fn parse_lmstudio_model_infos(payload: &Value) -> Vec<ProviderModelInfo> {
         models.push(ProviderModelInfo {
             id: id.trim().to_string(),
             display_name: string_field(entry, &["display_name", "displayName", "name"]),
-            context_window: loaded_instance
-                .and_then(|loaded| {
-                    number_field_u32(
-                        loaded,
-                        &["context_length", "contextLength", "num_ctx", "numCtx"],
-                    )
-                })
-                .or_else(|| {
-                    number_field_u32(
-                        entry,
-                        &["context_length", "contextLength", "num_ctx", "numCtx"],
-                    )
-                }),
+            context_window: loaded_instance.and_then(|instance| {
+                let names = &["context_length", "contextLength", "num_ctx", "numCtx"];
+                instance
+                    .get("config")
+                    .and_then(|cfg| number_field_u32(cfg, names))
+                    .or_else(|| number_field_u32(instance, names))
+                    .filter(|n| *n > 0)
+            }),
             max_output_tokens: loaded_instance
                 .and_then(|loaded| {
                     number_field_u32(
@@ -861,7 +982,13 @@ fn preferred_loaded_instance(entry: &Value) -> Option<&Value> {
         .get("loaded_instances")
         .or_else(|| entry.get("loadedInstances"))
         .and_then(Value::as_array)
-        .and_then(|instances| instances.first())
+        .and_then(|instances| {
+            let key = string_field(entry, &["key", "id"])?;
+            instances
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(key.as_str()))
+                .or_else(|| instances.first())
+        })
 }
 
 fn lmstudio_model_load_state(entry: &Value) -> ProviderModelLoadState {
@@ -1149,6 +1276,78 @@ mod tests {
         assert_eq!(models[0].load_state, ProviderModelLoadState::NotLoaded);
     }
 
+    #[tokio::test]
+    async fn resolve_separate_windows_from_one_catalog_and_preserve_explicit_value() {
+        use crate::config::{ContextWindowSource, DEFAULT_MODEL_CONTEXT_WINDOW as fallback};
+        use axum::{Json, Router, routing::get};
+        let advertised = fallback + 1;
+        let review = fallback + 2;
+        let app = Router::new().route(
+            "/v1/models",
+            get(move || async move {
+                Json(serde_json::json!({"data":[
+                {"id":"other","context_length":review},
+                {"id":"primary","context_length":advertised},
+                {"id":"side","context_length":0}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = ResolvedConfig::default();
+        config.model.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        config.model.provider_profile = ProviderProfile::OpenAiCompatible;
+        config.model.model = "primary".into();
+        config.model.api_key_env = None;
+        let mut approve = crate::config::ApproveConfig::from_model(&config.model);
+        approve.model = "other".into();
+        config.approve = Some(approve);
+        config.side_chat.base_url.clone_from(&config.model.base_url);
+        config.side_chat.provider_profile = config.model.provider_profile;
+        config.side_chat.api_key_env = None;
+        config.side_chat.model = "side".into();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let windows = discover_context_windows(&config, true).await;
+        windows.apply_main(&mut config);
+        windows.apply_side(&mut config);
+        assert_eq!(config.model.context_window, advertised);
+        assert_eq!(config.approve_model().context_window, review);
+        assert_eq!(config.side_chat.context_window, fallback);
+        assert_eq!(
+            config.side_chat.window_source,
+            ContextWindowSource::Fallback
+        );
+        config.model.context_window = fallback;
+        config.model.window_source = ContextWindowSource::Configured;
+        config.side_chat.model = "primary".into();
+        let windows = discover_context_windows(&config, true).await;
+        windows.apply_main(&mut config);
+        windows.apply_side(&mut config);
+        assert_eq!(config.model.context_window, fallback);
+        assert_eq!(config.side_chat.context_window, advertised);
+        assert_eq!(config.side_chat.window_source, ContextWindowSource::Host);
+        config.side_chat.model = "missing".into();
+        discover_context_windows(&config, true)
+            .await
+            .apply_side(&mut config);
+        assert_eq!(
+            config.side_chat.window_source,
+            ContextWindowSource::Fallback
+        );
+        assert_eq!(config.side_chat.context_window, fallback);
+        server.abort();
+    }
+
+    #[test]
+    fn lmstudio_uses_loaded_config_instead_of_the_published_maximum() {
+        let allocated = crate::config::DEFAULT_MODEL_CONTEXT_WINDOW / 2;
+        let payload = serde_json::json!({"models":[{"key":"local",
+            "max_context_length":allocated*3, "context_length":allocated*2,
+            "loaded_instances":[{"id":"other","config":{"context_length":allocated*2}},{"id":"local","config":{"context_length":allocated}}]}]});
+        let infos = parse_lmstudio_model_infos(&payload);
+        assert_eq!(catalog_window(&infos, "local"), Some(allocated));
+    }
+
     #[test]
     fn lmstudio_parser_uses_loaded_instance_context_as_active_context() {
         let payload = serde_json::json!({
@@ -1394,7 +1593,7 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "native-model");
         assert_eq!(models[0].source, "lmstudio_api");
-        assert_eq!(models[0].context_window, Some(32_768));
+        assert_eq!(models[0].context_window, None, "no loaded instance");
         assert_eq!(models[0].max_output_tokens, Some(4096));
         assert_eq!(models[0].supports_tools, Some(true));
         assert_eq!(models[0].supports_reasoning, Some(true));

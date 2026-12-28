@@ -201,6 +201,11 @@ enum RuntimeMessage {
         target: ProjectDeleteRequestTarget,
         result: Result<WorkspaceLoadResult, String>,
     },
+    ContextWindowsLoaded {
+        generation: u64,
+        revision: u64,
+        windows: crate::llm::model_probe::HostWindows,
+    },
     ModelCatalogLoaded {
         request_id: LatestRequestId,
         target: ProviderCatalogRequestTarget,
@@ -710,7 +715,8 @@ impl RuntimeMessage {
             RuntimeMessage::ProjectDeleted { .. } => {
                 RuntimeMessageAsyncContract::BackgroundOperation
             }
-            RuntimeMessage::ModelCatalogLoaded { .. } => {
+            RuntimeMessage::ContextWindowsLoaded { .. }
+            | RuntimeMessage::ModelCatalogLoaded { .. } => {
                 RuntimeMessageAsyncContract::ProviderOperation
             }
             RuntimeMessage::DoclingReadinessChecked { .. } => {
@@ -1449,6 +1455,8 @@ pub(crate) struct DesktopController {
     session_projection_refresh_requests: LatestRequestTracker<SessionRefreshRequestTarget>,
     durable_agent_activity_refresh_requests: LatestRequestTracker<SessionRefreshRequestTarget>,
     history_export_requests: LatestRequestTracker<HistoryExportRequestTarget>,
+    // Keep the generation after completion so a refresh cannot start another probe.
+    window_probe: Option<(u64, Option<u64>)>,
     provider_catalog_requests: LatestRequestTracker<ProviderCatalogRequestTarget>,
     docling_readiness_requests: LatestRequestTracker<DoclingReadinessRequestTarget>,
     access_mode_persistence_requests: LatestRequestTracker<AccessModePersistenceTarget>,
@@ -1721,6 +1729,7 @@ impl DesktopController {
             session_projection_refresh_requests: LatestRequestTracker::default(),
             durable_agent_activity_refresh_requests: LatestRequestTracker::default(),
             history_export_requests: LatestRequestTracker::default(),
+            window_probe: None,
             provider_catalog_requests: LatestRequestTracker::default(),
             docling_readiness_requests: LatestRequestTracker::default(),
             access_mode_persistence_requests: LatestRequestTracker::default(),
@@ -1743,7 +1752,45 @@ impl DesktopController {
         Ok(controller)
     }
 
+    fn refresh_window_hints(&mut self) {
+        use super::state::DesktopOverlay;
+        if !matches!(
+            self.state.view.overlay,
+            DesktopOverlay::ProviderEditor
+                | DesktopOverlay::ConfigEditor
+                | DesktopOverlay::SessionSettings
+        ) {
+            self.window_probe = None;
+            return;
+        }
+        let generation = self.state.provider_config.config_generation;
+        if self.window_probe.is_some_and(|(g, _)| g == generation) {
+            return;
+        }
+        let revision = self.projection_revision;
+        self.window_probe = Some((generation, Some(revision)));
+        let config = self.state.global_config().clone();
+        let tx = self.runtime_tx.clone();
+        std::thread::spawn(move || {
+            let windows = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map(|rt| {
+                    rt.block_on(crate::llm::model_probe::discover_context_windows(
+                        &config, true,
+                    ))
+                })
+                .unwrap_or_default();
+            let _ = tx.send(RuntimeMessage::ContextWindowsLoaded {
+                generation,
+                revision,
+                windows,
+            });
+        });
+    }
+
     pub(crate) fn next_web_state(&mut self) -> Result<DesktopWebState, String> {
+        self.refresh_window_hints();
         self.discard_terminal_pending_permission();
         self.reconcile_pending_initial_setup_config_import_owner();
         self.reconcile_attachment_asset_authorizations()?;
@@ -1796,6 +1843,12 @@ impl DesktopController {
                 .as_ref()
                 .map(|pending| (pending.confirmation_id, &pending.request)),
         );
+        if matches!(self.window_probe, Some((_, Some(_)))) {
+            projection.async_polling_required = true;
+            projection
+                .pending_async_operations
+                .push("context_windows".into());
+        }
         if let Some(session) = self.state.app_state.current_session_id {
             projection.deferred_permissions = self
                 .app
@@ -3202,11 +3255,11 @@ impl DesktopController {
         }
     }
 
-    fn provider_selection_patch(
+    fn provider_selection(
         &mut self,
-        baseline: &ResolvedConfig,
+        baseline: ResolvedConfig,
         input_matches_baseline: bool,
-    ) -> Option<PartialResolvedConfig> {
+    ) -> Option<ResolvedConfig> {
         let base_url =
             normalize_provider_base_url(&self.state.provider_config.provider_base_url_input);
         if base_url.is_empty() {
@@ -3233,8 +3286,11 @@ impl DesktopController {
         let connection_target_changed = normalize_provider_base_url(&baseline_model.base_url)
             != base_url
             || baseline_model.provider_profile != self.state.provider_config.provider_profile_input;
-        let limit_only_update =
-            input_matches_baseline && context_window != baseline_model.context_window;
+        let limit_only_update = input_matches_baseline
+            && context_window
+                != baseline_model
+                    .window_source
+                    .configured(baseline_model.context_window);
         let mut hydrated_model_config = baseline_model.clone();
         hydrated_model_config.base_url = base_url.clone();
         hydrated_model_config.model = model.clone();
@@ -3250,15 +3306,14 @@ impl DesktopController {
         {
             apply_provider_model_info_to_config(&mut hydrated_model_config, info);
         }
-        hydrated_model_config.context_window = context_window;
-        Some(PartialResolvedConfig {
+        let patch = PartialResolvedConfig {
             model: Some(PartialModelConfig {
                 base_url: Some(base_url),
                 model: Some(model),
                 provider_profile: Some(hydrated_model_config.provider_profile),
                 api_key_env: Some(hydrated_model_config.api_key_env.clone()),
                 extra_headers: Some(hydrated_model_config.extra_headers.clone()),
-                context_window: Some(hydrated_model_config.context_window),
+                context_window,
                 supports_tools: Some(hydrated_model_config.supports_tools),
                 supports_images: Some(hydrated_model_config.supports_images),
                 parallel_tool_calls: Some(hydrated_model_config.parallel_tool_calls),
@@ -3266,21 +3321,33 @@ impl DesktopController {
                 ..PartialModelConfig::default()
             }),
             ..PartialResolvedConfig::default()
-        })
+        };
+        let mut applied = apply_config_patch(baseline, patch);
+        if context_window.is_none() {
+            let target = &mut applied.model;
+            target.window_source.reset(&mut target.context_window);
+            if self.state.provider_catalog_owns_current_target()
+                && let Some(info) = self.state.selected_provider_model_info()
+                && info.source != "config"
+            {
+                target
+                    .window_source
+                    .resolve(&mut target.context_window, info.context_window);
+            }
+        }
+        Some(applied)
     }
 
     fn apply_provider_selection_to_effective_config(&mut self) -> Option<ResolvedConfig> {
         let baseline = self.state.provider_config.effective_config.clone();
         let input_matches_baseline = self.state.provider_input_matches_effective_target();
-        let patch = self.provider_selection_patch(&baseline, input_matches_baseline)?;
-        Some(apply_config_patch(baseline, patch))
+        self.provider_selection(baseline, input_matches_baseline)
     }
 
     fn apply_provider_selection_to_global_config(&mut self) -> Option<ResolvedConfig> {
         let baseline = self.state.global_config().clone();
         let input_matches_baseline = self.state.provider_input_matches_global_target();
-        let patch = self.provider_selection_patch(&baseline, input_matches_baseline)?;
-        Some(apply_config_patch(baseline, patch))
+        self.provider_selection(baseline, input_matches_baseline)
     }
 
     fn provider_config_persistence_candidate(
@@ -3312,7 +3379,7 @@ impl DesktopController {
                 ),
                 (
                     ConfigField::ContextWindow.label().to_string(),
-                    config.model.context_window.to_string(),
+                    ConfigField::ContextWindow.editor_value(config),
                 ),
                 (
                     ConfigField::SupportsTools.label().to_string(),
@@ -4478,6 +4545,18 @@ impl DesktopController {
                         Err(error) => self.state.set_status_message(format!(
                             "プロジェクトを削除できませんでした: {error}"
                         )),
+                    }
+                }
+                RuntimeMessage::ContextWindowsLoaded {
+                    generation,
+                    revision,
+                    windows,
+                } => {
+                    if self.window_probe == Some((generation, Some(revision)))
+                        && self.state.provider_config.config_generation == generation
+                    {
+                        self.window_probe = Some((generation, None));
+                        self.state.display_host_windows(windows);
                     }
                 }
                 RuntimeMessage::ModelCatalogLoaded {
@@ -6351,15 +6430,18 @@ fn fallback_workspace_after_project_delete(
         .unwrap_or_else(|| data_dir.join("desktop-workspace-after-delete-2"))
 }
 
-fn parse_provider_limit_input(label: &str, value: &str) -> Result<u32, String> {
+fn parse_provider_limit_input(label: &str, value: &str) -> Result<Option<u32>, String> {
     let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
     let parsed = trimmed
         .parse::<u32>()
         .map_err(|_| format!("{label} must be a positive integer"))?;
     if parsed == 0 {
         return Err(format!("{label} must be greater than 0"));
     }
-    Ok(parsed)
+    Ok(Some(parsed))
 }
 
 fn normalize_image_attachment_path(base: &Utf8Path, input: &str) -> Result<Utf8PathBuf, String> {

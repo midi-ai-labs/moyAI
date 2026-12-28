@@ -276,6 +276,18 @@ pub fn resolved_config_for_session(
     effective.permissions.access_mode = session.access_mode;
     if let Some(value) = session.model_parameters.context_window {
         effective.model.context_window = value;
+        effective.model.window_source = crate::config::ContextWindowSource::Configured;
+    } else if effective.model.window_source != crate::config::ContextWindowSource::Configured
+        && (endpoint_changed
+            || session.model != global.model.model
+            || effective.model.provider_profile != global.model.provider_profile
+            || effective.model.api_key_env != global.model.api_key_env
+            || effective.model.extra_headers != global.model.extra_headers)
+    {
+        effective
+            .model
+            .window_source
+            .reset(&mut effective.model.context_window);
     }
     effective
 }
