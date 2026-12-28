@@ -55,6 +55,10 @@ impl AppBootstrap {
             Self::build_with_store_with_root_mode(&restored.directory, run_args, store, root_mode)
                 .await?;
         app.resolved_run_session_id = restored.session_id;
+        #[cfg(feature = "tauri-desktop")]
+        if matches!(command, CliCommand::Desktop(_)) {
+            app.run_service.resume_project_memory().await;
+        }
         Ok(app)
     }
 

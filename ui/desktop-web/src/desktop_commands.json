@@ -50,6 +50,7 @@
   "show_help_menu",
   "show_about",
   "show_project_menu",
+  "project_memory",
   "create_project_from_picker",
   "show_config_editor",
   "show_session_settings",

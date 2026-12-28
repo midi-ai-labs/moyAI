@@ -17,7 +17,8 @@ function observeDesktopCommand(name: string, args: Record<string, unknown>): voi
   try {
     (observer as (observation: DesktopCommandObservation) => void)({
       name,
-      args: structuredClone(name === "hub_connect" ? { ...args, token: "[redacted]" }
+      args: structuredClone(name === "project_memory" ? { request: "[redacted]" }
+        : name === "hub_connect" ? { ...args, token: "[redacted]" }
         : name === "shared_work_command" && (args.request as Record<string, unknown>)?.kind === "login"
           ? { ...args, request: { ...(args.request as Record<string, unknown>), password: "[redacted]" } }
         : name === "shared_work_command" && (args.request as Record<string, unknown>)?.kind === "setup_password"

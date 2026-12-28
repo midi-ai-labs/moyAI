@@ -20,7 +20,7 @@ const INTERNAL_FILE_QUARANTINE_TICK_BUDGET: usize = 64;
 
 #[derive(Clone)]
 pub struct SqliteStore {
-    connection: Arc<Mutex<Connection>>,
+    pub(super) connection: Arc<Mutex<Connection>>,
     // A fixed reader keeps ordinary Desktop/session projection traffic from becoming a
     // Guardian authority failure. Contention on this reader still fails closed without waiting.
     permission_guardian_authority_connection: Arc<Mutex<Connection>>,

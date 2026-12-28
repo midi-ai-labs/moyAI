@@ -117,6 +117,7 @@ macro_rules! desktop_command_manifest {
             show_help_menu,
             show_about,
             show_project_menu,
+            project_memory,
             create_project_from_picker,
             show_config_editor,
             show_hub_editor,
@@ -4251,6 +4252,81 @@ async fn show_about(
         Ok(())
     })
     .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum MemoryAction {
+    View,
+    Set {
+        expected: Option<ulid::Ulid>,
+        enabled: bool,
+    },
+    Edit {
+        id: ulid::Ulid,
+        revision: ulid::Ulid,
+        title: String,
+        detail: String,
+    },
+    Delete {
+        id: ulid::Ulid,
+        revision: ulid::Ulid,
+    },
+}
+
+#[tauri::command]
+async fn project_memory(
+    controller: State<'_, SharedController>,
+    index: Option<usize>,
+    expected_target: Option<DesktopRowMutationTarget>,
+    request: MemoryAction,
+) -> Result<crate::storage::project_memory::View, String> {
+    let mut controller = controller.lock().await;
+    controller.drain_runtime_messages();
+    let project = match (index, expected_target) {
+        (None, None) => None,
+        (Some(index), Some(target)) => {
+            ensure_indexed_row_mutation_target(
+                &controller,
+                &target,
+                DesktopRowCollection::Project,
+                index,
+            )
+            .map_err(|e| e.message)?;
+            Some(validated_project_id(&controller, index).map_err(|e| e.message)?)
+        }
+        _ => return Err("プロジェクトを開き直してください。".into()),
+    };
+    let memory = crate::storage::project_memory::Memory::new(&controller.app.store);
+    match request {
+        MemoryAction::View => {}
+        MemoryAction::Set { expected, enabled } if project.is_none() => {
+            memory
+                .set_enabled(expected, enabled)
+                .map_err(|e| e.to_string())?;
+            if !enabled {
+                crate::agent::memory::disable();
+            }
+        }
+        MemoryAction::Edit {
+            id,
+            revision,
+            title,
+            detail,
+        } if project.is_some() => memory
+            .revise(
+                project.unwrap(),
+                id,
+                revision,
+                Some((title.trim().into(), detail.trim().into())),
+            )
+            .map_err(|e| e.to_string())?,
+        MemoryAction::Delete { id, revision } if project.is_some() => memory
+            .revise(project.unwrap(), id, revision, None)
+            .map_err(|e| e.to_string())?,
+        _ => return Err("記憶の対象を確認してください。".into()),
+    }
+    memory.view(project).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

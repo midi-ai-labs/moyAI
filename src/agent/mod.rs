@@ -3,6 +3,7 @@
 mod compaction;
 pub mod context_manager;
 pub(crate) mod goal_steering;
+pub(crate) mod memory;
 pub mod mode;
 mod turn_settlement;
 mod turn_tally;
@@ -480,6 +481,7 @@ impl AgentLoop {
     ) -> Result<shared::AgentRunOutcome, AgentError> {
         ensure_admission_active(&self.store, &request).await?;
         request.context.clear_chat_continuations();
+        let memory_turn = self.project_memory(&request);
         let tool_services =
             self.tool_services_for_turn(&request.turn.resolved_config().runtime_config().mcp)?;
         let repo = self.store.session_repo();
@@ -559,6 +561,11 @@ impl AgentLoop {
                 }
                 let step_config = request.turn.resolved_config().runtime_config();
                 let mut step_registry = self.registry.with_config_overlays(step_config);
+                let memory=memory_turn.as_ref().filter(|turn|!turn.index.is_empty() &&
+                    crate::storage::project_memory::Memory::new(&self.store).current(turn).unwrap_or(false));
+                if let Some(turn)=memory{
+                    step_registry.with_turn_tool(Arc::new(crate::tool::read_memory::ReadMemory(turn.clone())));
+                }
                 if let Some(run) = &mut verification {
                     run.ingest(&request);
                     run.invalidate_previous(self, &request, sink)?;
@@ -583,7 +590,7 @@ impl AgentLoop {
                     request.agent_context.as_ref(),
                 )
                 .await?;
-                let step = step_context::StepContext::capture_for_request(
+                let mut step = step_context::StepContext::capture_for_request(
                     Arc::clone(&request.turn),
                     &request.session.workspace,
                     skills,
@@ -593,6 +600,7 @@ impl AgentLoop {
                     access_mode,
                     programs.clone(),
                 )?;
+                step.memory_index=memory.map(|m|m.index.clone());
                 let tool_plan =
                     crate::tool::spec_plan::ToolSpecPlan::build(&step, &step_registry);
                 let supports_images = request
@@ -1196,6 +1204,12 @@ impl AgentLoop {
         }
         .await;
 
+        if let (Some(turn), Ok(shared::AgentRunOutcome::Completed(summary))) =
+            (memory_turn, &outcome)
+            && summary.status() == crate::session::SessionStatus::Completed
+        {
+            self.schedule_memory(&request, turn);
+        }
         match outcome {
             Ok(summary) => Ok(summary),
             Err(error) => {
@@ -1307,6 +1321,11 @@ impl AgentLoop {
         let mut request_messages = self
             .prompt_builder
             .multi_agent_context_messages(&request.turn, is_sub_agent);
+        if let Some(index) = &step.memory_index {
+            request_messages.push(ModelMessage::Developer {
+                content: index.clone(),
+            });
+        }
         request_messages.extend_from_slice(messages);
         if let Some(goal_message) = goal.and_then(goal_steering::steering_message_for_goal) {
             insert_before_final_compaction_summary(&mut request_messages, goal_message);

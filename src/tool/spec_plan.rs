@@ -129,6 +129,7 @@ mod tests {
             .expect("policy"),
         );
         StepContext {
+            memory_index: None,
             turn: Arc::new(TurnContext {
                 turn_id: TurnId::new(),
                 admission_id: crate::session::AdmissionId::new(),

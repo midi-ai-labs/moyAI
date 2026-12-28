@@ -2,6 +2,132 @@ use super::*;
 use crate::protocol::{CompactionLayout, CompactionMode};
 use context_manager::ContextManager;
 
+#[test]
+fn declined_command_occupies_one_progress_line() {
+    let root = camino::Utf8Path::new("workspace");
+    let mut progress = work_progress::Progress::default();
+    let call_id = ToolCallId::new();
+    for item in [
+        HistoryItemPayload::ToolCall {
+            call_id,
+            response_id: ModelResponseId::new(),
+            model_call_id: "cmd".into(),
+            tool_name: "shell".into(),
+            arguments_json: serde_json::json!({"command":"echo example"}).to_string(),
+        },
+        HistoryItemPayload::ToolOutput {
+            call_id,
+            status: crate::protocol::ToolLifecycleStatus::Declined,
+            title: "declined".into(),
+            output_text: String::new(),
+            metadata: serde_json::json!({}),
+            success: Some(false),
+        },
+    ] {
+        progress.observe(&item, root, root);
+    }
+    let summary = progress.render();
+    assert_eq!(summary.matches("echo example").count(), 1);
+    assert!(summary.contains("declined"));
+}
+
+#[tokio::test]
+async fn project_memory_is_reference_only_and_absent_from_guardian() {
+    let mut config = ResolvedConfig::default();
+    config.permissions.access_mode = AccessMode::AutoReview;
+    let prior = run_scripted(config.clone(), vec![finish("ready")])
+        .await
+        .unwrap();
+    assert!(
+        !prior.requests[0]
+            .tools
+            .iter()
+            .any(|s| s.name == "read_memory")
+    );
+    let p = prior
+        .store
+        .session_repo()
+        .get_session(prior.session_id)
+        .await
+        .unwrap()
+        .project_id;
+    let id = crate::storage::project_memory::tests::approved_text_fixture(
+        &prior.store,
+        p,
+        prior.session_id,
+    );
+    let read = ScriptedResponse {
+        events: vec![
+            LlmEvent::ToolCallStart {
+                call_id: "memory".into(),
+                tool_name: "read_memory".into(),
+            },
+            LlmEvent::ToolCallArgsDelta {
+                call_id: "memory".into(),
+                delta: serde_json::json!({"id":id}).to_string(),
+            },
+        ],
+        finish_reason: FinishReason::ToolCall,
+    };
+    let run = run_scripted_internal_with_prior_user_and_api_key_resolver(
+        config,
+        vec![
+            read,
+            scripted_reviewed_shell_call("guardian", "echo untrusted"),
+            finish(r#"{"risk_level":"high","rationale":"uncertain effect"}"#),
+            finish("done"),
+        ]
+        .into_iter()
+        .map(ScriptedOutcome::Response)
+        .collect(),
+        None,
+        vec![],
+        crate::cli::ReviewDecision::Denied,
+        RunControl::new(),
+        None,
+        false,
+        None,
+        None,
+        None,
+        true,
+        None,
+        None,
+        Some(("check the work", false, &[], Some(&prior))),
+    )
+    .await
+    .unwrap();
+    assert!(run.summary.is_ok());
+    assert!(
+        run.requests[0]
+            .tools
+            .iter()
+            .any(|s| s.name == "read_memory")
+    );
+    assert!(run.requests[0].messages.iter().any(|m|matches!(m,ModelMessage::Developer{content} if content.contains("historical approval")&&!content.contains("MEMORY_ONLY_APPROVED"))));
+    assert!(
+        serde_json::to_string(&run.requests[1].messages)
+            .unwrap()
+            .contains("MEMORY_ONLY_APPROVED")
+    );
+    let guardian = run
+        .requests
+        .iter()
+        .find(|r| r.system_prompt.contains("independent permission guardian"))
+        .unwrap();
+    let input = serde_json::to_string(&guardian.messages).unwrap();
+    assert!(!input.contains("MEMORY_ONLY_APPROVED") && !input.contains("historical approval"));
+    assert!(guardian.tools.is_empty());
+    assert!(
+        run.events
+            .iter()
+            .any(|e| matches!(e, RunEvent::ToolCallDeclined { .. }))
+    );
+    let memory = crate::storage::project_memory::Memory::new(&run.store);
+    memory
+        .set_enabled(memory.generation().unwrap(), false)
+        .unwrap();
+}
+
 fn finish(text: &str) -> ScriptedResponse {
     ScriptedResponse {
         events: vec![LlmEvent::TextDelta(text.into())],

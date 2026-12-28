@@ -536,6 +536,7 @@ impl SqliteProjectRepository {
             "DELETE FROM sessions WHERE project_id = ?1",
             params![id.to_string()],
         )?;
+        crate::storage::project_memory::forget(&tx, id, None)?;
         tx.execute(
             "DELETE FROM projects WHERE id = ?1",
             params![id.to_string()],

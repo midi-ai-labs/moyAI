@@ -171,7 +171,8 @@ const V73_FORMAL_VERIFICATION: &str = include_str!("../../migrations/V73__formal
 const FORMAL_VERIFICATION_VERSION: i64 = 73;
 /// The last version `run_to_current` applies. Advance it together with that endpoint so
 /// startup keeps taking a backup before every later upgrade.
-const CURRENT_SCHEMA_VERSION: i64 = FORMAL_VERIFICATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = 74;
+const V74_MEMORY: &str = include_str!("../../migrations/V74__project_memory.sql");
 const CODEX_COMPACTION_CHECKPOINT_NAME: &str = "codex_compaction_checkpoint";
 const RECURSIVE_SESSION_SPAWN_EDGES_NAME: &str = "recursive_session_spawn_edges";
 const AGENT_OWNER_RESUME_REQUESTS_NAME: &str = "agent_owner_resume_requests";
@@ -669,7 +670,23 @@ pub(crate) fn run_to_current(connection: &Connection) -> Result<(), StorageError
             }
             tx.prepare("SELECT id FROM access_mode_notice LIMIT 0")?;
             tx.commit()?;
-            return run_formal_verification(connection);
+            run_formal_verification(connection)?;
+            let tx = connection.unchecked_transaction()?;
+            if !schema_migration_applied(&tx, CURRENT_SCHEMA_VERSION)? {
+                tx.execute_batch(V74_MEMORY)?;
+            }
+            let definition: String = tx.query_row(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='project_memory_cursors'",
+                [], |row| row.get(0))?;
+            if !schema_migration_has_exact_name(&tx, CURRENT_SCHEMA_VERSION, "project_memory")?
+                || definition != V74_MEMORY.split_once(';').unwrap().0
+            {
+                return Err(StorageError::Message(
+                    "invalid project memory migration".into(),
+                ));
+            }
+            tx.commit()?;
+            return Ok(());
         }
     }
     Err(StorageError::Message(format!(
@@ -9705,7 +9722,8 @@ pub(crate) fn restore_v70_fixture(db: &Connection) {
         )
         .unwrap();
     db.execute_batch(
-        "DROP TABLE verification_evidence;
+        "DROP TABLE project_memory_cursors;
+         DROP TABLE verification_evidence;
          DROP TRIGGER sessions_keep_formal_verification;
          ALTER TABLE sessions DROP COLUMN formal_verification;
          DROP TABLE access_mode_notice;
@@ -9716,7 +9734,7 @@ pub(crate) fn restore_v70_fixture(db: &Connection) {
              CHECK (access_mode IN ('default', 'auto_review', 'full_access'));
          UPDATE sessions SET access_mode=current_mode;
          ALTER TABLE sessions DROP COLUMN current_mode;
-         DELETE FROM moyai_schema_migrations WHERE version IN (71,72,73);",
+         DELETE FROM moyai_schema_migrations WHERE version IN (71,72,73,74);",
     )
     .unwrap();
     db.execute_batch(&trigger).unwrap();

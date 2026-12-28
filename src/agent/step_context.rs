@@ -18,6 +18,7 @@ pub struct StepContext {
     pub world_state: WorldState,
     pub skills: Arc<SkillsSnapshot>,
     pub external_tools: ExternalToolSnapshot,
+    pub(crate) memory_index: Option<String>,
 }
 
 impl StepContext {
@@ -62,6 +63,7 @@ impl StepContext {
             world_state,
             skills: Arc::new(skills),
             external_tools,
+            memory_index: None,
         })
     }
 

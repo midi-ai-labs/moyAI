@@ -285,6 +285,11 @@ impl RunService {
         }
     }
 
+    #[cfg(feature = "tauri-desktop")]
+    pub(crate) async fn resume_project_memory(&self) {
+        self.agent_loop.resume_memory(&self.config).await;
+    }
+
     fn agent_runtime(&self) -> Result<Arc<crate::app::AgentRuntime>, AppRunError> {
         self.agent_runtime.upgrade().ok_or_else(|| {
             AppRunError::Message(
@@ -1208,6 +1213,7 @@ impl RunService {
         renderer: &mut dyn EventRenderer,
         prompt: &mut dyn ConfirmationPrompt,
     ) -> Result<AppCommandOutcome, AppRunError> {
+        let _foreground = crate::agent::memory::foreground();
         if request.agent_context.is_some() {
             return self.execute_run_inner(request, renderer, prompt).await;
         }

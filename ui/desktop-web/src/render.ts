@@ -945,6 +945,7 @@ function renderProjectRow(row: ProjectRow, selected: boolean, index: number, act
         <span class="nav-title">${escapeHtml(row.label)}</span>
         <small>${escapeHtml(displayPath(row.path))}</small>
       </button>
+      <button class="row-action" data-action="project-memory" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:memory" title="プロジェクトの記憶" aria-label="プロジェクトの記憶"${disabled}>${icon("memory")}</button>
       <button class="row-action add-session" data-action="new-project-session" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:new-session" title="このプロジェクトで新しい開発チャット" aria-label="このプロジェクトで新しい開発チャット"${disabled}>${icon("plus")}</button>
       <button class="row-action danger" data-action="delete-project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:delete" title="削除" aria-label="削除"${disabled}>${icon("x")}</button>
     </div>
@@ -2345,6 +2346,7 @@ function renderConfigOverlay(
             <a class="settings-nav-subitem" href="#settings-model">入力の上限・モデル機能</a>
             <a href="#settings-side-chat">Sub（サイドチャット）</a>
             <a href="#settings-approve">Approve（承認）</a>
+            <a href="#settings-memory">記憶</a>
             <a href="#settings-permissions">権限</a>
             <a href="#settings-agents">エージェント</a>
             <a href="#settings-tools">ツール</a>
@@ -2419,6 +2421,12 @@ function renderConfigOverlay(
             </section>
             ${renderSideChatSettings(state, local)}
             ${renderApproveSettings(state, local)}
+            <section id="settings-memory" class="settings-section" aria-labelledby="settings-memory-title">
+              <div class="settings-section-head"><div><h3 id="settings-memory-title">記憶</h3>
+                <p>同じプロジェクトの新しいチャットに、これまでの決定や訂正を引き継ぎます。</p></div>
+                <button type="button" data-action="memory-settings">記憶の設定</button>
+              </div>
+            </section>
             <section id="settings-permissions" class="settings-section" aria-labelledby="settings-permissions-title" aria-describedby="settings-permissions-help">
               <div>
                 <h3 id="settings-permissions-title">権限</h3>

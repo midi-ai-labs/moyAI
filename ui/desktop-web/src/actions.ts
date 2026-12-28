@@ -35,6 +35,7 @@ import {
   sessionRowActionAvailable,
 } from "./navigation_state.ts";
 import { rowMutationArgs } from "./row_target.ts";
+import { openMemory } from "./project_memory.ts";
 import { settingsCloseTargetStillMatches, type SettingsActionFocusContinuation } from "./settings_surface.ts";
 import {
   advanceInitialSetupStep,
@@ -1954,6 +1955,18 @@ const ACTION_DEFINITIONS = [
     label: "チャットを削除",
     enabled: targetQuickChatDeleteAvailable,
     run: (state, context, payload) => requestLocalDelete("chat_session", payload.index, state, context),
+  },
+  {
+    id: "project-memory",
+    label: "プロジェクトの記憶",
+    enabled: (state, payload) => !state.hub_project_open && navigationIsIdle(state) && !!state.project_rows[payload.index],
+    run: (state, _context, payload) => openMemory(state, payload.index),
+  },
+  {
+    id: "memory-settings",
+    label: "記憶の設定",
+    enabled: always,
+    run: state => openMemory(state),
   },
   {
     id: "delete-project",

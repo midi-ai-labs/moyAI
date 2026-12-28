@@ -102,6 +102,16 @@ The `read_history` tool retrieves public records from the current conversation, 
 
 Approve supplies the separate, tool-free Guardian request in **Approve for me** mode. Its connection, model, API-key reference and timeouts can be configured independently. Leaving Approve unconfigured preserves the current Main connection for reviews. An explicit Approve selection stays independent of later Main changes; connection failures do not switch the reviewer to Main. Its response timeout bounds the entire review, including the latest user-turn generation lookup. Guardian receives the exact action and execution facts without conversation history. It reports a risk level: low or medium allows that action, high or unknown asks you to confirm, and critical refuses and stops the turn. This risk review does not independently enforce restrictions written in conversation text. Ask for approval and Full access do not contact the Approve model.
 
+### Project memory
+
+Project memory is off by default. In Desktop settings, open 記憶 and select 記憶の設定 to turn it on. New conversations in the same local project can use prior decisions and corrections. Shared conversations, side chats and child agents are excluded.
+
+After ten idle minutes with the application open, moyAI asks the conversation's AI to organize new user messages, the answers immediately preceding them, the final answer and the project index. Provider charges may apply. Sending another request takes priority.
+
+If you quit before your notes are ready, moyAI resumes the pending work after you reopen Desktop. In the meantime, a new conversation can look up pending user messages and the final answer from the same project while memory is enabled. Only work covered by that setting is eligible.
+
+Use the book icon next to the project to read, edit or delete notes. It shows when the last attempt ran and how many notes it saved, whether there was nothing to save or why it failed. AI cannot overwrite your edits. Deleting a conversation removes notes supported only by that conversation. Memory never grants permission. Turning it off stops organization and future lookups while preserving the notes. Disabling or deleting a note leaves previously read content in the conversation history.
+
 ## CLI and TUI
 
 ```bash

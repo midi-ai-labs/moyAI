@@ -11,6 +11,7 @@ pub mod change_repo;
 pub(crate) mod maintenance;
 pub mod migration;
 pub mod permission_retry_fence;
+pub(crate) mod project_memory;
 pub mod project_repo;
 pub mod session_repo;
 pub mod side_chat;

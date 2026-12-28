@@ -8919,6 +8919,40 @@ fn v71_preserves_old_sessions_and_does_not_replay_permissions_on_reopen() {
 }
 
 #[test]
+fn v74_upgrades_v73_without_rewriting_conversations_and_checks_the_cursor() {
+    let db = Connection::open_in_memory().unwrap();
+    run_to_current(&db).unwrap();
+    db.execute_batch(
+        "DROP TABLE project_memory_cursors;
+        DELETE FROM moyai_schema_migrations WHERE version=74;",
+    )
+    .unwrap();
+    insert_v46_compaction_parent(&db);
+    assert_eq!(pending_upgrade_version(&db).unwrap(), Some(73));
+    db.execute_batch(
+        "CREATE TRIGGER deny_memory BEFORE INSERT ON moyai_schema_migrations
+        WHEN NEW.version=74 BEGIN SELECT RAISE(ABORT,'blocked'); END;",
+    )
+    .unwrap();
+    assert!(run_to_current(&db).is_err());
+    assert!(!table_exists(&db, "project_memory_cursors").unwrap());
+    db.execute_batch("DROP TRIGGER deny_memory").unwrap();
+    run_to_current(&db).unwrap();
+    run_to_current(&db).unwrap();
+    assert_eq!(pending_upgrade_version(&db).unwrap(), None);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    db.execute_batch(
+        "DROP TABLE project_memory_cursors; CREATE TABLE project_memory_cursors(session_id TEXT)",
+    )
+    .unwrap();
+    assert!(run_to_current(&db).is_err());
+}
+
+#[test]
 fn v73_preserves_old_sessions_and_rolls_back_bad_upgrades() {
     let db = Connection::open_in_memory().unwrap();
     run_to_current(&db).unwrap();

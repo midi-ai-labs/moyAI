@@ -90,6 +90,18 @@ impl SqliteSessionRepository {
             session_id,
             &deleted_session_ids,
         )?;
+        let project: String = transaction.query_row(
+            "SELECT project_id FROM sessions WHERE id=?1",
+            [session_id.to_string()],
+            |r| r.get(0),
+        )?;
+        crate::storage::project_memory::forget(
+            &transaction,
+            project
+                .parse()
+                .map_err(|_| StorageError::Message("invalid project".into()))?,
+            Some(&deleted_session_ids),
+        )?;
         for deleted_session_id in &deleted_session_ids {
             delete_session_rows(&transaction, *deleted_session_id)?;
         }

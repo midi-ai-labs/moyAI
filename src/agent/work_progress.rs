@@ -152,12 +152,13 @@ impl Progress {
                         self.index,
                         format!("declined: {name} {}", clip_text_with_ellipsis(&target, 160)),
                     ));
+                    // A declined command never ran. Keep just its deferral entry.
+                    return;
                 }
                 match name.as_str() {
                     "update_plan" if ok => self.plan = Some(self.operations),
                     "shell" | "shell_start" => {
                         let state = match status {
-                            ToolLifecycleStatus::Declined => "declined",
                             ToolLifecycleStatus::Cancelled => "cancelled",
                             _ if !ok => "failed",
                             _ if name == "shell_start" && exit.is_none() => "started",
