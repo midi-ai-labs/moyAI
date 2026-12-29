@@ -3965,3 +3965,106 @@ async fn unchanged_model_survives_other_catalog_edits_during_turn() {
     );
     route.finish().await;
 }
+
+#[tokio::test]
+async fn review_catalog_edit_then_first_approval_or_child() {
+    for used_before in [false, true] {
+        let server = Server::start(60000).await;
+        let temp = tempfile::tempdir().unwrap();
+        let service = HubConnection::new(store(&temp));
+        let connected = connect_service(&service, &server).await;
+        let main = save(&service, &connected, HubReviewContext::Main, "deep")
+            .await
+            .unwrap();
+        let approved = save(&service, &main, HubReviewContext::Approve, "fast")
+            .await
+            .unwrap();
+        let enabled = enable(&service, approved, HubReviewContext::Main).await;
+        enable(&service, enabled, HubReviewContext::Approve).await;
+        let route = service
+            .begin_turn(HubReviewContext::Main, CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        *server.state.prepare_response.lock().unwrap() = grant(&server, "deep");
+        route
+            .client()
+            .stream_chat(
+                route_request(),
+                CancellationToken::new(),
+                &mut Output::default(),
+            )
+            .await
+            .unwrap();
+        if used_before {
+            *server.state.prepare_response.lock().unwrap() = grant(&server, "fast");
+            let r = route
+                .begin_approve_review(CancellationToken::new())
+                .unwrap()
+                .unwrap();
+            r.client()
+                .stream_chat(
+                    route_request(),
+                    CancellationToken::new(),
+                    &mut Output::default(),
+                )
+                .await
+                .unwrap();
+            r.finish().await;
+            *server.state.prepare_response.lock().unwrap() = grant(&server, "deep");
+        }
+        server.state.revision.store(2, Ordering::SeqCst);
+        service
+            .refresh(service.projection_now().connection_generation)
+            .await
+            .unwrap();
+        let next = route
+            .client()
+            .stream_chat(
+                route_request(),
+                CancellationToken::new(),
+                &mut Output::default(),
+            )
+            .await;
+        next.unwrap();
+        let approval = route.begin_approve_review(CancellationToken::new());
+        let child = route.fork_delegated(CancellationToken::new());
+        assert!(
+            approval.is_ok() && child.is_ok(),
+            "approval: {:?}, child: {:?}",
+            approval.as_ref().err(),
+            child.as_ref().err()
+        );
+        let child = child.unwrap();
+        child
+            .client()
+            .stream_chat(
+                route_request(),
+                CancellationToken::new(),
+                &mut Output::default(),
+            )
+            .await
+            .unwrap();
+        child.finish().await;
+        let approval = approval.unwrap().unwrap();
+        *server.state.prepare_response.lock().unwrap() = grant(&server, "fast");
+        approval
+            .client()
+            .stream_chat(
+                route_request(),
+                CancellationToken::new(),
+                &mut Output::default(),
+            )
+            .await
+            .unwrap();
+        approval.finish().await;
+        assert_eq!(
+            server.state.prepares.lock().unwrap().last().unwrap()["reviewed_revision"],
+            "1"
+        );
+        route.finish().await;
+        assert!(matches!(
+            service.begin_turn(HubReviewContext::Main, CancellationToken::new()),
+            Err(HubError::ReviewRequired)
+        ));
+    }
+}

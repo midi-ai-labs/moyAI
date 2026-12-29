@@ -32,6 +32,7 @@ struct TurnRouteInner {
     context: HubReviewContext,
     purpose: HubRequestPurpose,
     turn_id: String,
+    parent_turn_id: Option<String>,
     review: ReviewedHubSelection,
     catalog: HubCatalog,
     endpoint: String,
@@ -207,6 +208,7 @@ impl HubConnection {
                 context,
                 purpose,
                 turn_id,
+                parent_turn_id: None,
                 review,
                 catalog,
                 endpoint: state.settings.endpoint.clone(),
@@ -221,6 +223,62 @@ impl HubConnection {
 }
 
 impl HubTurnRoute {
+    fn root_turn_id(&self) -> &str {
+        self.inner
+            .parent_turn_id
+            .as_deref()
+            .unwrap_or(&self.inner.turn_id)
+    }
+
+    fn check_delegation(
+        &self,
+        state: &ConnectionState,
+        role: HubReviewContext,
+        review: &ReviewedHubSelection,
+    ) -> Result<(), HubError> {
+        let current = state.catalog.as_ref().ok_or(HubError::Unavailable)?;
+        match review.check_admission(current) {
+            Ok(()) if state.confirmed[role.index()].as_ref() == Some(review) => return Ok(()),
+            // A device session cannot refresh its registration while running.
+            // The heartbeat can already have invalidated the local confirmation.
+            Ok(()) if state.error == Some(HubError::ReviewRequired) => {}
+            Ok(()) => return Err(HubError::ReviewRequired),
+            Err(HubError::ReviewRequired) if current.revision > self.inner.catalog.revision => {}
+            Err(error) => return Err(error),
+        }
+        let owner = if role == HubReviewContext::Approve {
+            HubReviewContext::Main
+        } else {
+            role
+        };
+        if self
+            .inner
+            .finished
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || self.inner.cancel.is_cancelled()
+            || state.active[owner.index()].as_ref().is_none_or(|turn| {
+                turn.display.turn_id != self.root_turn_id() || turn.cancel.is_cancelled()
+            })
+            || role.review(&state.settings).as_ref() != Some(review)
+            || (self.inner.parent_turn_id.is_none()
+                && (self.inner.purpose != HubRequestPurpose::UserTurn
+                    || self.inner.used_models.lock().unwrap().is_empty()))
+        {
+            return Err(HubError::ReviewRequired);
+        }
+        // The public catalog omits deployment identities. Keep the captured
+        // review and let the Hub check continuity of the hosts and root turn.
+        review.selection.validate(current)?;
+        if review
+            .selection
+            .selectable_models(&self.inner.catalog)
+            .any(|model| !current.models.contains(model))
+        {
+            return Err(HubError::ReviewRequired);
+        }
+        Ok(())
+    }
+
     pub(crate) fn fork_delegated(&self, cancel: CancellationToken) -> Result<Self, HubError> {
         if !self.inner.client.supports_delegated_execution {
             return Err(HubError::DelegatedExecutionUnsupported);
@@ -237,12 +295,7 @@ impl HubTurnRoute {
         {
             return Err(HubError::ConnectionChanged);
         }
-        self.inner
-            .review
-            .check_admission(state.catalog.as_ref().ok_or(HubError::Unavailable)?)?;
-        if state.confirmed[self.inner.context.index()].as_ref() != Some(&self.inner.review) {
-            return Err(HubError::ReviewRequired);
-        }
+        self.check_delegation(&state, self.inner.context, &self.inner.review)?;
         if state
             .delegated_active
             .values()
@@ -275,6 +328,7 @@ impl HubTurnRoute {
                 context: self.inner.context,
                 purpose: HubRequestPurpose::Delegated,
                 turn_id,
+                parent_turn_id: Some(self.root_turn_id().to_owned()),
                 review: self.inner.review.clone(),
                 catalog: self.inner.catalog.clone(),
                 endpoint: self.inner.endpoint.clone(),
@@ -321,10 +375,7 @@ impl HubTurnRoute {
         {
             return Err(HubError::ConnectionChanged);
         }
-        review.check_admission(state.catalog.as_ref().ok_or(HubError::Unavailable)?)?;
-        if state.confirmed[HubReviewContext::Approve.index()].as_ref() != Some(&review) {
-            return Err(HubError::ReviewRequired);
-        }
+        self.check_delegation(&state, HubReviewContext::Approve, &review)?;
         if state
             .delegated_active
             .values()
@@ -357,6 +408,7 @@ impl HubTurnRoute {
                 context: HubReviewContext::Approve,
                 purpose: HubRequestPurpose::Delegated,
                 turn_id,
+                parent_turn_id: Some(self.root_turn_id().to_owned()),
                 review,
                 catalog: self.inner.catalog.clone(),
                 endpoint: self.inner.endpoint.clone(),
@@ -510,6 +562,12 @@ impl HubTurnRoute {
                     .lock()
                     .expect("Hub model identity lock poisoned");
                 if models.is_empty() {
+                    drop(models);
+                    if self.inner.purpose == HubRequestPurpose::Delegated {
+                        return self
+                            .check_delegation(&state, self.inner.context, &self.inner.review)
+                            .map_err(LlmError::Hub);
+                    }
                     return Err(LlmError::Hub(HubError::ReviewRequired));
                 }
                 for id in models.iter() {
@@ -769,7 +827,7 @@ impl LlmClient for HubRoutedClient {
                 let result = tokio::select! {
                 _ = cancel.cancelled() => return Err(LlmError::Message("Hub request cancelled".into())),
                 _ = tokio::time::sleep_until(deadline) => return Err(LlmError::Hub(HubError::Deadline)),
-                result = self.route.inner.client.prepare(self.route.inner.context, self.route.inner.purpose, &self.route.inner.turn_id, &request_id, &self.route.inner.review, supports_model_system_prompt) => result,
+                result = self.route.inner.client.prepare(self.route.inner.context, self.route.inner.purpose, &self.route.inner.turn_id, &request_id, &self.route.inner.review, self.route.inner.parent_turn_id.as_deref(), supports_model_system_prompt) => result,
             }.map_err(|error| { self.route.review_rejected(error); LlmError::Hub(error) })?;
                 match result {
                     PreparedRequest::Waiting {

@@ -44,6 +44,7 @@ pub(super) struct RegisteredHubClient {
     pub heartbeat_interval_ms: u64,
     supports_turn_heartbeat: bool,
     pub supports_delegated_execution: bool,
+    supports_parent_turn_id: bool,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +58,8 @@ struct Registration {
     supports_turn_heartbeat: bool,
     #[serde(default)]
     supports_delegated_execution: bool,
+    #[serde(default)]
+    supports_parent_turn_id: bool,
     identity_scope: String,
 }
 
@@ -130,6 +133,8 @@ impl HubCatalogClient {
             supports_turn_heartbeat: bool,
             #[serde(default)]
             supports_delegated_execution: bool,
+            #[serde(default)]
+            supports_parent_turn_id: bool,
             identity_scope: String,
             default_selection: Option<super::HubSelection>,
             #[serde(default)]
@@ -192,6 +197,7 @@ impl HubCatalogClient {
                 registered_revision: receipt.revision,
                 heartbeat_interval_ms: receipt.heartbeat_interval_ms,
                 supports_turn_heartbeat: receipt.supports_turn_heartbeat,
+                supports_parent_turn_id: receipt.supports_parent_turn_id,
                 supports_delegated_execution: receipt.supports_delegated_execution
                     && receipt.supports_turn_heartbeat,
             },
@@ -352,6 +358,7 @@ impl HubCatalogClient {
             registered_revision: registration.revision,
             heartbeat_interval_ms: registration.heartbeat_interval_ms,
             supports_turn_heartbeat: registration.supports_turn_heartbeat,
+            supports_parent_turn_id: registration.supports_parent_turn_id,
             supports_delegated_execution: registration.supports_delegated_execution
                 && registration.supports_turn_heartbeat,
         })
@@ -424,6 +431,7 @@ impl RegisteredHubClient {
         turn_id: &str,
         request_id: &str,
         review: &ReviewedHubSelection,
+        parent_turn_id: Option<&str>,
         supports_model_system_prompt: bool,
     ) -> Result<PreparedRequest, HubError> {
         let mut body = serde_json::json!({
@@ -443,6 +451,12 @@ impl RegisteredHubClient {
                 return Err(HubError::DelegatedExecutionUnsupported);
             }
             body["delegated_selection"] = serde_json::json!(review.selection);
+            // Older Hubs reject unknown fields, even on ordinary delegations.
+            if self.supports_parent_turn_id
+                && let Some(parent) = parent_turn_id
+            {
+                body["parent_turn_id"] = serde_json::json!(parent);
+            }
         }
         self.connection.post("/v1/requests/prepare", &body).await
     }
@@ -689,6 +703,7 @@ mod tests {
                 "same-turn",
                 "request-1",
                 &review,
+                None,
                 false,
             )
             .await
@@ -703,6 +718,7 @@ mod tests {
                 "same-turn",
                 "request-2",
                 &review,
+                None,
                 false,
             )
             .await
