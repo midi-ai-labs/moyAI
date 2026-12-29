@@ -1080,7 +1080,7 @@ pub(crate) fn desktop_web_state_with_permission(
     let token_meter =
         if main_request.is_none() && meter_session.is_some_and(|s| s.has_sent_request()) {
             TokenMeterProjection {
-                label: "内訳なし".to_owned(),
+                label: "内訳を表示できません".to_owned(),
                 title: "この会話には、主担当の入力を特定できる送信記録がありません。".to_owned(),
                 level: "unknown".to_owned(),
             }
@@ -1990,12 +1990,12 @@ impl TokenMeterDetails {
             trigger,
             until_summary: trigger.map(|value| value.saturating_sub(used)),
             parts: [
-                ("システムの指示", measurement.system),
-                ("道具", measurement.tools),
-                ("会話", measurement.conversation),
-                ("道具の結果", measurement.results),
-                ("要約と現在地", measurement.summary),
-                ("記憶", measurement.memory),
+                ("システムプロンプト", measurement.system),
+                ("ツールの定義", measurement.tools),
+                ("メッセージ", measurement.conversation),
+                ("ツールの実行結果", measurement.results),
+                ("会話の要約", measurement.summary),
+                ("メモリ", measurement.memory),
                 ("その他", measurement.other),
             ]
             .map(|(label, value)| (label.to_owned(), value)),
@@ -2034,7 +2034,7 @@ fn token_meter_projection(
             level_label
         ),
         title: format!(
-            "直近の主担当への入力（概算） {} / {} トークン（{}%）。設定した余裕枠は{}、残りの目安は{}。出力量にはAIサーバー側の設定を使います。",
+            "コンテキストの使用量（概算） {} / {} トークン（{}%）。設定した余裕枠は{}、残りの目安は{}。出力量にはAIサーバー側の設定を使います。",
             status.active_context_tokens,
             status.full_context_window_limit,
             percent,

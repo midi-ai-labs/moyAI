@@ -4324,7 +4324,7 @@ async fn project_memory(
         MemoryAction::Delete { id, revision } if project.is_some() => memory
             .revise(project.unwrap(), id, revision, None)
             .map_err(|e| e.to_string())?,
-        _ => return Err("記憶の対象を確認してください。".into()),
+        _ => return Err("メモリの対象を確認してください。".into()),
     }
     memory.view(project).map_err(|e| e.to_string())
 }

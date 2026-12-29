@@ -1958,13 +1958,13 @@ const ACTION_DEFINITIONS = [
   },
   {
     id: "project-memory",
-    label: "プロジェクトの記憶",
+    label: "プロジェクトのメモリ",
     enabled: (state, payload) => !state.hub_project_open && navigationIsIdle(state) && !!state.project_rows[payload.index],
     run: (state, _context, payload) => openMemory(state, payload.index),
   },
   {
     id: "memory-settings",
-    label: "記憶の設定",
+    label: "メモリの設定",
     enabled: always,
     run: state => openMemory(state),
   },

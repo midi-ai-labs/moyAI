@@ -780,9 +780,14 @@ function installDelegatedActionEvents(context: ActionContext): void {
   };
   document.addEventListener("auxclick", event => { if (event.button === 1) openMarkdownLink(event); });
   document.addEventListener("click", (event) => {
-    if (openMarkdownLink(event)) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
+    if (context.uiState.tokenMeterOpen && !target.closest("#token-breakdown, .token-meter")) {
+      context.uiState.tokenMeterOpen = false;
+      // Let the clicked control receive its action and keep its focus.
+      queueMicrotask(() => context.rerender());
+    }
+    if (openMarkdownLink(event)) return;
     const currentState = context.getViewState();
     if (!currentState) return;
     if (handleSettingsNavigationClick(event, currentState)) return;

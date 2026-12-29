@@ -45,14 +45,14 @@ function organizationStatus(last: MemoryView["last"]): string {
   return `前回の整理　${stamp}　${message}`;
 }
 
-const historyNotice = "オフにしたり記憶を消したりしても、すでに会話で読んだ内容はその履歴に残ります。";
+const historyNotice = "オフにしたりメモリを消したりしても、すでに会話で読んだ内容はその履歴に残ります。";
 export function renderMemory(view: MemoryView, project: string | null): string {
   const explanation = project === null
     ? `<p>このPCの同じプロジェクトで、前の会話の決定や訂正を新しい会話に引き継ぎます。初期設定はオフです。</p>
-       <p>オンにしてからの仕事が終わり、10分間操作がなければ、会話の発言と回答、記憶の索引をその会話のAIに送って整理します。終了時に残った整理は次の起動後に再開します。接続先によっては利用料がかかります。</p>
+       <p>オンにしてからの仕事が終わり、10分間操作がなければ、会話の発言と回答、メモリの索引をその会話のAIに送って整理します。終了時に残った整理は次の起動後に再開します。接続先によっては利用料がかかります。</p>
        <p>整理の前でも、同じプロジェクトの別の会話から未整理の発言と最後の回答を参照できます。オフにすると整理と次の依頼からの参照を止めます。保存したメモは残ります。</p>
-       <button type="button" data-memory="toggle" role="switch" aria-checked="${view.enabled}" aria-label="プロジェクトの記憶を使う">記憶を使う　${view.enabled ? "オン" : "オフ"}</button>`
-    : !view.enabled ? "<p>記憶はオフです。設定の「記憶」でオンにできます。</p>"
+       <button type="button" data-memory="toggle" role="switch" aria-checked="${view.enabled}" aria-label="プロジェクトのメモリを使う">メモリを使う　${view.enabled ? "オン" : "オフ"}</button>`
+    : !view.enabled ? "<p>メモリはオフです。設定の「メモリ」でオンにできます。</p>"
     : `<p>新しい会話の参考に使います。ご自分で直したメモをAIが上書きすることはありません。メモは操作の許可には使いません。</p>
         <p class="memory-result">${escapeHtml(organizationStatus(view.last))}</p>
         ${view.notes.length ? view.notes.map((note, i) => `
@@ -61,8 +61,8 @@ export function renderMemory(view: MemoryView, project: string | null): string {
             <p class="memory-detail">${escapeHtml(note.detail)}</p>
             <small>${note.edited ? "本人が編集済み　" : ""}根拠　${note.sources.map(s => `${s.author === "user" ? "本人" : "AI"}の発言 #${s.number}（${new Date(s.at_ms).toLocaleDateString("ja-JP")}）`).join("、")}</small>
             <footer><button type="button" data-memory="edit">編集</button><button type="button" data-memory="delete">削除</button></footer>
-          </section>`).join("") : "<p>まだ記憶はありません。</p>"}`;
-  return `<header><h2 id="memory-heading">${project === null ? "記憶の設定" : escapeHtml(project) + " の記憶"}</h2><button type="button" data-memory="close">閉じる</button></header>
+          </section>`).join("") : "<p>まだメモリはありません。</p>"}`;
+  return `<header><h2 id="memory-heading">${project === null ? "メモリの設定" : escapeHtml(project) + " のメモリ"}</h2><button type="button" data-memory="close">閉じる</button></header>
      ${explanation}<p class="memory-notice">${historyNotice}</p><div role="status" aria-live="polite"></div>`;
 }
 

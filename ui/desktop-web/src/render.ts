@@ -945,7 +945,7 @@ function renderProjectRow(row: ProjectRow, selected: boolean, index: number, act
         <span class="nav-title">${escapeHtml(row.label)}</span>
         <small>${escapeHtml(displayPath(row.path))}</small>
       </button>
-      <button class="row-action" data-action="project-memory" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:memory" title="プロジェクトの記憶" aria-label="プロジェクトの記憶"${disabled}>${icon("memory")}</button>
+      <button class="row-action" data-action="project-memory" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:memory" title="プロジェクトのメモリ" aria-label="プロジェクトのメモリ"${disabled}>${icon("memory")}</button>
       <button class="row-action add-session" data-action="new-project-session" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:new-session" title="このプロジェクトで新しい開発チャット" aria-label="このプロジェクトで新しい開発チャット"${disabled}>${icon("plus")}</button>
       <button class="row-action danger" data-action="delete-project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:delete" title="削除" aria-label="削除"${disabled}>${icon("x")}</button>
     </div>
@@ -1450,7 +1450,7 @@ function renderTokenMeter(state: DesktopWebState, open: boolean): string {
   const level = state.token_meter_level.trim() || "unknown";
   return `
     <button type="button" class="token-meter ${escapeHtml(level)}" data-action="toggle-token-meter"
-      title="${escapeHtml(state.token_meter_title)}" aria-label="トークンの内訳（概算） ${escapeHtml(label)}"
+      title="${escapeHtml(state.token_meter_title)}" aria-label="コンテキストの使用量（概算） ${escapeHtml(label)}"
       aria-expanded="${Boolean(open)}" ${open ? 'aria-controls="token-breakdown"' : ""}>
       <span class="token-meter-dot"></span>
       <span>${escapeHtml(label)}</span>
@@ -1460,26 +1460,26 @@ function renderTokenMeter(state: DesktopWebState, open: boolean): string {
 
 function renderTokenDetails(state: DesktopWebState): string {
   const meter = state.token_meter_details;
-  const heading = "直近の主担当への入力（概算・トークン）";
+  const heading = "コンテキストの使用量（概算）";
   if (!meter) {
     return `<section id="token-breakdown" aria-label="${heading}">${escapeHtml(state.token_meter_title)}</section>`;
   }
   const format = (n: number) => n.toLocaleString("ja-JP");
   const percent = Math.round(100 * meter.used / Math.max(1, meter.limit));
   const next = meter.until_summary === null || meter.trigger === null
-    ? "記録から要約開始の目安を特定できません。"
-    : `要約開始の目安 ${format(meter.trigger)}　あと <strong>${format(meter.until_summary)}</strong>`;
+    ? "記録から自動要約の開始位置を特定できません。"
+    : `自動要約まで あと <strong>${format(meter.until_summary)}</strong>（${format(meter.trigger)}で開始）`;
   return `
     <section id="token-breakdown" aria-label="${heading}">
       <header><strong>${heading}</strong>
         <span>${format(meter.used)} / ${format(meter.limit)}（${percent}%）</span>
       </header>
       <progress value="${Math.min(meter.used, meter.limit)}" max="${meter.limit}" aria-label="入力容量の使用率"></progress>
-      <dl>${[...meter.parts, ["空き", meter.free] as [string, number]].map(([name, count]) =>
+      <dl>${[...meter.parts, ["空き容量", meter.free] as [string, number]].map(([name, count]) =>
         `<div><dt>${escapeHtml(name)}</dt><dd>${format(count)}</dd></div>`).join("")}</dl>
-      <footer><span>${meter.advertised === null ? "直近の入力上限を表示" : `モデルの上限 ${format(meter.advertised)}`}</span>
+      <footer><span>${meter.advertised === null ? "直近の入力上限を表示" : `コンテキストの上限 ${format(meter.advertised)}`}</span>
         <span>${next}</span></footer>
-      <small>文字数から見積もり、区別できない分は「その他」に含めています。空きは余裕枠を除いた入力上限までの残りです。</small>
+      <small>文字数から見積もり、区別できない分は「その他」に含めています。空き容量は余裕枠を除いた入力上限までの残りです。</small>
     </section>
   `;
 }
@@ -2376,7 +2376,7 @@ function renderConfigOverlay(
             <a class="settings-nav-subitem" href="#settings-model">入力の上限・モデル機能</a>
             <a href="#settings-side-chat">Sub（サイドチャット）</a>
             <a href="#settings-approve">Approve（承認）</a>
-            <a href="#settings-memory">記憶</a>
+            <a href="#settings-memory">メモリ</a>
             <a href="#settings-permissions">権限</a>
             <a href="#settings-agents">エージェント</a>
             <a href="#settings-tools">ツール</a>
@@ -2452,9 +2452,9 @@ function renderConfigOverlay(
             ${renderSideChatSettings(state, local)}
             ${renderApproveSettings(state, local)}
             <section id="settings-memory" class="settings-section" aria-labelledby="settings-memory-title">
-              <div class="settings-section-head"><div><h3 id="settings-memory-title">記憶</h3>
+              <div class="settings-section-head"><div><h3 id="settings-memory-title">メモリ</h3>
                 <p>同じプロジェクトの新しいチャットに、これまでの決定や訂正を引き継ぎます。</p></div>
-                <button type="button" data-action="memory-settings">記憶の設定</button>
+                <button type="button" data-action="memory-settings">メモリの設定</button>
               </div>
             </section>
             <section id="settings-permissions" class="settings-section" aria-labelledby="settings-permissions-title" aria-describedby="settings-permissions-help">

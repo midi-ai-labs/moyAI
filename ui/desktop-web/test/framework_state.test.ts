@@ -983,6 +983,17 @@ test("installed prompt and delegated Settings handlers update capability state s
 
     wireEvents(view, context);
     wireEvents(view, context);
+    const click = (inside: boolean) => {
+      const target = Object.assign(new FakeHtmlElement(), {
+        closest: (selector: string) => inside && selector.includes("#token-breakdown") ? target : null,
+      });
+      for (const listener of documentListeners.get("click") ?? []) listener({ target });
+    };
+    ui.tokenMeterOpen = true;
+    click(true);
+    assert.equal(ui.tokenMeterOpen, true);
+    click(false);
+    assert.equal(ui.tokenMeterOpen, false);
     prompt.input("追加指示");
 
     assert.equal(send.disabled, false);

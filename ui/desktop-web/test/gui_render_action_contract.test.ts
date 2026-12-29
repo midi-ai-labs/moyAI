@@ -1756,10 +1756,14 @@ test("context details keep their open state as new main requests arrive", () => 
   for (const used of [1234, 4719]) {
     const html = renderComposer({ ...state, token_meter_details: {
       used, limit: 5000, free: 5000-used, advertised: 5300,
-      trigger: 4750, until_summary: 4750-used, parts: [["会話", used], ["その他", 0]],
+      trigger: 4750, until_summary: 4750-used, parts: [["メッセージ", used], ["その他", 0]],
     } }, local);
     assert.match(html, /button[^>]+data-action="toggle-token-meter"[^>]+aria-expanded="true"/);
-    assert.match(html, /直近の主担当への入力（概算/);
+    assert.match(html, /コンテキストの使用量（概算）/);
+    assert.match(html, /メッセージ/);
+    assert.match(html, /空き容量/);
+    assert.match(html, /コンテキストの上限 5,300/);
+    assert.match(html, /自動要約まで あと .*（4,750で開始）/);
     assert.ok(html.includes(used.toLocaleString("ja-JP")));
     assert.ok(html.includes((4750-used).toLocaleString("ja-JP")));
     assert.ok(html.includes((5000-used).toLocaleString("ja-JP")));
