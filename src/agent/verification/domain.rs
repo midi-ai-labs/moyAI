@@ -594,4 +594,45 @@ mod tests {
             assert!(matches!(out, Outcome::Proved), "{left} {out:?}");
         }
     }
+
+    #[tokio::test]
+    #[ignore = "requires a locally staged Z3 executable"]
+    async fn real_extrema_preserve_fractions_in_smt_and_python() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        for (l, r) in [
+            ("(<= (max x 0) 1)", "(<= x 1)"),
+            ("(>= (min x 0) (- 1))", "(>= x (- 1))"),
+            ("(= (min 2 (max x 0)) x)", "(and (>= x 0) (<= x 2))"),
+            ("(= (max 0 x) x)", "(>= x 0)"),
+            ("max(x,0) <= 1", "x <= 1"),
+            ("(= (min x 0) x)", "(<= x 0)"),
+            ("(= (max x n) x)", "(>= x n)"),
+            ("(= (min n x) x)", "(<= x n)"),
+        ] {
+            let mut q = form(Method::Equivalent, l, r);
+            q.variables.insert("x".into(), Kind::Real);
+            let out = q.evaluate(&v).await.unwrap().0;
+            assert!(matches!(out, Outcome::Proved), "{l}: {out:?}");
+        }
+        let q = form(
+            Method::Equivalent,
+            "(= (div (max n 0) 2) 1)",
+            "(or (= n 2) (= n 3))",
+        );
+        assert!(matches!(q.evaluate(&v).await.unwrap().0, Outcome::Proved));
+    }
+    #[tokio::test]
+    #[ignore = "requires a locally staged Z3 executable"]
+    async fn integer_slash_explains_real_division() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        for l in ["x / 2 == 1", "(= (/ x 2) 1)"] {
+            let error = form(Method::Equivalent, l, "x == 2")
+                .evaluate(&v)
+                .await
+                .err()
+                .unwrap();
+            let why = format!("{error:?}");
+            assert!(why.contains("実数") && why.contains("Real"), "{why}");
+        }
+    }
 }

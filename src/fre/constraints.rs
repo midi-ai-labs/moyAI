@@ -140,7 +140,6 @@ pub(super) async fn compare(
     let mut base = format!(
         "(set-option :timeout 1500)\n(set-option :pp.single_line true)\n(set-logic {logic})\n"
     );
-    base.push_str("(define-fun max ((a Int)(b Int)) Int (ite (> a b) a b))\n(define-fun min ((a Int)(b Int)) Int (ite (< a b) a b))\n");
     for (i, (name, sort)) in types.iter().enumerate() {
         writeln!(
             base,

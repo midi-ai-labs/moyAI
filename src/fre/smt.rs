@@ -183,8 +183,14 @@ pub(crate) fn term(s: &str, types: &mut Types, field: &str) -> Result<Expr, Fail
     if words.is_empty() {
         return Err(invalid("式が空です"));
     }
+    let has_real = types.values().any(|kind| *kind == Kind::Real);
+    if !has_real && words.iter().any(|w| w == "/") {
+        return Err(invalid(
+            "/ を使うときは、量の変数を実数（Real）にしてください。整数の商には // または div を使います。",
+        ));
+    }
     Ok(Expr {
-        text: if types.values().any(|kind| *kind == Kind::Real) {
+        text: if has_real || words.iter().any(|w| matches!(w.as_str(), "max" | "min")) {
             promote_reals(&words, types)?
         } else {
             words.join(" ")
@@ -207,7 +213,7 @@ fn promote_reals(words: &[String], types: &Types) -> Result<String, Failure> {
             }
             ")" => {
                 let (op, mut args) = stack.pop().ok_or_else(invalid)?;
-                let numeric = matches!(op, "+" | "-" | "*" | "/" | "ite");
+                let numeric = matches!(op, "+" | "-" | "*" | "/" | "ite" | "max" | "min");
                 let mixed = op == "/" || args.iter().any(|(_, real)| *real);
                 if mixed && (numeric || matches!(op, "=" | "distinct" | "<" | "<=" | ">" | ">=")) {
                     for (s, real) in args.iter_mut().skip(usize::from(op == "ite")) {
@@ -216,18 +222,29 @@ fn promote_reals(words: &[String], types: &Types) -> Result<String, Failure> {
                         }
                     }
                 }
-                let args = args
-                    .into_iter()
-                    .map(|(s, _)| s)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if args.len() > 32768 {
+                let expr = if matches!(op, "max" | "min") {
+                    let [(a, _), (b, _)] = args.as_slice() else {
+                        return Err(Failure::Invalid(
+                            "max と min には二つの式を指定してください".into(),
+                        ));
+                    };
+                    // Infer the result sort from the operands. Fixed Int
+                    // parameters silently truncate reals. Private bindings
+                    // keep nested extrema linear in the size of the input.
+                    let cmp = if op == "max" { ">=" } else { "<=" };
+                    format!("( let ( ( @a {a} ) ( @b {b} ) ) ( ite ( {cmp} @a @b ) @a @b ) )")
+                } else {
+                    let args = args
+                        .into_iter()
+                        .map(|(s, _)| s)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("( {op} {args} )")
+                };
+                if expr.len() > 32768 {
                     return Err(Failure::Invalid("型変換後の式が長すぎます".into()));
                 }
-                (
-                    format!("( {op} {args} )"),
-                    (numeric && mixed) || op == "to_real",
-                )
+                (expr, (numeric && mixed) || op == "to_real")
             }
             name => (
                 name.to_owned(),
