@@ -496,15 +496,36 @@ impl HubTurnRoute {
         {
             return Err(LlmError::Hub(HubError::ConnectionChanged));
         }
-        self.inner
-            .review
-            .check_admission(
-                state
-                    .catalog
-                    .as_ref()
-                    .ok_or_else(|| LlmError::Hub(HubError::Unavailable))?,
-            )
-            .map_err(LlmError::Hub)
+        let current = state
+            .catalog
+            .as_ref()
+            .ok_or(LlmError::Hub(HubError::Unavailable))?;
+        match self.inner.review.check_admission(current) {
+            Err(HubError::ReviewRequired) if current.revision > self.inner.catalog.revision => {
+                // Only an already-used route can continue. The Hub still sees
+                // the original review and must independently admit this turn.
+                let models = self
+                    .inner
+                    .used_models
+                    .lock()
+                    .expect("Hub model identity lock poisoned");
+                if models.is_empty() {
+                    return Err(LlmError::Hub(HubError::ReviewRequired));
+                }
+                for id in models.iter() {
+                    let model = current
+                        .models
+                        .iter()
+                        .find(|m| &m.id == id)
+                        .ok_or(LlmError::Hub(HubError::ModelRemoved))?;
+                    if !self.inner.catalog.models.contains(model) {
+                        return Err(LlmError::Hub(HubError::ReviewRequired));
+                    }
+                }
+                Ok(())
+            }
+            result => result.map_err(LlmError::Hub),
+        }
     }
 
     fn phase(&self, phase: &'static str, model: Option<String>) {

@@ -45,6 +45,7 @@ struct ServerState {
     sessions: std::sync::Mutex<BTreeMap<String, String>>,
     reviews: std::sync::Mutex<BTreeMap<(String, String), Value>>,
     reject_review: AtomicBool,
+    fail_one_heartbeat: AtomicBool,
     reject_heartbeat: AtomicBool,
     block_registration: AtomicBool,
     registration_started: Notify,
@@ -183,6 +184,12 @@ async fn heartbeat(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     state.heartbeats.fetch_add(1, Ordering::SeqCst);
+    if state.fail_one_heartbeat.swap(false, Ordering::SeqCst) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"unavailable"})),
+        );
+    }
     if state.reject_heartbeat.load(Ordering::SeqCst)
         || !authenticated(&state, &headers, body["id"].as_str().unwrap())
     {
@@ -377,6 +384,7 @@ impl Server {
             sessions: Default::default(),
             reviews: Default::default(),
             reject_review: AtomicBool::new(false),
+            fail_one_heartbeat: AtomicBool::new(false),
             reject_heartbeat: AtomicBool::new(false),
             block_registration: AtomicBool::new(false),
             registration_started: Notify::new(),
@@ -3862,4 +3870,98 @@ fn delegated_ids_keep_increasing_when_the_clock_moves_back() {
     let ahead = ulid::Ulid::from_parts(1_800_000_000_001, 0);
     assert_eq!(next_increasing_ulid(Some(issued), ahead), ahead);
     assert_eq!(next_increasing_ulid(None, behind), behind);
+}
+
+#[tokio::test]
+async fn a_single_failed_heartbeat_preserves_the_active_stream_and_next_request() {
+    let server = Server::start(100).await;
+    let temp = tempfile::tempdir().unwrap();
+    let service = HubConnection::new(store(&temp));
+    let connected = connect_service(&service, &server).await;
+    let reviewed = save(&service, &connected, HubReviewContext::Main, "deep")
+        .await
+        .unwrap();
+    enable(&service, reviewed, HubReviewContext::Main).await;
+    let route = service
+        .begin_turn(HubReviewContext::Main, CancellationToken::new())
+        .unwrap()
+        .unwrap();
+    *server.state.prepare_response.lock().unwrap() = grant(&server, "deep");
+    let client = route.client();
+    client
+        .stream_chat(
+            route_request(),
+            CancellationToken::new(),
+            &mut Output::default(),
+        )
+        .await
+        .unwrap();
+    server
+        .state
+        .fail_one_heartbeat
+        .store(true, Ordering::SeqCst);
+    until(|| !server.state.fail_one_heartbeat.load(Ordering::SeqCst)).await;
+    let beats = server.state.activities.lock().unwrap().len();
+    until(|| {
+        server.state.activities.lock().unwrap().len() > beats
+            || service.projection_now().status == HubConnectionStatus::Stale
+    })
+    .await;
+    assert_eq!(
+        service.projection_now().status,
+        HubConnectionStatus::Connected
+    );
+    client
+        .stream_chat(
+            route_request(),
+            CancellationToken::new(),
+            &mut Output::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.state.registrations.load(Ordering::SeqCst), 1);
+    route.finish().await;
+}
+#[tokio::test]
+async fn unchanged_model_survives_other_catalog_edits_during_turn() {
+    let server = Server::start(60000).await;
+    let temp = tempfile::tempdir().unwrap();
+    let service = HubConnection::new(store(&temp));
+    let connected = connect_service(&service, &server).await;
+    let reviewed = save(&service, &connected, HubReviewContext::Main, "deep")
+        .await
+        .unwrap();
+    enable(&service, reviewed, HubReviewContext::Main).await;
+    let route = service
+        .begin_turn(HubReviewContext::Main, CancellationToken::new())
+        .unwrap()
+        .unwrap();
+    *server.state.prepare_response.lock().unwrap() = grant(&server, "deep");
+    let client = route.client();
+    client
+        .stream_chat(
+            route_request(),
+            CancellationToken::new(),
+            &mut Output::default(),
+        )
+        .await
+        .unwrap();
+    server.state.revision.store(2, Ordering::SeqCst);
+    service
+        .refresh(service.projection_now().connection_generation)
+        .await
+        .unwrap();
+    client
+        .stream_chat(
+            route_request(),
+            CancellationToken::new(),
+            &mut Output::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        server.state.prepares.lock().unwrap().last().unwrap()["reviewed_revision"],
+        "1"
+    );
+    route.finish().await;
 }

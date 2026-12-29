@@ -47,9 +47,11 @@ Main/Sub/Approveの比較元は最後に確認・保存した公開catalogで、
 
 再接続・Desktop再起動・Runnerの新しいモデル接続でも、保存済み比較元と公開catalogのidentity・revision・モデル・softwareを照合してから再確認する。いずれかのcontextで既に確認したrevisionより古いcatalogも拒否する。保存されない変更履歴の刈り込みは、この公開情報の置換と区別する。比較元と一致する同revisionだけは以前の確認を再利用でき、同revisionの別内容へ復元されたHubを自動的に確認済みにしない。
 
-更新時に既に開始したmodel requestは元targetで終了させるが、次のmodel requestには新permitを出さない。同じuser turnのtool loop・retry・compactionも確認待ちになり、中断理由と結果を履歴へ残す。lease保持ではこのgateを迂回できない。
+進行中の応答は元の接続先で終える。Hub 1.3.0では、使用中のモデルと接続先が変わっていない同じ実行に限り、元の確認番号で次の要求を受け付ける。Desktopは使ったモデルを公開情報と照合し、Hubは実行の所有者と接続先を含めて照合する。登録先を削除・無効化した場合や、新たな実行ではこの例外を使わない。従来のHubでは設定が変わると再確認が必要。
 
 Hub管理画面の「表示名」は公開catalogの論理モデル名を変更し、同じモデルを共有する全登録先とDesktopのMain/Sub/Approveの選択肢へ反映する。「登録先の名前」は選んだdeploymentだけの表示名で、モデルID・接続先・別deployment名を変更しない。旧管理クライアントが論理モデル名を送らない編集では、既存の論理名を保持する。
+
+一時的な通信失敗では、最後の生存確認成功から30秒以内に再確認する。認証拒否、確認番号の巻き戻り、期限切れでは進行中の実行を止める。
 
 端末接続の再登録が必要な一覧更新は、Main/Sub・子agent・Approveの最後の実行scopeが終わるまで保留する。その間も既存のheartbeatを継続し、終了後に同じownerが最新一覧を取得する。接続中の表示だけを残してheartbeatを終了したり、別の再試行timerを持ったりしない。
 
@@ -73,7 +75,7 @@ turn開始時に接続先をimmutableなruntime targetへ捕捉する。Chat Com
 | turn lease | 同じモデルを使うaffinity。idle時の実行枠ではなく、新user submitだけを回数へ算入。同turn retry・子・依頼整形で重複消費しない |
 | heartbeat | 同じclient/context/turnで現revision・期限内のleaseだけを延長。終了・取消・失効済み割当を復活させない。旧Hubとは対応機能を交渉 |
 | request permit | target/model/wire/client/turn/request/expiry/revisionを束縛。一つのtool loopでもmodel requestごとに取得 |
-| FIFO | 同じ要求の再問い合わせで順位を維持。実行可能な別poolは進み、取消・切断・revision変更・期限で退役 |
+| FIFO | 同じ要求の再問い合わせで順位を維持。取消・切断・対象の設定変更・期限で退役。使っていたホストが利用できないときは、次の要求で同じモデルの空きホストを選べる |
 | settle | Gateway自身のHTTP処理と後始末後に枠を返す。provider内部の生成終了を意味しない |
 
 Gatewayはrequest限定のcredentialとserver recordを照合し、取消・期限・再利用を検証する。claim前後の取消、通信不完全、重複settle、Hub再起動でも消費済みpermitを自動再利用・再送しない。一つの失敗でHub全体を保留せず、旧 `gateway-uncertain.json` は保存互換のみとし、provider全体のidle確認や手動解除へ戻さない。待ち順序の正本は [request-queue](../../moyAI-Hub/docs/request-queue.md)。

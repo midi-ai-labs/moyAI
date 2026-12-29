@@ -1222,10 +1222,22 @@ impl HubConnection {
     fn start_heartbeat(&self, generation: u64, interval_ms: u64, cancellation: CancellationToken) {
         let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
+            // The Hub drops presence after 30 s. A failed exchange must not
+            // extend that window or revoke a healthy in-flight generation.
+            let window = Duration::from_secs(30);
+            let interval = Duration::from_millis(interval_ms.min(10_000));
+            let mut delay = interval;
+            let mut expires = tokio::time::Instant::now() + window;
             loop {
                 tokio::select! {
                     _ = cancellation.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(interval_ms)) => {}
+                    _ = tokio::time::sleep_until(expires) => {
+                        if let Some(inner) = weak.upgrade() {
+                            HubConnection {inner}.mark_stale(generation, HubError::Deadline).await;
+                        }
+                        break;
+                    },
+                    _ = tokio::time::sleep(delay) => {}
                 }
                 let Some(inner) = weak.upgrade() else {
                     break;
@@ -1278,7 +1290,23 @@ impl HubConnection {
                             .collect::<Vec<_>>(),
                     )
                 };
-                let result = client.heartbeat(activity, &active_turns).await;
+                let result = tokio::select! {
+                    _ = cancellation.cancelled() => break,
+                    r = tokio::time::timeout_at(expires,client.heartbeat(activity,&active_turns)) => r.unwrap_or(Err(HubError::Deadline)),
+                };
+                match result {
+                    Ok(_) => {
+                        expires = tokio::time::Instant::now() + window;
+                        delay = interval;
+                    }
+                    Err(HubError::Unavailable | HubError::Deadline)
+                        if tokio::time::Instant::now() < expires =>
+                    {
+                        delay = interval.min(Duration::from_secs(1));
+                        continue;
+                    }
+                    _ => {}
+                }
                 match result {
                     Ok(revision)
                         if previous_revision.is_some_and(|previous| revision < previous) =>
