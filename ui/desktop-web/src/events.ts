@@ -185,6 +185,14 @@ export function installGlobalKeyboardShortcuts(context: ActionContext): void {
     if (event.isComposing || event.keyCode === 229) return;
     const currentState = context.getViewState();
     const target = event.target;
+    if (event.key === "Escape" && context.uiState.tokenMeterOpen
+        && currentState?.overlay === "none" && !currentState.confirmation_visible
+        && !context.uiState.pendingLocalConfirmation && !context.uiState.sideChatDeleteConfirmation) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void dispatchAction("toggle-token-meter", context, { index: -1, value: "" });
+      return;
+    }
     const sideChatDeleteTarget = currentState && sideChatDeleteConfirmationStillTargets(
       context.uiState.sideChatDeleteConfirmation,
       currentState,

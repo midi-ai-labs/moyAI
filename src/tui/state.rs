@@ -1,6 +1,5 @@
 use camino::{Utf8Path, Utf8PathBuf};
 
-use crate::context::ContextWindowTokenStatus;
 use crate::edit::ChangeSummary;
 use crate::edit::change_tracker::summary_line_from_stored_paths;
 use crate::protocol::{
@@ -236,7 +235,6 @@ pub struct AppState {
     pub interruption_cause: Option<TurnInterruptionCause>,
     pub permission: Option<PermissionOverlayView>,
     pub progress: RunProgressView,
-    pub latest_context_window: Option<ContextWindowTokenStatus>,
     pub prompt_review: Option<PromptReviewState>,
     pub last_summary: Option<RunSummary>,
     file_change_storage_root: Option<Utf8PathBuf>,
@@ -265,7 +263,6 @@ impl Default for AppState {
             interruption_cause: None,
             permission: None,
             progress: RunProgressView::default(),
-            latest_context_window: None,
             prompt_review: None,
             last_summary: None,
             file_change_storage_root: None,
@@ -310,7 +307,6 @@ impl AppState {
         latest_turn_id: Option<TurnId>,
     ) {
         let previous_session_id = self.current_session_id;
-        let previous_context_window = self.latest_context_window.clone();
         self.route = Route::Session;
         self.current_session_id = Some(session.id);
         self.current_session_title = session.title.clone();
@@ -357,11 +353,6 @@ impl AppState {
         if previous_session_id != Some(session.id) || session.status == SessionStatus::Running {
             self.last_summary = None;
         }
-        self.latest_context_window = if previous_session_id == Some(session.id) {
-            previous_context_window
-        } else {
-            None
-        };
         self.refresh_plan_from_turn_items(turn_items);
         self.interruption_cause = if session.status == SessionStatus::Cancelled {
             latest_interruption_cause(turn_items)
@@ -642,7 +633,6 @@ impl AppState {
                     active_step: "セッションを開始しました".to_string(),
                     ..RunProgressView::default()
                 };
-                self.latest_context_window = None;
             }
             RunEvent::SessionTitleUpdated { session_id, title } => {
                 if self.current_session_id == Some(*session_id) {
@@ -955,7 +945,6 @@ impl AppState {
             }
             RunEvent::ModelRequestPrepared { diagnostics, .. } => {
                 self.progress.model_requests += 1;
-                self.latest_context_window = diagnostics.context_window.clone();
                 self.progress.current_phase = RunProgressPhase::Model;
                 self.progress.active_step = format!(
                     "モデルへの依頼を準備しています（ツール候補 {}件）",
@@ -2204,6 +2193,7 @@ mod tests {
             },
             pending_turn_inputs,
             turn_elapsed_ms: Default::default(),
+            latest_main_request: None,
             session_token_usage: Default::default(),
             turn_progress: None,
             latest_turn_id: active_turn_id,
@@ -3655,52 +3645,6 @@ mod tests {
 
         assert!(state.tool_statuses.is_empty());
         assert!(state.last_summary.is_none());
-    }
-
-    #[test]
-    fn latest_context_window_survives_same_session_reload() {
-        let session_id = SessionId::new();
-        let status = ContextWindowTokenStatus {
-            source: crate::context::ActiveContextTokenSource::FullPreparedRequestEstimate,
-            active_context_tokens: 2_100,
-            full_context_window_limit: 131_072,
-            configured_max_output_tokens: None,
-            overflow_margin_tokens: 1_024,
-            tokens_until_limit: 119_756,
-            token_limit_reached: false,
-        };
-        let mut state = AppState {
-            current_session_id: Some(session_id),
-            latest_context_window: Some(status.clone()),
-            ..AppState::default()
-        };
-
-        state.load_turn_items(&test_session(session_id), &[]);
-
-        assert_eq!(state.latest_context_window, Some(status));
-    }
-
-    #[test]
-    fn latest_context_window_clears_on_different_session_reload() {
-        let previous_session_id = SessionId::new();
-        let next_session_id = SessionId::new();
-        let mut state = AppState {
-            current_session_id: Some(previous_session_id),
-            latest_context_window: Some(ContextWindowTokenStatus {
-                source: crate::context::ActiveContextTokenSource::FullPreparedRequestEstimate,
-                active_context_tokens: 2_100,
-                full_context_window_limit: 131_072,
-                configured_max_output_tokens: None,
-                overflow_margin_tokens: 1_024,
-                tokens_until_limit: 119_756,
-                token_limit_reached: false,
-            }),
-            ..AppState::default()
-        };
-
-        state.load_turn_items(&test_session(next_session_id), &[]);
-
-        assert_eq!(state.latest_context_window, None);
     }
 
     #[test]

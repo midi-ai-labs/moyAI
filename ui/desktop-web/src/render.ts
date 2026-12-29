@@ -1434,26 +1434,53 @@ export function renderComposer(
       </div>
       <div class="composer-meta">
           <button data-action="${projectContextAction}" title="${escapeHtml(state.workspace_path)}">${state.selected_project_index >= 0 ? "プロジェクトで作業" : "プロジェクトを選択"}</button>
-        ${renderTokenMeter(state)}
+        ${renderTokenMeter(state, local.tokenMeterOpen)}
         ${renderSessionUsage(state)}
       </div>
+      ${local.tokenMeterOpen ? renderTokenDetails(state) : ""}
       ${hubRoute?.blockedReason ? `<p class="composer-route-notice" role="status">${escapeHtml(hubRoute.blockedReason)} <button data-action="show-hub">Hub設定を開く</button></p>` : ""}
       ${receiverBlocked ? `<p class="composer-route-notice" role="status">${receiverUnknown ? "このPCの実行状態を確認できません。実行機能と接続を確認してください。" : "このPCに受信した仕事またはアプリが残っています。停止が確認されると送信できます。"}入力は保持されます。</p>` : ""}
     </section>
   `;
 }
 
-function renderTokenMeter(state: DesktopWebState): string {
+function renderTokenMeter(state: DesktopWebState, open: boolean): string {
   const label = state.token_meter_label.trim();
-  if (label.length === 0) {
-    return "";
-  }
+  if (!label) return "";
   const level = state.token_meter_level.trim() || "unknown";
   return `
-    <span class="token-meter ${escapeHtml(level)}" title="${escapeHtml(state.token_meter_title)}" aria-label="${escapeHtml(state.token_meter_title)}">
+    <button type="button" class="token-meter ${escapeHtml(level)}" data-action="toggle-token-meter"
+      title="${escapeHtml(state.token_meter_title)}" aria-label="トークンの内訳（概算） ${escapeHtml(label)}"
+      aria-expanded="${Boolean(open)}" ${open ? 'aria-controls="token-breakdown"' : ""}>
       <span class="token-meter-dot"></span>
       <span>${escapeHtml(label)}</span>
-    </span>
+    </button>
+  `;
+}
+
+function renderTokenDetails(state: DesktopWebState): string {
+  const meter = state.token_meter_details;
+  const heading = "直近の主担当への入力（概算・トークン）";
+  if (!meter) {
+    return `<section id="token-breakdown" aria-label="${heading}">${escapeHtml(state.token_meter_title)}</section>`;
+  }
+  const format = (n: number) => n.toLocaleString("ja-JP");
+  const percent = Math.round(100 * meter.used / Math.max(1, meter.limit));
+  const next = meter.until_summary === null || meter.trigger === null
+    ? "記録から要約開始の目安を特定できません。"
+    : `要約開始の目安 ${format(meter.trigger)}　あと <strong>${format(meter.until_summary)}</strong>`;
+  return `
+    <section id="token-breakdown" aria-label="${heading}">
+      <header><strong>${heading}</strong>
+        <span>${format(meter.used)} / ${format(meter.limit)}（${percent}%）</span>
+      </header>
+      <progress value="${Math.min(meter.used, meter.limit)}" max="${meter.limit}" aria-label="入力容量の使用率"></progress>
+      <dl>${[...meter.parts, ["空き", meter.free] as [string, number]].map(([name, count]) =>
+        `<div><dt>${escapeHtml(name)}</dt><dd>${format(count)}</dd></div>`).join("")}</dl>
+      <footer><span>${meter.advertised === null ? "直近の入力上限を表示" : `モデルの上限 ${format(meter.advertised)}`}</span>
+        <span>${next}</span></footer>
+      <small>文字数から見積もり、区別できない分は「その他」に含めています。空きは余裕枠を除いた入力上限までの残りです。</small>
+    </section>
   `;
 }
 

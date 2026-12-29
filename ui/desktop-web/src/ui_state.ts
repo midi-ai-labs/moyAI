@@ -308,6 +308,7 @@ export interface UiLocalState {
   doclingReadinessTransaction: AsyncTransactionSlot<DoclingReadinessRequest>;
   rejectedProviderCatalogRequest: ProviderCatalogRequest | null;
   sideChatDeleteConfirmation: SideChatDeleteConfirmation | null;
+  tokenMeterOpen: boolean;
   attachmentTrayOpen: boolean;
   attachmentFocusContinuation: AttachmentFocusContinuation | null;
   permissionInput?: { id: string; owner: string; comment: string; held: string[] };
@@ -411,6 +412,7 @@ export function createUiLocalState(): UiLocalState {
     doclingReadinessTransaction: createAsyncTransactionSlot(),
     rejectedProviderCatalogRequest: null,
     sideChatDeleteConfirmation: null,
+    tokenMeterOpen: false,
     attachmentTrayOpen: false,
     attachmentFocusContinuation: null,
     permissionDecision: null,

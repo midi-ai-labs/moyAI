@@ -41,6 +41,103 @@ pub struct ContextWindowTokenStatus {
     pub token_limit_reached: bool,
 }
 
+/// A display-only estimate for one send. These parts are never saved
+/// and never participate in admission, compaction, or billed usage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainRequestTokens {
+    pub status: ContextWindowTokenStatus,
+    pub system: u32,
+    pub tools: u32,
+    pub conversation: u32,
+    pub results: u32,
+    pub summary: u32,
+    pub memory: u32,
+    pub other: u32,
+}
+
+impl MainRequestTokens {
+    pub(crate) fn estimate(
+        request: &crate::session::RequestDiagnosticsPart,
+        memory_chars: Option<usize>,
+        summary_chars: Option<usize>,
+    ) -> Option<Self> {
+        let status = request.context_window.clone()?;
+        // Diagnostics retain character counts, not the original bytes.
+        // Use the known minimum size. Unattributed bytes, images, reasoning
+        // and differences from provider usage remain in the residual.
+        let text = |chars: usize| chars.div_ceil(4) as u64;
+        let mut system = text(request.system_prompt_chars);
+        let mut tools = 0u64;
+        for schema in &request.tool_schemas {
+            tools += TOOL_SCHEMA_OVERHEAD_TOKENS as u64
+                + text(schema.description_chars)
+                + estimate_text_tokens(&schema.name) as u64
+                + estimate_text_tokens(&schema.input_schema.to_string()) as u64;
+        }
+        let (mut conversation, mut results, mut summary, mut memory) = (0, 0, 0, 0);
+        let matches = |role: &str, length: Option<usize>| {
+            length.is_some()
+                && request
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == role && m.content_chars == length)
+                    .count()
+                    == 1
+        };
+        let single_summary = matches("user", summary_chars);
+        let single_memory = matches("developer", memory_chars);
+        for message in &request.messages {
+            let count = text(message.content_chars.unwrap_or(0)) + MESSAGE_OVERHEAD_TOKENS as u64;
+            match message.role.as_str() {
+                "developer" if memory_chars.is_some() && message.content_chars == memory_chars => {
+                    if single_memory {
+                        memory += count;
+                    }
+                }
+                "user" if summary_chars.is_some() && message.content_chars == summary_chars => {
+                    if single_summary {
+                        summary += count;
+                    }
+                }
+                "system" => system += count,
+                "developer"
+                    if message.content_markers.iter().any(|m| {
+                        m == "<instructions>"
+                            || m == "<environment_context>"
+                            || m == "<world_state>"
+                    }) =>
+                {
+                    system += count
+                }
+                "user" | "assistant" | "agent" => conversation += count,
+                "tool" => results += count,
+                _ => {}
+            }
+            for call in &message.tool_calls {
+                conversation += text(call.arguments_chars)
+                    + estimate_text_tokens(&call.tool_name) as u64
+                    + estimate_text_tokens(&call.call_id) as u64
+                    + MESSAGE_OVERHEAD_TOKENS as u64;
+            }
+        }
+        let measured = u64::from(status.active_context_tokens);
+        let identified = system + tools + conversation + results + summary + memory;
+        // An older record may use a different estimator. Do not pretend
+        // we know how to apportion more than the recorded total.
+        let part = |n: u64| if identified <= measured { n as u32 } else { 0 };
+        Some(Self {
+            status,
+            system: part(system),
+            tools: part(tools),
+            conversation: part(conversation),
+            results: part(results),
+            summary: part(summary),
+            memory: part(memory),
+            other: measured as u32 - part(identified),
+        })
+    }
+}
+
 impl ContextWindowTokenStatus {
     pub fn for_request(request: &ChatRequest, overflow_margin_tokens: usize) -> Self {
         let active_context_tokens = estimate_request_tokens(request);

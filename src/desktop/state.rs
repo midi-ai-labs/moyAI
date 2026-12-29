@@ -1,5 +1,7 @@
 use crate::app::session_title::is_placeholder_session_title;
-use crate::protocol::{HistoryItem, HistoryItemPayload, TurnInterruptionCause, TurnItemPayload};
+#[cfg(test)]
+use crate::protocol::{HistoryItem, HistoryItemPayload};
+use crate::protocol::{TurnInterruptionCause, TurnItemPayload};
 use crate::session::{
     ActiveTurnExpectation, CanonicalSessionRead, ProjectId, PromptDispatchPart, SessionId,
     SessionStatus,
@@ -1049,10 +1051,6 @@ impl DesktopState {
             .interruption_cause
             .map(DesktopStatusCode::from_interruption)
             .unwrap_or(DesktopStatusCode::Plain);
-        if let Some(context_window) = latest_context_window_from_history_items(&read.history.items)
-        {
-            self.app_state.latest_context_window = Some(context_window);
-        }
         self.open_session = Some(open_session);
         if let Some(index) = self
             .snapshot
@@ -1120,10 +1118,6 @@ impl DesktopState {
             .interruption_cause
             .map(DesktopStatusCode::from_interruption)
             .unwrap_or(DesktopStatusCode::Plain);
-        if let Some(context_window) = latest_context_window_from_history_items(&read.history.items)
-        {
-            self.app_state.latest_context_window = Some(context_window);
-        }
         self.snapshot.replace_detail(detail);
         self.update_session_title_projection(session.id, &session.title);
         let row_status = if preserve_current_projection {
@@ -1160,10 +1154,6 @@ impl DesktopState {
         let session = open_session.session().clone();
         let detail = open_session.stored_detail().clone();
         self.apply_root_session_config(&session);
-        if let Some(context_window) = latest_context_window_from_history_items(&read.history.items)
-        {
-            self.app_state.latest_context_window = Some(context_window);
-        }
         self.snapshot.replace_detail(detail);
         self.update_session_title_projection(session.id, &session.title);
         self.update_session_row_status(session.id, session.status);
@@ -1292,10 +1282,6 @@ impl DesktopState {
             self.app_state.active_turn_expectation = open_session.active_turn_expectation();
         }
         self.app_state.refresh_plan_from_turn_items(turn_items);
-        if let Some(context_window) = latest_context_window_from_history_items(&read.history.items)
-        {
-            self.app_state.latest_context_window = Some(context_window);
-        }
         self.open_session = Some(open_session);
         self.reconcile_current_turn_progress();
         self.snapshot.replace_detail(detail);
@@ -2387,17 +2373,6 @@ const fn session_status_from_run_status(status: RunStatus) -> SessionStatus {
     }
 }
 
-fn latest_context_window_from_history_items(
-    items: &[HistoryItem],
-) -> Option<crate::context::ContextWindowTokenStatus> {
-    items.iter().rev().find_map(|item| match &item.payload {
-        HistoryItemPayload::RequestDiagnostics { diagnostics } => {
-            diagnostics.context_window.clone()
-        }
-        _ => None,
-    })
-}
-
 fn truncate_for_search(value: &str, max_chars: usize) -> String {
     let count = value.chars().count();
     if count <= max_chars {
@@ -2578,6 +2553,7 @@ mod tests {
             },
             pending_turn_inputs: Vec::new(),
             turn_elapsed_ms: Default::default(),
+            latest_main_request: None,
             session_token_usage: Default::default(),
             turn_progress: None,
             latest_turn_id,
@@ -3062,10 +3038,26 @@ mod tests {
             &mut null,
         )
         .with_admission_id(admitted.admission_id);
-        for _ in 0..130 {
+        // Two actual main sends. Neither the 128 auxiliary requests that
+        // follow nor a terminal item in a one-row history page owns the meter.
+        for index in 0..130 {
+            if index < 2 {
+                sink.emit(crate::session::RunEvent::WorldStateUpdated {
+                    session_id: session.id,
+                    snapshot: Default::default(),
+                    rendered: "current".into(),
+                })
+                .unwrap();
+            }
+            let mut diagnostics = diagnostics.clone();
+            diagnostics.context_window = Some(context_window_status(match index {
+                0 => 1200,
+                1 => 2400,
+                _ => 30,
+            }));
             sink.emit(crate::session::RunEvent::ModelRequestPrepared {
                 session_id: session.id,
-                diagnostics: diagnostics.clone(),
+                diagnostics,
             })
             .unwrap();
         }
@@ -3096,6 +3088,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(refreshed.history.items.len(), 1);
+        assert_eq!(
+            refreshed
+                .latest_main_request
+                .as_ref()
+                .unwrap()
+                .status
+                .active_context_tokens,
+            2400
+        );
         assert!(refreshed.history.has_more);
         assert!(refreshed.turns.items.iter().any(|item| matches!(&item.payload, TurnItemPayload::ToolStatus { call_id: id, .. } if *id == call_id)));
         state.refresh_open_session_projection(&refreshed);
@@ -3151,6 +3152,23 @@ mod tests {
             .canonical_session_read(session.id, 0, 1, 2, 1)
             .await
             .unwrap();
+        assert_eq!(
+            completed
+                .latest_main_request
+                .as_ref()
+                .unwrap()
+                .status
+                .active_context_tokens,
+            2400
+        );
+        let reopened = service
+            .canonical_latest_session_snapshot(session.id, 1, 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.read.latest_main_request,
+            completed.latest_main_request
+        );
         state.refresh_open_session_projection(&completed);
         assert_eq!(state.app_state.progress.tool_calls_started, 1);
         assert_eq!(
@@ -4134,43 +4152,105 @@ mod tests {
     }
 
     #[test]
-    fn load_open_session_restores_latest_context_window_from_canonical_history() {
-        let session_id = SessionId::new();
-        let session = session_record(session_id);
-        let status = context_window_status(2_100);
-        let read = canonical_read(
-            &session,
-            vec![diagnostics_history_item(&session, Some(status.clone()))],
-            Vec::new(),
-        );
+    fn main_request_survives_reopening_but_does_not_leak_into_another_conversation() {
+        let session = session_record(SessionId::new());
+        let status = context_window_status(2100);
+        let HistoryItemPayload::RequestDiagnostics { diagnostics } =
+            diagnostics_history_item(&session, Some(status.clone())).payload
+        else {
+            unreachable!()
+        };
+        let mut read = canonical_read(&session, Vec::new(), Vec::new());
+        read.latest_main_request =
+            crate::context::context_window::MainRequestTokens::estimate(&diagnostics, None, None);
         let mut state = DesktopState::new(
             snapshot(
-                vec![session_row(session_id, "opened", SessionStatus::Completed)],
+                vec![session_row(session.id, "opened", SessionStatus::Completed)],
                 0,
             ),
             ResolvedConfig::default(),
         );
-
         state.load_open_session(&read);
-
-        assert_eq!(state.app_state.latest_context_window, Some(status));
+        state.load_open_session(&read);
+        assert_eq!(
+            &state
+                .open_session
+                .as_ref()
+                .unwrap()
+                .latest_main_request()
+                .unwrap()
+                .status,
+            &status
+        );
+        let other = session_record(SessionId::new());
+        state.load_open_session(&canonical_read(&other, Vec::new(), Vec::new()));
+        assert!(
+            state
+                .open_session
+                .as_ref()
+                .unwrap()
+                .latest_main_request()
+                .is_none()
+        );
     }
 
     #[test]
-    fn canonical_history_context_window_uses_last_measured_diagnostics() {
+    fn one_main_request_splits_only_identifiable_parts() {
+        use crate::context::context_window::MainRequestTokens;
+        use crate::session::RequestMessageDiagnostic;
         let session = session_record(SessionId::new());
-        let earlier = context_window_status(1_200);
-        let latest_measured = context_window_status(2_400);
-        let items = vec![
-            diagnostics_history_item(&session, Some(earlier)),
-            diagnostics_history_item(&session, Some(latest_measured.clone())),
-            diagnostics_history_item(&session, None),
-        ];
-
+        let HistoryItemPayload::RequestDiagnostics { mut diagnostics } =
+            diagnostics_history_item(&session, Some(context_window_status(2100))).payload
+        else {
+            unreachable!()
+        };
+        diagnostics.system_prompt_chars = 160;
+        diagnostics
+            .tool_schemas
+            .push(crate::session::RequestToolSchemaDiagnostic {
+                name: "read".into(),
+                description_chars: 32,
+                input_schema: serde_json::json!({}),
+            });
+        diagnostics.messages = [
+            ("developer", 72),
+            ("user", 80),
+            ("user", 32),
+            ("tool", 120),
+            ("assistant", 20),
+            ("unknown", 132),
+        ]
+        .into_iter()
+        .map(|(role, chars)| RequestMessageDiagnostic {
+            role: role.into(),
+            content_chars: Some(chars),
+            content_markers: vec![],
+            image_count: 0,
+            image_bytes: 0,
+            tool_calls: vec![],
+            tool_call_id: None,
+        })
+        .collect();
+        let m = MainRequestTokens::estimate(&diagnostics, Some(72), Some(80)).unwrap();
         assert_eq!(
-            latest_context_window_from_history_items(&items),
-            Some(latest_measured)
+            (
+                m.system,
+                m.tools,
+                m.conversation,
+                m.results,
+                m.summary,
+                m.memory
+            ),
+            (40, 26, 29, 38, 28, 26)
         );
+        assert_eq!(
+            m.system + m.tools + m.conversation + m.results + m.summary + m.memory + m.other,
+            2100
+        );
+        diagnostics.messages.push(diagnostics.messages[1].clone());
+        let duplicate = MainRequestTokens::estimate(&diagnostics, Some(72), Some(80)).unwrap();
+        assert_eq!(duplicate.summary, 0);
+        assert_eq!(duplicate.other, m.other + 28);
     }
 
     #[test]

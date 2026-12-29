@@ -282,6 +282,7 @@ pub struct CanonicalProtocolFence {
 
 #[derive(Debug, Clone)]
 pub struct CanonicalProtocolSnapshot {
+    pub latest_main_request: Option<crate::context::context_window::MainRequestTokens>,
     pub fence: CanonicalProtocolFence,
     pub history: ProtocolPage<HistoryItem>,
     pub turns: ProtocolPage<TurnItem>,
@@ -2858,6 +2859,7 @@ pub(crate) fn canonical_protocol_snapshot_from_connection(
     let session_token_usage = session_token_usage_from_connection(connection, session_id)?;
     let latest_turn_position = latest_turn_position_for_session(connection, session_id)?;
     Ok(CanonicalProtocolSnapshot {
+        latest_main_request: latest_main_request(connection, session_id)?,
         fence,
         history,
         turns,
@@ -2865,6 +2867,76 @@ pub(crate) fn canonical_protocol_snapshot_from_connection(
         session_token_usage,
         latest_turn_position,
     })
+}
+
+/// Only the main loop records its world state immediately before its
+/// diagnostics, including for requests routed late by the Hub. Use append
+/// order across turns, since a turn-local sequence number starts over.
+fn latest_main_request(
+    connection: &Connection,
+    session_id: SessionId,
+) -> Result<Option<crate::context::context_window::MainRequestTokens>, StorageError> {
+    let id = session_id.to_string();
+    let record = connection
+        .query_row(
+            "SELECT a.append_position, d.payload_json
+         FROM protocol_item_append_order a
+         JOIN protocol_history_items d ON d.id=a.source_id AND d.session_id=a.session_id
+         JOIN protocol_history_items w ON w.session_id=d.session_id
+           AND w.scope_kind='turn' AND w.turn_id=d.turn_id AND w.sequence_no=d.sequence_no-1
+         WHERE a.session_id=?1 AND a.source_kind='history_item' AND d.scope_kind='turn'
+           AND json_extract(d.payload_json,'$.kind')='request_diagnostics'
+           AND json_extract(w.payload_json,'$.kind')='world_state'
+         ORDER BY a.append_position DESC LIMIT 1",
+            [&id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((position, payload)) = record else {
+        return Ok(None);
+    };
+    let HistoryItemPayload::RequestDiagnostics { diagnostics } = decode_history_payload(&payload)?
+    else {
+        return Ok(None);
+    };
+    // The redacted message lengths are sufficient only when their roles
+    // and the corresponding original lengths identify one message.
+    let memory_chars = if diagnostics.messages.iter().any(|m| m.role == "developer") {
+        connection
+            .query_row(
+                "SELECT length(start_index) FROM project_memory_cursors
+             WHERE session_id=?1 AND start_index<>''",
+                [&id],
+                |row| row.get::<_, usize>(0),
+            )
+            .optional()?
+    } else {
+        None
+    };
+    let summary = connection
+        .query_row(
+            "SELECT json_extract(h.payload_json,'$.summary')
+         FROM protocol_item_append_order a
+         JOIN protocol_history_items h ON h.id=a.source_id AND h.session_id=a.session_id
+         WHERE a.session_id=?1 AND a.source_kind='history_item' AND a.append_position<?2
+           AND json_extract(h.payload_json,'$.kind')='compaction'
+         ORDER BY a.append_position DESC LIMIT 1",
+            params![id, position],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    let summary_chars = summary.as_deref().and_then(|text| {
+        match crate::agent::context_manager::semantic_compaction_message(text) {
+            crate::llm::ModelMessage::User { content } => Some(content.chars().count()),
+            _ => None,
+        }
+    });
+    Ok(crate::context::context_window::MainRequestTokens::estimate(
+        &diagnostics,
+        memory_chars,
+        summary_chars,
+    ))
 }
 
 fn session_token_usage_from_connection(

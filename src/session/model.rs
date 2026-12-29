@@ -801,6 +801,9 @@ pub struct PendingTurnInputProjection {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanonicalSessionRead {
+    /// Last main send at this snapshot, independent of history pagination.
+    #[serde(skip)]
+    pub latest_main_request: Option<crate::context::context_window::MainRequestTokens>,
     pub session: SessionRecord,
     pub history: CanonicalHistoryPage,
     pub turns: CanonicalTurnPage,

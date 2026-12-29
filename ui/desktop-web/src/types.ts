@@ -440,6 +440,15 @@ export interface DesktopWebState {
   tool_status_text: string;
   token_meter_label: string;
   token_meter_title: string;
+  token_meter_details?: {
+    used: number;
+    limit: number;
+    free: number;
+    advertised: number | null;
+    trigger: number | null;
+    until_summary: number | null;
+    parts: [string, number][];
+  } | null;
   token_meter_level: "unknown" | "low" | "medium" | "high" | "critical" | string;
   session_usage_label: string;
   session_usage_title: string;

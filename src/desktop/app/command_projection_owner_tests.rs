@@ -5663,6 +5663,7 @@ fn loaded_test_session(
             },
             pending_turn_inputs: Vec::new(),
             turn_elapsed_ms: Default::default(),
+            latest_main_request: None,
             session_token_usage: Default::default(),
             turn_progress: None,
             latest_turn_id,

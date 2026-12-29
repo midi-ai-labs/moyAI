@@ -50,6 +50,7 @@ export interface DesktopRenderLocalPresentation {
     readonly fileView: FileViewPresentation;
     readonly paneTabs: { readonly sideChat: boolean; readonly agents: boolean };
   };
+  readonly tokenMeterOpen: boolean;
   readonly attachmentTrayOpen: boolean;
   readonly configMutationPending: boolean;
   readonly doclingReadinessRequestPending: boolean;
@@ -119,6 +120,7 @@ export const DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION: Readonly<DesktopRenderLo
       fileView: { tabs: [], activePath: null },
       paneTabs: { sideChat: false, agents: false },
     },
+    tokenMeterOpen: false,
     attachmentTrayOpen: false,
     configMutationPending: false,
     doclingReadinessRequestPending: false,
@@ -252,6 +254,7 @@ function snapshotLocalPresentation(
       fileView: local.artifactPane.fileView ?? { tabs: [], activePath: null },
       paneTabs: local.artifactPane.paneTabs ?? { sideChat: false, agents: false },
     },
+    tokenMeterOpen: local.tokenMeterOpen,
     attachmentTrayOpen: local.attachmentTrayOpen,
     configMutationPending: local.configMutationPending,
     doclingReadinessRequestPending: local.doclingReadinessRequestPending ?? false,

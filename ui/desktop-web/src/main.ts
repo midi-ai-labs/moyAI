@@ -1005,6 +1005,7 @@ function buildDesktopRenderModel(state: DesktopViewState): DesktopRenderModel {
       fileView: fileViewPresentation(uiState.fileView),
       paneTabs: { ...uiState.paneTabs },
     },
+    tokenMeterOpen: uiState.tokenMeterOpen,
     attachmentTrayOpen: uiState.attachmentTrayOpen,
     configMutationPending: configMutationPending(uiState)
       || (
@@ -2101,6 +2102,12 @@ function reconcileUiLocalState(
   const sessionChanged = previous !== null && nextSessionKey !== previousSessionKey;
   const imagesCleared = state.attached_images.length === 0 && state.image_input.trim().length === 0;
 
+  // A newly created conversation can acquire its row or title between
+  // two samples of the same run. Only navigation dismisses the details.
+  if (mutationName === "new_chat" || mutationName === "new_project_session"
+      || sessionSelectionRequestsComposerFocus(mutationName)) {
+    uiState.tokenMeterOpen = false;
+  }
   if (sessionChanged || operationInvalidatesComposer(mutationName)) {
     uiState.attachmentTrayOpen = false;
   }

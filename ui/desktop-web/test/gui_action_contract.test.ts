@@ -247,6 +247,7 @@ async function dispatchGuiAction(
 }
 
 const EXACT_DELIVERY_ACTION_IDS = [
+    "toggle-token-meter",
     "toggle-attachment-tray",
     "dismiss-ui-error",
     "new-project-session",
@@ -319,6 +320,13 @@ test("delivery-sensitive GUI actions preserve their exact native boundaries", as
     prepare?: (actionContext: ActionContext) => void;
     verify?: (actionContext: ActionContext, rerenders: number) => void;
   }> = [
+    {
+      id: "toggle-token-meter",
+      verify: (actionContext, rerenders) => {
+        assert.equal(actionContext.uiState.tokenMeterOpen, true);
+        assert.equal(rerenders, 1);
+      },
+    },
     {
       id: "toggle-attachment-tray",
       verify: (actionContext, rerenders) => {

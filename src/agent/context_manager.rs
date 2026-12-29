@@ -1483,7 +1483,7 @@ fn append_model_visible_lines(output_text: &str, lines: &[String]) -> String {
     format!("{output_text}{separator}{}", lines.join("\n"))
 }
 
-pub(super) fn semantic_compaction_message(summary: &str) -> ModelMessage {
+pub(crate) fn semantic_compaction_message(summary: &str) -> ModelMessage {
     let summary = super::compaction::project_checkpoint_summary(summary);
     ModelMessage::User {
         content: format!(

@@ -797,6 +797,7 @@ pub fn cli_session_read_payload_preserves_metadata_pages_fixture_passes() -> boo
             items: Vec::new(),
         },
         turn_elapsed_ms: Default::default(),
+        latest_main_request: None,
         session_token_usage: Default::default(),
         turn_progress: None,
         pending_turn_inputs: Vec::new(),

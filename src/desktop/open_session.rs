@@ -49,6 +49,16 @@ impl OpenSessionView {
         &self.read.session
     }
 
+    pub fn has_sent_request(&self) -> bool {
+        self.read.session_token_usage.model_request_count > 0
+    }
+
+    pub fn latest_main_request(
+        &self,
+    ) -> Option<&crate::context::context_window::MainRequestTokens> {
+        self.read.latest_main_request.as_ref()
+    }
+
     pub fn session_id(&self) -> crate::session::SessionId {
         self.read.session.id
     }
@@ -182,6 +192,7 @@ impl OpenSessionView {
                 .iter()
                 .map(|(turn_id, elapsed_ms)| (*turn_id, *elapsed_ms)),
         );
+        self.read.latest_main_request = incoming.latest_main_request.clone();
         self.read.session_token_usage = incoming.session_token_usage.clone();
         self.read.turns.session = incoming.turns.session.clone();
         self.read.turns.limit = self.read.turns.limit.max(incoming.turns.limit);
@@ -738,6 +749,7 @@ mod tests {
             },
             pending_turn_inputs: Vec::new(),
             turn_elapsed_ms: Default::default(),
+            latest_main_request: None,
             session_token_usage: Default::default(),
             turn_progress: None,
             latest_turn_id: None,

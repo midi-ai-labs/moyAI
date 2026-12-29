@@ -726,6 +726,8 @@ pub struct DesktopWebState {
     pub token_meter_label: String,
     pub token_meter_title: String,
     pub token_meter_level: String,
+    #[serde(default)]
+    pub token_meter_details: Option<TokenMeterDetails>,
     pub session_usage_label: String,
     pub session_usage_title: String,
     pub session_usage_state: String,
@@ -1063,12 +1065,30 @@ pub(crate) fn desktop_web_state_with_permission(
         .map(|(_, request)| format_permission_confirmation_text(request))
         .unwrap_or_default();
     let effective = &state.provider_config.effective_config;
-    let token_meter = token_meter_projection(
-        state.app_state.latest_context_window.as_ref(),
-        hub.as_ref().map_or(effective.model.context_window, |hub| {
-            hub.main_context_limit(effective)
-        }),
+    let main_limit = hub.as_ref().map_or(effective.model.context_window, |hub| {
+        hub.main_context_limit(effective)
+    });
+    let meter_session = state
+        .open_session
+        .as_ref()
+        .filter(|open| Some(open.session_id()) == state.selected_session_id());
+    let main_request = meter_session.and_then(|open| open.latest_main_request());
+    let limits = crate::llm::model_policy::ContextWindowLimits::resolve(
+        main_limit,
+        effective.session.overflow_margin_tokens,
     );
+    let token_meter =
+        if main_request.is_none() && meter_session.is_some_and(|s| s.has_sent_request()) {
+            TokenMeterProjection {
+                label: "内訳なし".to_owned(),
+                title: "この会話には、主担当の入力を特定できる送信記録がありません。".to_owned(),
+                level: "unknown".to_owned(),
+            }
+        } else {
+            token_meter_projection(main_request.map(|m| &m.status), limits.effective_full)
+        };
+    let token_meter_details = main_request
+        .map(|m| TokenMeterDetails::new(m, main_limit, effective.model.compaction_budget_tokens));
     let startup = startup_projection(state);
     let config_draft_edit_open = !state.background_mutation_pending();
     let config_draft_commit_open = !busy
@@ -1217,6 +1237,7 @@ pub(crate) fn desktop_web_state_with_permission(
         token_meter_label: token_meter.label,
         token_meter_title: token_meter.title,
         token_meter_level: token_meter.level,
+        token_meter_details,
         session_usage_label: detail.session_usage_label,
         session_usage_title: detail.session_usage_title,
         session_usage_state: detail.session_usage_state,
@@ -1936,6 +1957,52 @@ fn metadata_capability_label(value: Option<bool>) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenMeterDetails {
+    used: u32,
+    limit: u32,
+    free: u32,
+    advertised: Option<u32>,
+    trigger: Option<u32>,
+    until_summary: Option<u32>,
+    parts: [(String, u32); 7],
+}
+impl TokenMeterDetails {
+    fn new(
+        measurement: &crate::context::context_window::MainRequestTokens,
+        advertised: u32,
+        budget: Option<u32>,
+    ) -> Self {
+        let used = measurement.status.active_context_tokens;
+        let limit = measurement.status.full_context_window_limit;
+        use crate::llm::model_policy::ContextWindowLimits;
+        let margin = measurement.status.overflow_margin_tokens;
+        let advertised = ContextWindowLimits::recorded_window(limit, margin, advertised);
+        let trigger = advertised.map(|window| {
+            let working = ContextWindowLimits::resolve(window, margin as usize).working;
+            working.min(budget.unwrap_or(working))
+        });
+        Self {
+            used,
+            limit,
+            free: limit.saturating_sub(used),
+            advertised,
+            trigger,
+            until_summary: trigger.map(|value| value.saturating_sub(used)),
+            parts: [
+                ("システムの指示", measurement.system),
+                ("道具", measurement.tools),
+                ("会話", measurement.conversation),
+                ("道具の結果", measurement.results),
+                ("要約と現在地", measurement.summary),
+                ("記憶", measurement.memory),
+                ("その他", measurement.other),
+            ]
+            .map(|(label, value)| (label.to_owned(), value)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TokenMeterProjection {
     label: String,
@@ -1949,8 +2016,8 @@ fn token_meter_projection(
 ) -> TokenMeterProjection {
     let Some(status) = status else {
         return TokenMeterProjection {
-            label: format!("-- / {} 未計測", compact_token_count(configured_limit)),
-            title: "次回 model request 作成時に概算 token 使用量を表示します。".to_string(),
+            label: format!("-- / {} 未計測", token_count(configured_limit)),
+            title: "最初の問い合わせを送ると、入力の内訳を確認できます。".to_string(),
             level: "unknown".to_string(),
         };
     };
@@ -1962,12 +2029,12 @@ fn token_meter_projection(
     TokenMeterProjection {
         label: format!(
             "{} / {} {}",
-            compact_token_count(status.active_context_tokens),
-            compact_token_count(status.full_context_window_limit),
+            token_count(status.active_context_tokens),
+            token_count(status.full_context_window_limit),
             level_label
         ),
         title: format!(
-            "入力容量の使用量（概算）: {} / {} トークン（{}%）。設定した余裕枠: {}、残りの目安: {}。出力量にはAIサーバー側の設定を使います。",
+            "直近の主担当への入力（概算） {} / {} トークン（{}%）。設定した余裕枠は{}、残りの目安は{}。出力量にはAIサーバー側の設定を使います。",
             status.active_context_tokens,
             status.full_context_window_limit,
             percent,
@@ -1993,20 +2060,12 @@ fn token_meter_level(limit_reached: bool, ratio: f64) -> (&'static str, &'static
     }
 }
 
-fn compact_token_count(value: u32) -> String {
-    if value >= 1_000_000 {
-        trim_trailing_decimal(format!("{:.1}m", f64::from(value) / 1_000_000.0))
-    } else if value >= 100_000 {
-        format!("{}k", value / 1_000)
-    } else if value >= 1_000 {
-        trim_trailing_decimal(format!("{:.1}k", f64::from(value) / 1_000.0))
-    } else {
-        value.to_string()
+fn token_count(value: u32) -> String {
+    let mut digits = value.to_string();
+    for i in (1..digits.len()).rev().skip(2).step_by(3) {
+        digits.insert(i, ',');
     }
-}
-
-fn trim_trailing_decimal(value: String) -> String {
-    value.replace(".0", "")
+    digits
 }
 
 fn display_status_projection(code: DesktopStatusCode, message: &str) -> (String, String) {
@@ -3404,6 +3463,7 @@ mod tests {
             },
             pending_turn_inputs: Vec::new(),
             turn_elapsed_ms: std::collections::HashMap::new(),
+            latest_main_request: None,
             session_token_usage: Default::default(),
             turn_progress: None,
             latest_turn_id: None,
@@ -3886,7 +3946,7 @@ mod tests {
 
         let projection = token_meter_projection(Some(&status), 131_072);
 
-        assert_eq!(projection.label, "12.3k / 124k 低い");
+        assert_eq!(projection.label, "12,345 / 124,518 低い");
         assert_eq!(projection.level, "low");
         assert!(projection.title.contains("12345 / 124518"));
         assert!(
@@ -3895,8 +3955,64 @@ mod tests {
                 .contains("出力量にはAIサーバー側の設定を使います")
         );
         assert!(!projection.title.contains("設定output上限"));
-        assert!(projection.title.contains("設定した余裕枠: 1024"));
+        assert!(projection.title.contains("設定した余裕枠は1024"));
         assert!(!projection.title.contains("出力予約"));
+    }
+
+    #[test]
+    fn token_meter_distinguishes_input_capacity_from_compaction_and_never_guesses_a_new_limit() {
+        let mut request = crate::context::context_window::MainRequestTokens {
+            status: crate::context::ContextWindowTokenStatus {
+                source: Default::default(),
+                active_context_tokens: 42000,
+                full_context_window_limit: 62259,
+                configured_max_output_tokens: None,
+                overflow_margin_tokens: 1024,
+                tokens_until_limit: 20259,
+                token_limit_reached: false,
+            },
+            system: 123,
+            tools: 10,
+            conversation: 31000,
+            results: 160,
+            summary: 1200,
+            memory: 100,
+            other: 9407,
+        };
+        let m = TokenMeterDetails::new(&request, 65536, None);
+        assert_eq!(m.parts.iter().map(|p| p.1).sum::<u32>(), m.used);
+        assert_eq!((m.used, m.free, m.limit), (42000, 20259, 62259));
+        assert_eq!(
+            (m.advertised, m.trigger, m.until_summary),
+            (Some(65536), Some(58982), Some(16982))
+        );
+        assert_eq!(
+            TokenMeterDetails::new(&request, 65536, Some(45000)).until_summary,
+            Some(3000)
+        );
+        // A host limit discovered only when sending must survive a restart.
+        let restored = TokenMeterDetails::new(&request, 131072, None);
+        assert_eq!(
+            (restored.advertised, restored.trigger),
+            (Some(65536), Some(58982))
+        );
+        request.status.full_context_window_limit = 93388;
+        let host = TokenMeterDetails::new(&request, 131072, None);
+        assert_eq!((host.advertised, host.trigger), (Some(98304), Some(88473)));
+        // The same effective input limit can arise from two distinct
+        // advertised windows. Never label the fallback as the original.
+        request.status.full_context_window_limit = 9500;
+        assert!(
+            TokenMeterDetails::new(&request, 131072, None)
+                .trigger
+                .is_none()
+        );
+        request.status.full_context_window_limit = 62259;
+        assert_eq!(token_count(7560), "7,560");
+        assert_ne!(token_count(7560), token_count(7602));
+        request.status.active_context_tokens = 63000;
+        let full = TokenMeterDetails::new(&request, 65536, None);
+        assert_eq!((full.free, full.until_summary), (0, Some(0)));
     }
 
     #[test]

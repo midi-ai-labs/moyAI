@@ -1604,6 +1604,7 @@ test("each primary GUI surface retains its required action routes", () => {
       "toggle-artifact-pane",
     ],
     composer: [
+      "toggle-token-meter",
       "toggle-attachment-tray",
       "show-command-palette",
       "enhance-prompt",
@@ -1747,6 +1748,23 @@ test("Settings shows configured sensitive fields without exposing their values",
   assert.match(html, /placeholder="設定済み（値は非表示）"/);
   assert.match(html, />設定済み・値は非表示</);
   assert.doesNotMatch(html, /model-header-super-secret/);
+});
+
+test("context details keep their open state as new main requests arrive", () => {
+  const local = { ...defaultRenderLocal(), tokenMeterOpen: true };
+  const state = representativeState();
+  for (const used of [1234, 4719]) {
+    const html = renderComposer({ ...state, token_meter_details: {
+      used, limit: 5000, free: 5000-used, advertised: 5300,
+      trigger: 4750, until_summary: 4750-used, parts: [["会話", used], ["その他", 0]],
+    } }, local);
+    assert.match(html, /button[^>]+data-action="toggle-token-meter"[^>]+aria-expanded="true"/);
+    assert.match(html, /直近の主担当への入力（概算/);
+    assert.ok(html.includes(used.toLocaleString("ja-JP")));
+    assert.ok(html.includes((4750-used).toLocaleString("ja-JP")));
+    assert.ok(html.includes((5000-used).toLocaleString("ja-JP")));
+  }
+  assert.doesNotMatch(renderComposer(state, { ...local, tokenMeterOpen: false }),/id="token-breakdown"/);
 });
 
 test("composer shows canonical session usage separately from the context meter", () => {

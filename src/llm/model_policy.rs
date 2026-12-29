@@ -139,13 +139,49 @@ pub(crate) struct ContextWindowLimits {
 }
 
 impl ContextWindowLimits {
+    const INPUT_PERCENT: u32 = 95;
+    const WORKING_PERCENT: u32 = 90;
+    /// Diagnostics store the effective input limit, not the advertised
+    /// window. A direct host may only have been resolved inside the run.
+    /// Recover it for display only when the policy has a unique preimage.
+    pub(crate) fn recorded_window(effective: u32, margin: u32, current: u32) -> Option<u32> {
+        let matches = |n| n > 0 && Self::resolve(n, margin as usize).effective_full == effective;
+        if matches(current) {
+            return Some(current);
+        }
+        let first = (u64::from(effective) * 100).div_ceil(u64::from(Self::INPUT_PERCENT));
+        let working = (u64::from(effective.saturating_sub(1)) * 100)
+            .div_ceil(u64::from(Self::WORKING_PERCENT));
+        let mut answer = None;
+        // The rounded percentage has at most two candidates. A small
+        // window can also use the minimum hard limit. Check each with resolve.
+        for n in [
+            first,
+            first + 1,
+            working,
+            working + 1,
+            u64::from(effective) + u64::from(margin),
+        ] {
+            if let Ok(n) = u32::try_from(n)
+                && matches(n)
+            {
+                if answer.is_some_and(|v| v != n) {
+                    return None;
+                }
+                answer = Some(n);
+            }
+        }
+        answer
+    }
+
     pub(crate) fn resolve(
         advertised_context_window: u32,
         configured_overflow_margin_tokens: usize,
     ) -> Self {
-        let working = percentage_of(advertised_context_window, 90);
+        let working = percentage_of(advertised_context_window, Self::WORKING_PERCENT);
         let minimum_hard = working.saturating_add(1).min(advertised_context_window);
-        let codex_effective_full = percentage_of(advertised_context_window, 95).max(minimum_hard);
+        let codex_effective_full =
+            percentage_of(advertised_context_window, Self::INPUT_PERCENT).max(minimum_hard);
         let configured_margin = configured_overflow_margin_tokens.min(u32::MAX as usize) as u32;
         let margin_limited = advertised_context_window.saturating_sub(configured_margin);
         let effective_full = if margin_limited > working {

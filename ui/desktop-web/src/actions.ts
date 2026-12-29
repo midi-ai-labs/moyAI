@@ -2390,6 +2390,18 @@ const ACTION_DEFINITIONS = [
   { id: "deny-permission", label: "確認した操作を許可しない", enabled: (state, _payload, model) => state.confirmation_visible && Boolean(state.confirmation?.remote) && model.local.modal.permissionDecision?.phase !== "submitting", run: (_state, context) => context.submitPermissionDecision("denied") },
   { id: "abort-permission", label: "操作を実行せず指示を変更", enabled: (state, _payload, model) => state.confirmation_visible && model.local.modal.permissionDecision?.phase !== "submitting", run: (_state, context) => context.submitPermissionDecision("abort") },
   {
+    id: "toggle-token-meter",
+    label: "トークンの内訳を開閉",
+    enabled: () => true,
+    run: (_state, context) => {
+      context.uiState.tokenMeterOpen = !context.uiState.tokenMeterOpen;
+      context.rerender();
+      if (typeof document !== "undefined") {
+        document.querySelector<HTMLButtonElement>(".token-meter")?.focus({ preventScroll: true });
+      }
+    },
+  },
+  {
     id: "toggle-attachment-tray",
     label: "添付トレイ切替",
     enabled: (state) => state.image_input_enabled,
