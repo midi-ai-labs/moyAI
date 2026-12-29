@@ -370,8 +370,8 @@ async fn unnamed_documents_reach_the_solver_and_feedback_is_not_a_user_turn() {
     assert_eq!(e["documents"].as_array().unwrap().len(), 2, "{e}");
     let result = &e["evaluations"][0]["result"];
     assert_eq!(result["status"], "counterexample", "{e}");
-    assert_eq!(result["example"]["suspended"], 1);
-    assert_eq!(result["example"]["member"], 1);
+    assert_eq!(result["example"]["right_only"]["suspended"], 1);
+    assert_eq!(result["example"]["right_only"]["member"], 1);
     let last = &run.requests.last().unwrap().messages;
     let question = e["evaluations"][0]["check"]["question"].as_str().unwrap();
     assert!(last.iter().any(|m| {

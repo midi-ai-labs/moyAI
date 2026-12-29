@@ -71,13 +71,26 @@ pub(super) struct Check {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Examples {
+    // Existing records did not store the direction.
+    Legacy(Witness),
+    Directions {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        left_only: Option<Witness>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        right_only: Option<Witness>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "status", content = "example")]
 pub(super) enum Outcome {
     Proved,
     Conditional { holds: Witness, fails: Witness },
     Impossible(Witness),
     Procedure(procedure::Finding),
-    Counterexample(Witness),
+    Counterexample(Examples),
     Compatible(Witness),
     Incompatible,
     EmptyPremise,
@@ -158,11 +171,26 @@ impl Outcome {
                 "この解釈の範囲で、前提から結論が導けることを証明しました".into()
             }
             Self::Proved => "この解釈の範囲で、両条件の同値性を証明しました".into(),
-            Self::Counterexample(w) if method == Method::Implies => format!(
+            Self::Counterexample(Examples::Legacy(w)) if method == Method::Implies => format!(
                 "前提が成り立っても結論が成り立たない反例があります。仮説の結論は導けません。逆の結論も保証できません。反例 {}",
                 example(w)
             ),
-            Self::Counterexample(w) => format!(
+            Self::Counterexample(Examples::Directions {
+                left_only,
+                right_only,
+            }) => {
+                let mut parts = vec![
+                    "両条件は同値ではありません。どちらを採用すべきかは未確認です".to_string(),
+                ];
+                if let Some(w) = left_only {
+                    parts.push(format!("左だけを満たす反例 {}", example(w)));
+                }
+                if let Some(w) = right_only {
+                    parts.push(format!("右だけを満たす反例 {}", example(w)));
+                }
+                parts.join("。")
+            }
+            Self::Counterexample(Examples::Legacy(w)) => format!(
                 "一方だけを満たす反例があり、両条件は同値ではありません。どちらを採用すべきかは未確認です。反例 {}",
                 example(w)
             ),
@@ -201,6 +229,13 @@ impl Inputs {
     fn description(&self) -> &'static str {
         let boolean = self.types.values().any(|k| *k == Kind::Bool);
         let integer = self.types.values().any(|k| *k == Kind::Int);
+        if self.types.values().any(|k| *k == Kind::Real) {
+            return if boolean {
+                "真偽は1と0で示します。実数を含み、数値の一律の範囲制限はありません"
+            } else {
+                "実数を含み、数値の一律の範囲制限はありません"
+            };
+        }
         match (boolean, integer) {
             (true, false) => "式の変数は真偽（1と0）のみです",
             (false, true) => "式の整数変数に一律の範囲制限はありません",
@@ -236,7 +271,7 @@ impl Check {
                 .procedure
                 .as_ref()
                 .ok_or(Failure::Unsupported("手順がありません"))?;
-            if self.variables.values().any(|k| *k == Kind::Bool) {
+            if self.variables.values().any(|k| *k != Kind::Int) {
                 return Err(Failure::Unsupported("手順は整数変数に限ります"));
             }
             let terms = self
@@ -294,8 +329,11 @@ impl Method {
                 _ => Proved,
             },
             Method::Equivalent => {
-                if let Some(w) = regions.left_only.as_ref().or(regions.right_only.as_ref()) {
-                    return Counterexample(w.clone());
+                if regions.left_only.is_some() || regions.right_only.is_some() {
+                    return Counterexample(Examples::Directions {
+                        left_only: regions.left_only,
+                        right_only: regions.right_only,
+                    });
                 }
                 match regions.decide() {
                     Decision::Holds => Proved,
@@ -330,6 +368,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn old_example_does_not_gain_an_invented_direction() {
+        let old = serde_json::json!({"status":"counterexample","example":{"left_only":2}});
+        let result: Outcome = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&result).unwrap(), old);
+        assert!(matches!(
+            result,
+            Outcome::Counterexample(Examples::Legacy(_))
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally staged Z3 executable"]
+    async fn compare_rules_over_indices_and_real_amounts() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        let mut q = form(
+            Method::Equivalent,
+            "q >= 0 and q <= 80000",
+            "not (q < 0 or q > 80000)",
+        );
+        q.assumptions.push(Assumption {
+            reason: "index range".into(),
+            expr: "0 <= i and i < 8 and 0 <= t and t < 100".into(),
+        });
+        q.variables.insert("q".into(), Kind::Real);
+        assert!(matches!(q.evaluate(&v).await.unwrap().0, Outcome::Proved));
+        for (expr, key, value) in [
+            ("t == 99 or (q >= 0 and q <= 80000)", "t", 99),
+            ("q >= 0 and (q <= 80000 or (i == 3 and q <= 85000))", "i", 3),
+        ] {
+            q.right.expr = expr.into();
+            let o = serde_json::to_value(q.evaluate(&v).await.unwrap().0).unwrap();
+            assert_eq!(o["example"]["right_only"][key], value, "{o}");
+            assert!(o["example"].get("left_only").is_none());
+        }
+        let mut q = form(Method::Implies, "x > 0", "x >= 1");
+        assert!(matches!(q.evaluate(&v).await.unwrap().0, Outcome::Proved));
+        q.variables.insert("x".into(), Kind::Real);
+        assert!(matches!(
+            q.evaluate(&v).await.unwrap().0,
+            Outcome::Conditional { .. }
+        ));
+        let mut q = form(
+            Method::Consistent,
+            "3 * x == -1",
+            "x < -0.25 and x >= -1 / 2",
+        );
+        q.variables.insert("x".into(), Kind::Real);
+        let (o, inputs) = q.evaluate(&v).await.unwrap();
+        assert!(o.describe(q.method, &inputs).contains("x=-1/3"), "{o:?}");
+        q.left.expr = "x * x == 2".into();
+        q.right.expr = "x > 0".into();
+        assert!(matches!(
+            q.evaluate(&v).await.unwrap().0,
+            Outcome::Undecided
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally staged Z3 executable"]
+    async fn comparison_returns_both_directions_in_one_evaluation() {
+        let v = Verifiers::installed(Default::default()).unwrap();
+        let q = form(Method::Equivalent, "d >= 2 * a + 2", "d >= a + b + 2");
+        let (o, inputs) = q.evaluate(&v).await.unwrap();
+        assert_eq!(v.launches(), 3);
+        let json = serde_json::to_string(&o).unwrap();
+        let o: Outcome = serde_json::from_str(&json).unwrap();
+        let text = o.describe(q.method, &inputs);
+        assert!(text.contains("左だけ") && text.contains("右だけ"), "{text}");
+    }
     #[tokio::test]
     async fn commands_and_assumed_conclusions_do_not_execute() {
         let v = Verifiers::installed(Default::default()).unwrap();
@@ -368,7 +476,7 @@ mod tests {
         else {
             panic!("independent conclusion must be refuted")
         };
-        assert_eq!(example["c"], 1);
+        assert_eq!(example["c"].to_string(), "1");
         let report = unsupported.describe(question.method, &variables);
         assert!(report.contains("真偽"));
         assert!(!report.contains("100万"));
@@ -437,7 +545,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(result,Outcome::Impossible(ref w) if w["n"]==2457300),
+            matches!(result,Outcome::Impossible(ref w) if w["n"].to_string()=="2457300"),
             "{result:?}"
         );
         let (result, _) = form(Method::Implies, "(= (* n n) 9)", "(distinct n 0)")
@@ -450,7 +558,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(negative,Outcome::Impossible(ref w) if w["n"]== -2457300),
+            matches!(negative,Outcome::Impossible(ref w) if w["n"].to_string()=="-2457300"),
             "{negative:?}"
         );
         for bad in ["(< n false)", "(not p q)", "(misspelled n)"] {

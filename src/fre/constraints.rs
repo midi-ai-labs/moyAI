@@ -2,9 +2,66 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use super::smt::{self, Expr, Kind, Types};
 use super::{Failure, Verifiers};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-pub type Witness = BTreeMap<String, i64>;
+pub type Witness = BTreeMap<String, Value>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Integer(i64),
+    // A validated exact Z3 numeral, never converted through floating point.
+    Real(String),
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Integer(n) => n.fmt(f),
+            Self::Real(s) => {
+                let v = magnitude(s);
+                if v != s {
+                    f.write_str("-")?;
+                }
+                if let Some((a, b)) = fraction(v) {
+                    write!(
+                        f,
+                        "{}/{}",
+                        a.trim_end_matches(".0"),
+                        b.trim_end_matches(".0")
+                    )
+                } else {
+                    f.write_str(v)
+                }
+            }
+        }
+    }
+}
+
+fn magnitude(s: &str) -> &str {
+    s.strip_prefix("(- ")
+        .and_then(|v| v.strip_suffix(')'))
+        .unwrap_or(s)
+}
+
+fn fraction(s: &str) -> Option<(&str, &str)> {
+    s.strip_prefix("(/ ")?.strip_suffix(')')?.split_once(' ')
+}
+
+fn exact_real(s: &str) -> Result<Value, Failure> {
+    let v = magnitude(s);
+    let exact = if let Some((a, b)) = fraction(v) {
+        super::infix::numeral(a)
+            && super::infix::numeral(b)
+            && b.bytes().any(|c| matches!(c, b'1'..=b'9'))
+    } else {
+        super::infix::numeral(v)
+    };
+    if !exact {
+        return Err(Failure::Undecided);
+    }
+    Ok(Value::Real(s.to_owned()))
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,7 +132,14 @@ pub(super) async fn compare(
         ));
     }
     let names = types.keys().cloned().collect::<Vec<_>>();
-    let mut base = String::from("(set-option :timeout 1500)\n(set-logic QF_NIA)\n");
+    let logic = if types.values().any(|k| *k == Kind::Real) {
+        "QF_NIRA"
+    } else {
+        "QF_NIA"
+    };
+    let mut base = format!(
+        "(set-option :timeout 1500)\n(set-option :pp.single_line true)\n(set-logic {logic})\n"
+    );
     base.push_str("(define-fun max ((a Int)(b Int)) Int (ite (> a b) a b))\n(define-fun min ((a Int)(b Int)) Int (ite (< a b) a b))\n");
     for (i, (name, sort)) in types.iter().enumerate() {
         writeln!(
@@ -153,7 +217,7 @@ pub(super) async fn compare(
         return Ok(Comparison::from_regions(models));
     }
     let output = v.z3(&script).await?;
-    let witnesses = parse_models(&output, &names, requested.len())?;
+    let witnesses = parse_models(&output, types, requested.len())?;
     // Fresh solver, no premises asserted. With all inputs fixed the negation
     // must be impossible, including for partial operations such as div by zero.
     let mut replay = base;
@@ -162,9 +226,10 @@ pub(super) async fn compare(
         let (a, b) = REGIONS[index];
         replay.push_str("(push 1)\n");
         for (name, value) in &witness {
-            let value = match types[name] {
-                Kind::Int => literal(*value),
-                Kind::Bool => (*value == 1).to_string(),
+            let value = match value {
+                Value::Integer(n) if types[name] == Kind::Bool => (*n == 1).to_string(),
+                Value::Integer(n) => literal(*n),
+                Value::Real(s) => s.clone(),
             };
             writeln!(replay, "(assert (= |{name}| {value}))").unwrap();
         }
@@ -189,13 +254,13 @@ pub(super) async fn compare(
 
 pub(super) fn parse_models(
     output: &str,
-    names: &[String],
+    types: &Types,
     count: usize,
 ) -> Result<Vec<Witness>, Failure> {
     let mut lines = output.lines();
     let mut witnesses = Vec::new();
     for _ in 0..count {
-        witnesses.push(parse_model(&mut lines, names)?);
+        witnesses.push(parse_model(&mut lines, types)?);
     }
     if lines.next().is_some() {
         return Err(Failure::Backend("unexpected trailing Z3 output".into()));
@@ -203,7 +268,7 @@ pub(super) fn parse_models(
     Ok(witnesses)
 }
 
-fn parse_model(lines: &mut std::str::Lines<'_>, names: &[String]) -> Result<Witness, Failure> {
+fn parse_model(lines: &mut std::str::Lines<'_>, types: &Types) -> Result<Witness, Failure> {
     let bad = || Failure::Backend("invalid or incomplete Z3 model".into());
     match lines.next() {
         Some("sat") => {}
@@ -211,14 +276,27 @@ fn parse_model(lines: &mut std::str::Lines<'_>, names: &[String]) -> Result<Witn
         _ => return Err(bad()),
     }
     let mut witness = Witness::new();
-    for (i, name) in names.iter().enumerate() {
+    for (i, (name, kind)) in types.iter().enumerate() {
         let s = lines
             .next()
             .and_then(|line| line.strip_prefix(&format!("((@v{i} ")))
             .and_then(|s| s.strip_suffix("))"))
-            .ok_or_else(bad)?;
-        if matches!(s, "true" | "false") {
-            witness.insert(name.clone(), i64::from(s == "true"));
+            .ok_or_else(|| {
+                if *kind == Kind::Real {
+                    Failure::Undecided
+                } else {
+                    bad()
+                }
+            })?;
+        if *kind == Kind::Real {
+            witness.insert(name.clone(), exact_real(s)?);
+            continue;
+        }
+        if *kind == Kind::Bool {
+            if !matches!(s, "true" | "false") {
+                return Err(bad());
+            }
+            witness.insert(name.clone(), Value::Integer(i64::from(s == "true")));
             continue;
         }
         let value = if let Some(n) = s.strip_prefix("(- ").and_then(|n| n.strip_suffix(')')) {
@@ -235,7 +313,7 @@ fn parse_model(lines: &mut std::str::Lines<'_>, names: &[String]) -> Result<Witn
         if literal(n) != s {
             return Err(bad());
         }
-        witness.insert(name.clone(), n);
+        witness.insert(name.clone(), Value::Integer(n));
     }
     Ok(witness)
 }
@@ -268,14 +346,14 @@ mod tests {
         let response = v.z3(&script).await.unwrap();
         assert!(response.contains("timeout"), "{response}");
         assert!(matches!(
-            parse_models(&response, &names, 1),
+            parse_models(&response, &Types::new(), 1),
             Err(Failure::Undecided | Failure::Unknown(_))
         ));
     }
 
     #[test]
     fn deadlines_incomplete_or_out_of_domain_witnesses_cannot_establish_a_verdict() {
-        let names = vec!["n".to_owned()];
+        let names = Types::from([("n".into(), Kind::Int)]);
         for s in [
             "timeout",
             "unknown",

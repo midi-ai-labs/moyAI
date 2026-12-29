@@ -1,8 +1,9 @@
 //! The model supplies a small indented integer procedure, never Lean source.
 //! Only constructors, checked identifiers and integer literals cross that boundary.
-use super::{Failure, Verifiers, Witness, infix::arguments, smt::identifier};
+use super::{Failure, Verifiers, infix::arguments, smt::identifier};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+type Witness = std::collections::BTreeMap<String, i64>;
 type Vars = BTreeSet<String>;
 type Result<T> = std::result::Result<T, Failure>;
 

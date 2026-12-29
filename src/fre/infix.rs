@@ -1,4 +1,4 @@
-//! Share the token boundaries and precedence of integer conditions. No Python is run.
+//! Share the token boundaries and precedence of numeric conditions. No Python is run.
 use super::{Failure, smt::identifier};
 type Result<T> = std::result::Result<T, Failure>;
 fn err(text: &str) -> Failure {
@@ -32,6 +32,13 @@ pub(super) fn arguments<'a>(tokens: &'a [&'a str], prefix: bool) -> Result<Vec<&
     Ok(args)
 }
 
+pub(super) fn numeral(s: &str) -> bool {
+    let digits = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+    digits(s)
+        || s.split_once('.')
+            .is_some_and(|(a, b)| digits(a) && digits(b))
+}
+
 pub(super) fn tokens(s: &str, limit: usize) -> Result<Vec<&str>> {
     let mut tokens = Vec::new();
     let mut rest = s.trim();
@@ -41,15 +48,12 @@ pub(super) fn tokens(s: &str, limit: usize) -> Result<Vec<&str>> {
             .any(|op| rest.starts_with(op))
         {
             2
-        } else if rest.starts_with(['+', '-', '(', ')', '<', '>', '*', '%', ',', '=']) {
+        } else if rest.starts_with(['+', '-', '(', ')', '<', '>', '*', '/', '%', ',', '=']) {
             1
         } else {
-            rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
                 .unwrap_or(rest.len())
         };
-        if rest.starts_with('/') && l != 2 {
-            return Err(err("整数の割り算は // と正の整数定数を使ってください"));
-        }
         if l == 0 {
             return Err(err("Pythonの整数式または比較式を確認してください"));
         }
@@ -92,12 +96,12 @@ pub(super) fn root(t: &[&str]) -> Result<(u8, usize)> {
                 if i > 0
                     && !matches!(
                         t[i - 1],
-                        "+" | "-" | "*" | "//" | "%" | "<" | ">" | ">=" | "<=" | "==" | "!="
+                        "+" | "-" | "*" | "/" | "//" | "%" | "<" | ">" | ">=" | "<=" | "==" | "!="
                     ) =>
             {
                 5
             }
-            "*" | "//" | "%" => 6,
+            "*" | "/" | "//" | "%" => 6,
             "-" if i == 0 => 7,
             _ => continue,
         };
@@ -127,10 +131,10 @@ pub(super) fn translate(s: &str) -> Result<Option<String>> {
         .any(|a| matches!(*a, "True" | "False" | "==" | "!=" | "//" | "%"))
         && t.first() != Some(&"not")
         && !t.windows(2).any(|pair| {
-            (pair[0] == ")" || identifier(pair[0]) || pair[0].bytes().all(|b| b.is_ascii_digit()))
+            (pair[0] == ")" || identifier(pair[0]) || numeral(pair[0]))
                 && matches!(
                     pair[1],
-                    "<" | ">" | "<=" | ">=" | "and" | "or" | "+" | "-" | "*"
+                    "<" | ">" | "<=" | ">=" | "and" | "or" | "+" | "-" | "*" | "/"
                 )
         })
     {
@@ -150,6 +154,7 @@ pub(super) fn translate(s: &str) -> Result<Option<String>> {
                     | "or"
                     | "+"
                     | "*"
+                    | "/"
                     | "ite"
                     | "distinct"
                     | "div"
@@ -172,8 +177,8 @@ fn convert(t: &[&str], depth: usize) -> Result<String> {
         return match *one {
             "True" => Ok("true".into()),
             "False" => Ok("false".into()),
-            s if identifier(s) || s.bytes().all(|b| b.is_ascii_digit()) => Ok(s.into()),
-            _ => Err(err("変数名か整数が必要です")),
+            s if identifier(s) || numeral(s) => Ok(s.into()),
+            _ => Err(err("変数名か数値が必要です")),
         };
     }
     let (order, i) = root(t)?;

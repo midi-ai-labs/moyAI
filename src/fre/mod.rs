@@ -136,11 +136,17 @@ mod tests {
         assert_eq!(test(pred("<=", 5), pred("<", 6), vec![]).await, Holds);
         assert_eq!(
             test(pred("<=", 5), pred("<=", 6), vec![]).await,
-            Refuted(Witness::from([("n".into(), 6)]))
+            Refuted(Witness::from([(
+                "n".into(),
+                constraints::Value::Integer(6)
+            )]))
         );
         assert_eq!(
             test(pred("<=", 5), pred("<", 5), vec![]).await,
-            Restricted(Witness::from([("n".into(), 5)]))
+            Restricted(Witness::from([(
+                "n".into(),
+                constraints::Value::Integer(5)
+            )]))
         );
         assert_eq!(
             test(

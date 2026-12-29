@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Kind {
     Int,
+    Real,
     Bool,
 }
 
@@ -159,7 +160,7 @@ pub(crate) fn term(s: &str, types: &mut Types, field: &str) -> Result<Expr, Fail
             // negative integer literals as standard unary negation.
             if let Some(digits) = token
                 .strip_prefix('-')
-                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                .filter(|s| !s.is_empty() && super::infix::numeral(s))
             {
                 word = format!("( - {digits} )");
             } else if identifier(token) {
@@ -183,7 +184,61 @@ pub(crate) fn term(s: &str, types: &mut Types, field: &str) -> Result<Expr, Fail
         return Err(invalid("式が空です"));
     }
     Ok(Expr {
-        text: words.join(" "),
+        text: if types.values().any(|kind| *kind == Kind::Real) {
+            promote_reals(&words, types)?
+        } else {
+            words.join(" ")
+        },
         names,
     })
+}
+
+// Strict SMT-LIB keeps truth values out of arithmetic. Convert only numeric
+// operands of a mixed operation, leaving indices, div and mod as integers.
+fn promote_reals(words: &[String], types: &Types) -> Result<String, Failure> {
+    let invalid = || Failure::Invalid("実数式を確認してください".into());
+    let mut stack = Vec::<(&str, Vec<(String, bool)>)>::new();
+    let mut iter = words.iter().map(String::as_str);
+    while let Some(token) = iter.next() {
+        let value = match token {
+            "(" => {
+                stack.push((iter.next().ok_or_else(invalid)?, Vec::new()));
+                continue;
+            }
+            ")" => {
+                let (op, mut args) = stack.pop().ok_or_else(invalid)?;
+                let numeric = matches!(op, "+" | "-" | "*" | "/" | "ite");
+                let mixed = op == "/" || args.iter().any(|(_, real)| *real);
+                if mixed && (numeric || matches!(op, "=" | "distinct" | "<" | "<=" | ">" | ">=")) {
+                    for (s, real) in args.iter_mut().skip(usize::from(op == "ite")) {
+                        if !*real {
+                            *s = format!("( to_real {s} )");
+                        }
+                    }
+                }
+                let args = args
+                    .into_iter()
+                    .map(|(s, _)| s)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if args.len() > 32768 {
+                    return Err(Failure::Invalid("型変換後の式が長すぎます".into()));
+                }
+                (
+                    format!("( {op} {args} )"),
+                    (numeric && mixed) || op == "to_real",
+                )
+            }
+            name => (
+                name.to_owned(),
+                name.contains('.') || types.get(name.trim_matches('|')) == Some(&Kind::Real),
+            ),
+        };
+        if let Some((_, args)) = stack.last_mut() {
+            args.push(value);
+        } else {
+            return Ok(value.0);
+        }
+    }
+    Err(Failure::Invalid("実数式を確認してください".into()))
 }
