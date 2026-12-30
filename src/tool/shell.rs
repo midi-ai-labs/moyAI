@@ -54,6 +54,7 @@ impl ShellInput {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ShellSandboxFailureHint {
     WorkspaceWriteEffectTempAccessDenied,
+    WorkspaceWriteOutsideAccessDenied,
 }
 
 #[derive(Debug, Default)]
@@ -434,13 +435,27 @@ fn classify_shell_sandbox_failure_hint(
     sandbox_plan: &ProcessSandboxPlan,
     output: &CommandOutput,
 ) -> Option<ShellSandboxFailureHint> {
-    if !matches!(sandbox_plan, ProcessSandboxPlan::WorkspaceWrite(_))
-        || !output.effect_started
-        || !output.exit_code.is_some_and(|code| code != 0)
-        || output.timed_out
-        || output.cancelled
-        || output.cleanup_failed
+    let ProcessSandboxPlan::WorkspaceWrite(profile) = sandbox_plan else {
+        return None;
+    };
+    if !output.effect_started || output.timed_out || output.cancelled || output.cleanup_failed {
+        return None;
+    }
+    let roots = profile
+        .writable_roots
+        .iter()
+        .map(|root| root.requested.as_path())
+        .collect::<Vec<_>>();
+    // A wrapper can print the failure and still exit 0, so the exit code is not a condition.
+    if output
+        .stdout
+        .lines()
+        .chain(output.stderr.lines())
+        .any(|line| denies_outside_path(line, &roots))
     {
+        return Some(ShellSandboxFailureHint::WorkspaceWriteOutsideAccessDenied);
+    }
+    if !output.exit_code.is_some_and(|code| code != 0) {
         return None;
     }
 
@@ -453,6 +468,32 @@ fn classify_shell_sandbox_failure_hint(
             line.contains("permissionerror: [winerror 5]") && line.contains("moyai-sandbox-effect-")
         })
         .then_some(ShellSandboxFailureHint::WorkspaceWriteEffectTempAccessDenied)
+}
+
+/// Whether one line reports a refused access and names a path outside every writable root.
+fn denies_outside_path(line: &str, roots: &[&Utf8Path]) -> bool {
+    static DENIED: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
+            r"(?i)access is denied|access to the path .* is denied|permission denied|アクセスが拒否|os error 5\)|winerror 5\]|\bEPERM\b|\bEACCES\b",
+        )
+        .expect("access denial regex")
+    });
+    static PATH: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)[`'"]([A-Z]:[\\/][^`'"]+)[`'"]|(?:^|[\s(=])([A-Z]:[\\/][^\s`'",;:()]+)"#)
+            .expect("denied path regex")
+    });
+    DENIED.is_match(line)
+        && PATH.captures_iter(line).any(|found| {
+            let Some(path) = found.get(1).or_else(|| found.get(2)) else {
+                return false;
+            };
+            // Python prints a path with doubled separators.
+            let path = path.as_str().replace(r"\\", r"\");
+            !path.to_ascii_lowercase().contains("moyai-sandbox-effect-")
+                && !roots.iter().any(|root| {
+                    PathGuard::security_path_is_within(Utf8Path::new(&path), root).unwrap_or(true)
+                })
+        })
 }
 
 enum ShellWaitOutcome {
@@ -3153,6 +3194,28 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_refused_path_outside_the_writable_roots_is_recognized_for_any_program() {
+        let roots = [camino::Utf8Path::new(r"C:\work\app")];
+        for line in [
+            r"  cause: failed to open file `C:\Users\a b\AppData\Local\uv\cache\.lock`: アクセスが拒否されました。 (os error 5)",
+            r"failed to initialize build cache at C:\Users\a\AppData\Local\go-build: mkdir C:\Users\a\AppData\Local\go-build: Access is denied.",
+            r"Error: EPERM: operation not permitted, open 'C:\Users\a\.tool\x'",
+            r"PermissionError: [WinError 5] Access is denied: 'C:\\Users\\a\\.tool'",
+            r"Set-Content : パス 'C:\Users\a\x.txt' へのアクセスが拒否されました。",
+        ] {
+            assert!(super::denies_outside_path(line, &roots), "{line}");
+        }
+        for line in [
+            r"PermissionError: [WinError 5] Access is denied: 'C:\\work\\app\\.git\\config'",
+            r"Access is denied.",
+            r"opened C:\Users\a\x.txt",
+            r"PermissionError: [WinError 5] 'C:\Temp\moyai-sandbox-effect-ABC\pytest'",
+        ] {
+            assert!(!super::denies_outside_path(line, &roots), "{line}");
+        }
     }
 
     #[cfg(windows)]

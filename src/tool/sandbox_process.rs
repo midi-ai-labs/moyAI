@@ -12,6 +12,33 @@ pub(crate) const ADVISORY_PROXY_VARIABLES: [&str; 3] = ["HTTP_PROXY", "HTTPS_PRO
 pub(crate) const ADVISORY_OFFLINE_PROXY: &str = "http://127.0.0.1:9";
 pub(crate) const ADVISORY_PROXY_BYPASS: &str = "";
 pub(crate) const EFFECT_TEMP_VARIABLES: [&str; 3] = ["TEMP", "TMP", "TMPDIR"];
+/// Tools which refuse to run at all when their per-user cache is read-only.
+/// Tools which fall back by themselves (npm, pip) keep reading the user's cache.
+const EFFECT_CACHE_VARIABLES: [&str; 2] = ["UV_CACHE_DIR", "GOCACHE"];
+
+/// A cache the caller already placed under a writable root is kept.
+fn assign_effect_caches(
+    environment: &mut HashMap<String, String>,
+    temp: &camino::Utf8Path,
+    writable: &[Utf8PathBuf],
+) {
+    for name in EFFECT_CACHE_VARIABLES {
+        let usable = environment.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case(name)
+                && writable.iter().any(|root| {
+                    crate::workspace::PathGuard::security_path_is_within(
+                        camino::Utf8Path::new(value),
+                        root,
+                    )
+                    .unwrap_or(false)
+                })
+        });
+        if !usable {
+            environment.retain(|key, _| !key.eq_ignore_ascii_case(name));
+            environment.insert(name.into(), temp.join("cache").join(name).into_string());
+        }
+    }
+}
 
 #[cfg(any(windows, test))]
 fn apply_advisory_offline_environment(environment: &mut HashMap<String, String>) {
@@ -532,6 +559,12 @@ mod windows {
                 for key in EFFECT_TEMP_VARIABLES {
                     environment.insert(key.to_string(), path.to_string());
                 }
+                let writable = profile
+                    .writable_roots
+                    .iter()
+                    .map(|root| root.requested.clone())
+                    .collect::<Vec<_>>();
+                super::assign_effect_caches(environment, &path, &writable);
                 Ok(())
             })?;
         drop(base_handle);

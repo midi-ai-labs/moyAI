@@ -207,17 +207,19 @@ pub(crate) fn execute(
                 )
             })?;
             let mut errors = Vec::new();
-            if let Err(error) = changed.and_then(|changed| {
-                hand_back_workspace(&profile, &prepared, &owner_sid, &host_sid, caller, changed)
-            }) {
-                errors.push(format!("workspace handoff failed: {error}"));
-            }
             // Directory removal stays on this impersonating thread. A background worker
             // would otherwise run with the broker's SYSTEM process identity.
             if let Err(error) = validate_temp_tree(&profile, &effect_temp) {
                 errors.push(format!("effect TEMP retained: {error}"));
             } else {
                 errors.extend(remove_temp(effect_temp));
+            }
+            // A package manager can hard-link its cache into the workspace. Unlinking
+            // TEMP first leaves one name; any file still shared is refused below.
+            if let Err(error) = changed.and_then(|changed| {
+                hand_back_workspace(&profile, &prepared, &owner_sid, &host_sid, caller, changed)
+            }) {
+                errors.push(format!("workspace handoff failed: {error}"));
             }
             Ok(errors)
         });

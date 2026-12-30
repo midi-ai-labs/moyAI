@@ -353,6 +353,39 @@ fn handoff_rejects_fresh_owner_hardlink_without_changing_shared_object() {
 }
 
 #[test]
+fn a_tool_cache_is_writable_and_its_files_can_be_linked_into_the_workspace() {
+    let (_fixture, root, profile) = fixture();
+    let base = profile.effect_temp_base.clone().unwrap().requested;
+    let script = "$ErrorActionPreference='Stop'; foreach($cache in @($env:UV_CACHE_DIR,$env:GOCACHE)) { if(-not $cache.StartsWith($env:TEMP)) { throw 'cache location' }; New-Item -ItemType Directory -Force $cache | Out-Null; [IO.File]::WriteAllText((Join-Path $cache '.lock'),'cached') }; New-Item -ItemType HardLink -Path 'installed.txt' -Target (Join-Path $env:UV_CACHE_DIR '.lock') | Out-Null".to_string();
+    let output = run(profile.clone(), &root, script);
+    assert_eq!(
+        output.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr.bytes)
+    );
+    assert!(
+        output.cleanup_errors.is_empty(),
+        "{:?}",
+        output.cleanup_errors
+    );
+    assert_eq!(std::fs::read_dir(base.as_std_path()).unwrap().count(), 0);
+    // Both the user and the next command can keep working on the installed file.
+    std::fs::write(root.join("installed.txt"), "host").unwrap();
+    let output = run(
+        profile,
+        &root,
+        "[IO.File]::WriteAllText('installed.txt','next')".into(),
+    );
+    assert_eq!(output.exit_code, Some(0));
+    assert!(output.cleanup_errors.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("installed.txt")).unwrap(),
+        "next"
+    );
+}
+
+#[test]
 fn handoff_skips_existing_junction_without_traversing_outside() {
     let (fixture, root, profile) = fixture();
     let outside = Utf8PathBuf::from_path_buf(fixture.path().join("outside")).unwrap();

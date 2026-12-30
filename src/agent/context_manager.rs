@@ -1191,6 +1191,7 @@ fn project_model_messages(
 }
 
 const WORKSPACE_WRITE_EFFECT_TEMP_ACCESS_DENIED_NOTE: &str = "Sandbox note: this workspace-write run matched the known protected effect-TEMP access-denied signature. Approval keeps file protection active. Try a writable workspace path, or continue independent work and report the blocked step.";
+const WORKSPACE_WRITE_OUTSIDE_ACCESS_DENIED_NOTE: &str = "Sandbox note: a path named in this output is outside what commands may write here, and approval does not change that. If a tool wanted it for its cache, lock or temporary files, point that tool's own setting at a folder under $env:TEMP (removed when the command ends) or in the workspace, and keep the interpreter and dependencies the project specifies. If that file itself must change, continue independent work and report the blocked step.";
 const MODEL_VISIBLE_NON_SUCCESS_MAX_BYTES: usize = 2 * 1024;
 const MODEL_VISIBLE_SANDBOX_AUDIT_MAX_BYTES: usize = 512;
 const SHELL_SANDBOX_PLAN_LABEL: &str = "Sandbox plan (host audit): ";
@@ -1214,6 +1215,12 @@ fn model_visible_tool_output(
             .and_then(|value| {
                 serde_json::from_value::<crate::tool::shell::ShellSandboxFailureHint>(value).ok()
             });
+    let outside_note = (tool_name == "shell"
+        && sandbox_failure_hint
+            == Some(
+                crate::tool::shell::ShellSandboxFailureHint::WorkspaceWriteOutsideAccessDenied,
+            ))
+    .then(|| WORKSPACE_WRITE_OUTSIDE_ACCESS_DENIED_NOTE.to_string());
     if let Some(kind) =
         model_visible_non_success_kind(tool_name, status, tool_metadata, sandbox_failure_hint)
     {
@@ -1223,6 +1230,7 @@ fn model_visible_tool_output(
             kind,
             output_text,
             tool_metadata,
+            outside_note,
         );
     }
     let output_truncated = tool_metadata
@@ -1305,7 +1313,10 @@ fn model_visible_tool_output(
         return append_model_visible_lines(output_text, &lines);
     }
     if let Some(line) = model_visible_shell_sandbox_plan_line(tool_name, tool_metadata) {
-        return append_model_visible_lines(output_text, &[line]);
+        let lines = std::iter::once(line)
+            .chain(outside_note)
+            .collect::<Vec<_>>();
+        return append_model_visible_lines(output_text, &lines);
     }
     output_text.to_string()
 }
@@ -1408,6 +1419,7 @@ fn bounded_model_visible_non_success_output(
     kind: &str,
     output_text: &str,
     tool_metadata: &serde_json::Value,
+    outside_note: Option<String>,
 ) -> String {
     let quoted_tool_name = serde_json::to_string(tool_name)
         .expect("serializing a tool name as a JSON string cannot fail");
@@ -1444,6 +1456,9 @@ fn bounded_model_visible_non_success_output(
         lines.push(format!(
             "guidance: {WORKSPACE_WRITE_EFFECT_TEMP_ACCESS_DENIED_NOTE}"
         ));
+    }
+    if let Some(note) = outside_note {
+        lines.push(format!("guidance: {note}"));
     }
 
     let header = lines.join("\n");
@@ -2425,6 +2440,24 @@ mod tests {
             assert!(projected.contains(&format!(
                 "{SHELL_SANDBOX_PLAN_LABEL}\"host-selected plan\"; effect_started: false"
             )));
+        }
+    }
+
+    #[test]
+    fn an_outside_denial_is_explained_even_when_the_command_exits_zero() {
+        for (success, exit_code) in [(true, 0), (false, 1)] {
+            let projected = model_visible_tool_output(
+                "shell",
+                ToolLifecycleStatus::Completed,
+                "factual shell output",
+                &serde_json::json!({
+                    "success": success, "exit_code": exit_code,
+                    "sandbox": "selected workspace-write plan",
+                    "sandbox_failure_hint": "workspace_write_outside_access_denied"
+                }),
+            );
+            assert_eq!(projected.matches("Sandbox note:").count(), 1);
+            assert!(projected.contains("factual shell output"));
         }
     }
 
