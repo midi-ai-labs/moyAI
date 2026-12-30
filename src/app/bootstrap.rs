@@ -43,6 +43,12 @@ impl AppBootstrap {
             let config_exists = crate::config::loader::global_config_path()?.exists();
             crate::desktop::preferences::DesktopPreferences::prepare_initial_setup(config_exists)
                 .map_err(AppBootstrapError::Message)?;
+            // Memory is optional, so a failure here must not stop the app from opening.
+            if let Err(error) =
+                crate::storage::project_memory::Memory::new(&store).enable_on_first_use()
+            {
+                eprintln!("Project memory: could not turn on by default: {error}");
+            }
         }
         ConfigLoader::ensure_default_global_config()?;
         let restored = restore_run_session_directory(start_dir, run_args, &store).await?;

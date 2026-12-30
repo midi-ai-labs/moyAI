@@ -34,22 +34,43 @@ pub(crate) async fn enhance_prompt_with_client(
     raw_prompt: &str,
     cancellation: CancellationToken,
 ) -> Result<String, LlmError> {
-    let request = prompt_enhance_request(turn_config, raw_prompt)?;
+    complete_text(
+        "prompt enhancer",
+        PROMPT_ENHANCER_SYSTEM_PROMPT,
+        turn_config,
+        client,
+        raw_prompt,
+        cancellation,
+    )
+    .await
+}
+
+/// One text reply without tools, using the host's own generation settings.
+pub(crate) async fn complete_text(
+    label: &str,
+    system_prompt: &str,
+    turn_config: &ResolvedTurnConfig,
+    client: &dyn LlmClient,
+    input: &str,
+    cancellation: CancellationToken,
+) -> Result<String, LlmError> {
+    let request = text_request(turn_config, system_prompt, input)?;
     let mut sink = PromptEnhanceSink::default();
     let summary = client.stream_chat(request, cancellation, &mut sink).await?;
-    crate::llm::validate_toolless_text_response("prompt enhancer", &summary, sink.saw_tool_call)?;
+    crate::llm::validate_toolless_text_response(label, &summary, sink.saw_tool_call)?;
     let output = sink.output.trim().to_string();
     if output.is_empty() {
-        return Err(LlmError::Message(
-            "prompt enhancer returned an empty draft".to_string(),
-        ));
+        return Err(LlmError::Message(format!(
+            "{label} returned an empty draft"
+        )));
     }
     Ok(output)
 }
 
-fn prompt_enhance_request(
+fn text_request(
     turn_config: &ResolvedTurnConfig,
-    raw_prompt: &str,
+    system_prompt: &str,
+    input: &str,
 ) -> Result<ChatRequest, LlmError> {
     let runtime_config = turn_config.runtime_config();
     let provider_target = turn_config.provider();
@@ -57,9 +78,9 @@ fn prompt_enhance_request(
     let request = ChatRequest::new(
         provider_target.clone(),
         model,
-        PROMPT_ENHANCER_SYSTEM_PROMPT.trim().to_string(),
+        system_prompt.trim().to_string(),
         vec![ModelMessage::User {
-            content: raw_prompt.to_string(),
+            content: input.to_string(),
         }],
         Vec::new(),
         None,
@@ -288,8 +309,12 @@ mod tests {
             .insert("X-Provider".to_string(), "preserved".to_string());
         let turn_config = ResolvedTurnConfig::from_effective(&config).expect("turn config");
 
-        let request = prompt_enhance_request(&turn_config, "improve this prompt")
-            .expect("prompt enhancer request");
+        let request = text_request(
+            &turn_config,
+            PROMPT_ENHANCER_SYSTEM_PROMPT,
+            "improve this prompt",
+        )
+        .expect("prompt enhancer request");
 
         assert!(request.tools.is_empty());
         assert!(request.reasoning.is_none());

@@ -201,6 +201,8 @@ struct ConnectionState {
     cancellation: CancellationToken,
     error: Option<HubError>,
     active: [Option<ActiveHubTurn>; 3],
+    /// The latest optional Main turn, and a token cancelled once the Hub has closed it.
+    suggestion: Option<(String, CancellationToken)>,
     delegated_active: std::collections::BTreeMap<String, (HubReviewContext, ActiveHubTurn)>,
     /// The Hub rejects a delegated execution at or below the oldest retired one
     /// of this registration, so delegated IDs must keep increasing even when the
@@ -529,6 +531,7 @@ impl HubConnection {
                     error: storage_error,
                     active: [None, None, None],
                     delegated_active: Default::default(),
+                    suggestion: None,
                     last_delegated_turn_id: None,
                 }),
                 store: Some(store),
@@ -723,6 +726,7 @@ impl HubConnection {
                     error: None,
                     active: [None, None, None],
                     delegated_active: Default::default(),
+                    suggestion: None,
                     last_delegated_turn_id: None,
                 }),
                 store: None,

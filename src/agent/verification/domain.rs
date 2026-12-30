@@ -99,6 +99,20 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
+    /// A concrete case breaks the condition which was checked.
+    pub(super) fn has_counterexample(&self) -> bool {
+        match self {
+            Self::Conditional { .. } | Self::Impossible(_) | Self::Counterexample(_) => true,
+            Self::Procedure(f) => f.refuted(),
+            Self::Proved
+            | Self::Compatible(_)
+            | Self::Incompatible
+            | Self::EmptyPremise
+            | Self::Trivial
+            | Self::Undecided => false,
+        }
+    }
+
     /// Carry the verdict without the working notes, examples or follow-up questions.
     pub(super) fn conclusion(&self, method: Method, inputs: &Inputs) -> &'static str {
         match self {

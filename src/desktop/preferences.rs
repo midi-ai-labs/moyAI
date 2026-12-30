@@ -24,6 +24,9 @@ pub struct DesktopPreferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_session_id: Option<crate::session::SessionId>,
     pub window_opacity_percent: Option<i32>,
+    /// Suggest the next request in the empty input box. Absent means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_prompt_enabled: Option<bool>,
     #[serde(default)]
     pub deleted_project_roots: Vec<Utf8PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +190,7 @@ mod tests {
             last_workspace: Some(nested_workspace),
             last_session_id: Some(crate::session::SessionId::new()),
             window_opacity_percent: Some(95),
+            next_prompt_enabled: None,
             deleted_project_roots: Vec::new(),
             onboarding_intent: None,
         };
@@ -212,6 +216,7 @@ mod tests {
             last_workspace: Some(sibling.clone()),
             last_session_id: None,
             window_opacity_percent: Some(95),
+            next_prompt_enabled: None,
             deleted_project_roots: Vec::new(),
             onboarding_intent: None,
         };

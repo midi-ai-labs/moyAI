@@ -38,12 +38,12 @@ impl Tool for ReadMemory {
                 .is_some_and(crate::app::AgentRunContext::is_sub_agent)
         {
             return Err(ToolError::Message(
-                "この会話ではその記憶を読めません。".into(),
+                "この会話ではそのメモを読めません。".into(),
             ));
         }
         let note = Memory::new(&ctx.services.store).read(&self.0, input.id)?;
         Ok(ToolResult {
-            title: "プロジェクトの記憶".into(),
+            title: "プロジェクトのメモリ".into(),
             output_text: serde_json::to_string(&note)?,
             metadata: json!({"success":true,"historical_data":true}),
             truncated_output_path: None,

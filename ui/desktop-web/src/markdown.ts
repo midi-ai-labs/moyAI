@@ -22,7 +22,7 @@ export function renderMarkdown(value: string, options: MarkdownRenderOptions = {
 
   const flushParagraph = () => {
     if (paragraph.length === 0) return;
-    html += `<p>${inline(paragraph.join(" "))}</p>`;
+    html += `<p>${inline(paragraph.join("\n"))}</p>`;
     paragraph = [];
   };
   const closeList = () => { html += `</li></${lists.pop()!.tag}>`; };

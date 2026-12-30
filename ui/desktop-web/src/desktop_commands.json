@@ -87,6 +87,8 @@
   "set_formal_verification",
   "preview_window_opacity",
   "set_window_opacity",
+  "set_next_prompt_enabled",
+  "suggest_next_prompt",
   "approve_deferred",
   "answer_permission",
   "start_window_drag",

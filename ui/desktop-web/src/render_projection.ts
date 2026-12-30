@@ -52,6 +52,7 @@ export interface DesktopRenderLocalPresentation {
   };
   readonly tokenMeterOpen: boolean;
   readonly attachmentTrayOpen: boolean;
+  readonly nextPrompt?: string | null;
   readonly configMutationPending: boolean;
   readonly doclingReadinessRequestPending: boolean;
   readonly initialSetup: {
@@ -256,6 +257,7 @@ function snapshotLocalPresentation(
     },
     tokenMeterOpen: local.tokenMeterOpen,
     attachmentTrayOpen: local.attachmentTrayOpen,
+    nextPrompt: local.nextPrompt ?? null,
     configMutationPending: local.configMutationPending,
     doclingReadinessRequestPending: local.doclingReadinessRequestPending ?? false,
     initialSetup: {

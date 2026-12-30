@@ -51,9 +51,10 @@ async fn exercise_turn(
     responses: Vec<ScriptedResponse>,
     resume: Option<&ScriptedRun>,
 ) -> ScriptedRun {
+    let expected = responses.len();
     let mut config = ResolvedConfig::default();
     config.permissions.access_mode = AccessMode::AutoReview;
-    run_scripted_internal_with_prior_user_and_api_key_resolver(
+    let run = run_scripted_internal_with_prior_user_and_api_key_resolver(
         config,
         responses
             .into_iter()
@@ -74,7 +75,10 @@ async fn exercise_turn(
         Some((instruction, enabled, files, resume)),
     )
     .await
-    .unwrap()
+    .unwrap();
+    // An answer the run never asked for would make the assertions after it vacuous.
+    assert_eq!(run.requests.len(), expected, "scripted responses");
+    run
 }
 
 fn ledger(run: &ScriptedRun) -> Vec<Value> {
@@ -189,6 +193,7 @@ async fn cancellation_records_incomplete_work_and_never_starts_a_verifier() {
 // These are deterministic integration tests of the evidence boundary. The
 // synthetic model outputs are never used in live quality comparisons.
 #[tokio::test]
+#[ignore = "requires a locally staged Z3 executable"]
 async fn connection_loss_after_verification_feedback_keeps_the_completed_answer() {
     assert_feedback_failure_keeps_answer(LlmError::Io(std::io::ErrorKind::ConnectionReset.into()))
         .await;
@@ -228,6 +233,7 @@ async fn missing_work_fields_go_straight_back_to_the_agent() {
 }
 
 #[tokio::test]
+#[ignore = "requires a locally staged Z3 executable"]
 async fn rejection_after_verification_feedback_keeps_the_completed_answer() {
     for status in [429, 503] {
         assert_feedback_failure_keeps_answer(LlmError::ProviderRejected {
@@ -240,6 +246,61 @@ async fn rejection_after_verification_feedback_keeps_the_completed_answer() {
     }
 }
 
+fn draft_conflict(answer: &str) -> Value {
+    check(
+        (REQUEST, RULE, json!("(and member (not suspended))")),
+        ("回答案", answer, json!("member")),
+        "equivalent",
+    )
+}
+
+fn follow_ups(run: &ScriptedRun) -> usize {
+    run.events
+        .iter()
+        .filter(|event| {
+            matches!(event, RunEvent::RecoverableRuntimeFeedback { feedback, .. }
+                if feedback.is_verification_follow_up())
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_check_without_a_counterexample_keeps_the_first_answer_as_the_last() {
+    let run = exercise_prompt(
+        RULE,
+        true,
+        vec![
+            reply("登録者が対象です。"),
+            scope(json!([REQUEST, "回答案"]), json!([])),
+            batch(json!([])),
+        ],
+    )
+    .await;
+    assert_eq!(run.requests.len(), 3);
+    assert_eq!(
+        run.summary.as_ref().unwrap().status(),
+        SessionStatus::Completed
+    );
+    assert_eq!(follow_ups(&run), 0);
+    assert!(run.events.iter().any(|event| matches!(event,
+        RunEvent::RecoverableRuntimeFeedback { feedback, .. }
+            if feedback.public_message.starts_with("形式検証の結果"))));
+}
+
+fn verification_result(run: &ScriptedRun) -> &str {
+    run.events
+        .iter()
+        .find_map(|event| match event {
+            RunEvent::RecoverableRuntimeFeedback { feedback, .. }
+                if feedback.public_message.starts_with("形式検証の結果") =>
+            {
+                Some(feedback.public_message.as_str())
+            }
+            _ => None,
+        })
+        .expect("the result reaches the user")
+}
+
 async fn assert_feedback_failure_keeps_answer(error: LlmError) {
     let answer = "登録者が対象です。";
     let mut config = ResolvedConfig::default();
@@ -249,7 +310,7 @@ async fn assert_feedback_failure_keeps_answer(error: LlmError) {
         vec![
             ScriptedOutcome::Response(reply(answer)),
             ScriptedOutcome::Response(scope(json!([REQUEST, "回答案"]), json!([]))),
-            ScriptedOutcome::Response(batch(json!([]))),
+            ScriptedOutcome::Response(batch(json!([draft_conflict(answer)]))),
             ScriptedOutcome::Error(error),
         ],
         None,
@@ -366,6 +427,7 @@ async fn unnamed_documents_reach_the_solver_and_feedback_is_not_a_user_turn() {
         run.summary.as_ref().unwrap().status(),
         SessionStatus::Completed
     );
+    assert_eq!(follow_ups(&run), 1);
     let e = &ledger(&run)[0];
     assert_eq!(e["documents"].as_array().unwrap().len(), 2, "{e}");
     let result = &e["evaluations"][0]["result"];
@@ -519,8 +581,7 @@ async fn changed_artifact_closes_old_evidence_and_is_checked_again() {
         call("a","write",json!({"path":"screen.py","content":SCRIPT})),
         reply("更新しました。"),scope(json!([DOC,FILE]),json!([])),batch(json!([relationship()])),
         call("b","apply_patch",json!({"patch_text":"*** Begin Patch\n*** Update File: screen.py\n@@\n-    return member\n+    return not (not member or suspended)\n*** End Patch"})),
-        reply("修正しました。"),scope(json!([DOC,FILE]),json!([])),batch(json!([revised])),
-        reply("休会中は表示しません。")
+        reply("修正しました。"),scope(json!([DOC,FILE]),json!([])),batch(json!([revised]))
     ]).await;
     let data = &ledger(&run)[0];
     assert_eq!(
@@ -562,7 +623,6 @@ async fn changed_draft_without_new_verdict_reports_the_old_check_separately() {
             reply("休会していない登録者が対象です。"),
             scope(json!([REQUEST, "回答案"]), json!([])),
             batch(json!([])),
-            reply("休会していない登録者が対象です。"),
         ],
     )
     .await;
@@ -573,6 +633,13 @@ async fn changed_draft_without_new_verdict_reports_the_old_check_separately() {
     assert!(report.contains("変更前の検査結果"));
     assert!(report.contains("変更後の再検査は未確認"));
     assert!(!report.contains("形式検証の実施を確認できません"));
+    // The user can still read what sent the agent back, marked as an earlier finding.
+    let shown = verification_result(&run);
+    assert_eq!(shown.matches("答え直す前に見つかった反例").count(), 1);
+    assert!(
+        shown.contains("反例") && shown.contains("suspended="),
+        "{shown}"
+    );
 }
 
 #[tokio::test]
@@ -592,18 +659,22 @@ async fn every_explicit_target_needs_its_own_evaluation_and_a_relation_needs_bot
             first.clone()
         };
         second["target"] = json!(1);
+        let mut steps = vec![
+            call("r1", "read", json!({"path":"案内.md"})),
+            call("r2", "read", json!({"path":"screen.py"})),
+            reply("調べました。"),
+            scope(json!([FILE, DOC]), targets),
+            batch(json!([first, second])),
+        ];
+        if complete {
+            // Only the comparison of both sides finds a counterexample to answer.
+            steps.push(reply("結果をお伝えします。"));
+        }
         let run = exercise_files(
             "会員条件と画面と案内の整合性を確かめてください。",
             true,
             &[("案内.md", RULE), ("screen.py", SCRIPT)],
-            vec![
-                call("r1", "read", json!({"path":"案内.md"})),
-                call("r2", "read", json!({"path":"screen.py"})),
-                reply("調べました。"),
-                scope(json!([FILE, DOC]), targets),
-                batch(json!([first, second])),
-                reply("結果をお伝えします。"),
-            ],
+            steps,
         )
         .await;
         let e = &ledger(&run)[0];
@@ -630,7 +701,7 @@ async fn every_explicit_target_needs_its_own_evaluation_and_a_relation_needs_bot
     }
 }
 
-async fn read_policy_in_parts(parts: &[(usize, usize)]) -> ScriptedRun {
+async fn read_policy_in_parts(parts: &[(usize, usize)], finds_conflict: bool) -> ScriptedRun {
     let mut steps = Vec::new();
     for (i, (offset, limit)) in parts.iter().enumerate() {
         steps.push(call(
@@ -649,8 +720,10 @@ async fn read_policy_in_parts(parts: &[(usize, usize)]) -> ScriptedRun {
             (DOC, "退会した方を除く", json!("(and member (not closed))")),
             "equivalent",
         )])),
-        reply("確認した範囲を示します。"),
     ]);
+    if finds_conflict {
+        steps.push(reply("確認した範囲を示します。"));
+    }
     exercise_files(
         "入場の案内を整理してください。",
         true,
@@ -667,7 +740,7 @@ async fn read_policy_in_parts(parts: &[(usize, usize)]) -> ScriptedRun {
 #[ignore = "requires a locally staged Z3 executable"]
 async fn consecutive_reads_keep_visible_evidence_in_both_directions() {
     for parts in [&[(1, 3), (4, 1)][..], &[(4, 2), (3, 2), (2, 1)][..]] {
-        let run = read_policy_in_parts(parts).await;
+        let run = read_policy_in_parts(parts, true).await;
         let row = &ledger(&run)[0];
         let e = &row["evaluations"][0];
         assert_eq!(e["result"]["status"], "counterexample", "{}", row["report"]);
@@ -679,7 +752,7 @@ async fn consecutive_reads_keep_visible_evidence_in_both_directions() {
 
 #[tokio::test]
 async fn separated_reads_do_not_expose_the_intervening_text() {
-    let run = read_policy_in_parts(&[(1, 1), (4, 2)]).await;
+    let run = read_policy_in_parts(&[(1, 1), (4, 2)], false).await;
     assert_eq!(ledger(&run)[0]["evaluations"], json!([]));
     for request in &run.requests {
         for message in &request.messages {
@@ -706,7 +779,6 @@ async fn an_unobserved_quote_allows_only_a_conditional_hint_during_completion() 
                 (DOC, "休会中", json!("suspended")),
                 "consistent"
             )])),
-            reply("一部は未確認です。"),
         ],
     )
     .await;
@@ -714,8 +786,8 @@ async fn an_unobserved_quote_allows_only_a_conditional_hint_during_completion() 
     assert_eq!(e["documents"][0]["partial"], true, "{e}");
     assert!(e["launches"].as_u64().unwrap() > 0);
     assert!(e["evaluations"].as_array().unwrap().is_empty());
-    assert!(run.requests.last().unwrap().messages.iter().any(|m|
-        matches!(m,ModelMessage::Agent{content} if content.contains("資料との対応は未確認") && content.contains("両立する例"))));
+    let report = e["report"].as_str().unwrap();
+    assert!(report.contains("資料との対応は未確認") && report.contains("両立する例"));
     assert!(
         e["report"]
             .as_str()
@@ -929,7 +1001,6 @@ async fn reply_binding_requires_a_real_user_quote_and_current_consultation() {
                 reply(
                     &json!({"reply":bad,"material":false,"targets":[],"selected":[]}).to_string(),
                 ),
-                reply("どの件かは未確認です。"),
             ],
             Some(&first),
         )
@@ -980,7 +1051,6 @@ async fn complete_claim_uses_the_same_solver_without_a_worker_and_can_inform_con
                 &json!({"reply":continuation(),"material":false,"selected":[],"targets":[]})
                     .to_string(),
             ),
-            reply("休会者を除きます。"),
         ],
         Some(&first),
     )
@@ -1087,7 +1157,6 @@ async fn hypothesis_only_is_distinguished_from_evidence_even_when_conclusion_is_
             ),
             reply("仮説"),
             batch(json!([pasted()])),
-            reply("調査結果"),
         ],
     )
     .await;
@@ -1185,14 +1254,16 @@ async fn revised_premise_removes_only_affected_verdicts_and_keeps_the_actual_rep
 #[tokio::test]
 #[ignore = "requires a locally staged Z3 executable"]
 async fn completion_feedback_survives_another_read_without_another_evaluation() {
+    let mut conflict = pasted();
+    conflict["method"] = json!("equivalent");
     let run = exercise_files(
         RULE,
         true,
         &[("案内.md", RULE)],
         vec![
-            reply("対象です。"),
+            reply("登録者が対象です。"),
             scope(json!([REQUEST]), json!([])),
-            batch(json!([pasted()])),
+            batch(json!([conflict])),
             call("r", "read", json!({"path":"案内.md"})),
             reply("案内しました。"),
         ],
@@ -1204,13 +1275,13 @@ async fn completion_feedback_survives_another_read_without_another_evaluation() 
         assert_eq!(
             req.messages
                 .iter()
-                .filter(
-                    |m| matches!(m,ModelMessage::Agent{content} if content.contains("両立する例"))
-                )
+                .filter(|m| matches!(m,ModelMessage::Agent{content} if content.contains("反例")))
                 .count(),
             1
         );
     }
+    // The finding still applies, so it is reported once, as a current result.
+    assert!(!verification_result(&run).contains("答え直す前に見つかった反例"));
 }
 
 #[tokio::test]
@@ -1345,7 +1416,6 @@ async fn a_saved_consultation_keeps_the_actual_question_but_drops_v3_evaluations
                     .to_string(),
             ),
             batch(json!([])),
-            reply("未確認の点が残りました。"),
         ],
         Some(&first),
     )
@@ -1459,7 +1529,6 @@ async fn an_unmatched_target_is_still_pending_alongside_a_real_result() {
             ),
             reply("例外の有無を確認中です。"),
             batch(json!([])),
-            reply("一部は未確認です。"),
         ],
     )
     .await;
@@ -1526,7 +1595,6 @@ async fn a_procedure_without_a_matching_quote_does_not_become_consultation_evide
                     .to_string(),
             ),
             batch(json!([])),
-            reply("判断の根拠は未確認です。"),
         ],
         Some(&first),
     )

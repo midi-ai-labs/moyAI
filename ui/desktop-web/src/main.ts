@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { command } from "./api";
+import { advanceNextPrompt, nextPromptText, takeNextPromptRequest } from "./next_prompt";
 import { acceptHubProjection, hubPresentation } from "./hub_state.ts";
 import { acceptDeviceNetworkProjection, deviceNetworkPresentation } from "./device_network_state.ts";
 import { synchronizeDeviceNetworkControls } from "./device_network_dom.ts";
@@ -1007,6 +1008,7 @@ function buildDesktopRenderModel(state: DesktopViewState): DesktopRenderModel {
     },
     tokenMeterOpen: uiState.tokenMeterOpen,
     attachmentTrayOpen: uiState.attachmentTrayOpen,
+    nextPrompt: nextPromptText(uiState.nextPrompt, state),
     configMutationPending: configMutationPending(uiState)
       || (
         state.overlay === "config"
@@ -1754,6 +1756,21 @@ function renderCommitted(
       : undefined,
   );
   notifyStartupReady();
+  uiState.nextPrompt = advanceNextPrompt(uiState.nextPrompt, previous, state);
+  requestNextPrompt(state);
+}
+
+function requestNextPrompt(state: DesktopViewState): void {
+  const next = uiState.nextPrompt;
+  const sessionId = takeNextPromptRequest(next, state);
+  if (!next || !sessionId) return;
+  void command<string | null>("suggest_next_prompt", { sessionId }).then((text) => {
+    if (!text || uiState.nextPrompt !== next) return;
+    next.text = text;
+    eventContext.rerender();
+  }, () => {
+    // A missing suggestion needs no action from the user.
+  });
 }
 
 /**

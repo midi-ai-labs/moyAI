@@ -1963,6 +1963,12 @@ const ACTION_DEFINITIONS = [
     run: (state, _context, payload) => openMemory(state, payload.index),
   },
   {
+    id: "toggle-next-prompt",
+    label: "次の依頼の候補を切り替える",
+    enabled: always,
+    run: (state, context) => context.mutate("set_next_prompt_enabled", { enabled: !state.next_prompt_enabled }),
+  },
+  {
     id: "memory-settings",
     label: "メモリの設定",
     enabled: always,

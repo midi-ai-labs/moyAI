@@ -1,3 +1,4 @@
+import type { NextPrompt } from "./next_prompt.ts";
 import type { LocalConfirmation } from "./render_overlays.ts";
 import { createSharedWorkUiState, type SharedWorkUiState } from "./shared_work_state.ts";
 import { createHubUiState, type HubUiState } from "./hub_state.ts";
@@ -310,6 +311,7 @@ export interface UiLocalState {
   sideChatDeleteConfirmation: SideChatDeleteConfirmation | null;
   tokenMeterOpen: boolean;
   attachmentTrayOpen: boolean;
+  nextPrompt: NextPrompt | null;
   attachmentFocusContinuation: AttachmentFocusContinuation | null;
   permissionInput?: { id: string; owner: string; comment: string; held: string[] };
   permissionDecision: PermissionDecisionState | null;
@@ -414,6 +416,7 @@ export function createUiLocalState(): UiLocalState {
     sideChatDeleteConfirmation: null,
     tokenMeterOpen: false,
     attachmentTrayOpen: false,
+    nextPrompt: null,
     attachmentFocusContinuation: null,
     permissionDecision: null,
     nextPermissionSubmissionId: 1,

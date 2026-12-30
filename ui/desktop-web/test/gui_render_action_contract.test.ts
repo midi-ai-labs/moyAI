@@ -1771,6 +1771,18 @@ test("context details keep their open state as new main requests arrive", () => 
   assert.doesNotMatch(renderComposer(state, { ...local, tokenMeterOpen: false }),/id="token-breakdown"/);
 });
 
+test("the context bar stacks each part in the color of its label", () => {
+  const html = renderComposer({ ...representativeState(), token_meter_details: {
+    used: 600, limit: 1000, free: 400, advertised: null, trigger: null, until_summary: null,
+    parts: [["システムプロンプト", 100], ["ツールの定義", 0], ["メッセージ", 300], ["その他", 200]],
+  } }, { ...defaultRenderLocal(), tokenMeterOpen: true });
+  const bar = html.match(/<div class="token-bar"[^>]*>(.*?)<\/div>/s)?.[1] ?? "";
+  assert.deepEqual([...bar.matchAll(/class="([^"]+)" style="flex-grow: (\d+)"/g)].map(match => match.slice(1)),
+    [["token-part-1", "100"], ["token-part-3", "300"], ["token-other", "200"], ["token-free", "400"]]);
+  assert.match(html, /<i class="token-part-2" aria-hidden="true"><\/i>ツールの定義<\/dt><dd>0</);
+  assert.match(bar, /title="メッセージ 300（30.0%）"/);
+});
+
 test("composer shows canonical session usage separately from the context meter", () => {
   const html = renderComposer(representativeState(), defaultRenderLocal());
 

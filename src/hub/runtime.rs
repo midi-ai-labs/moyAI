@@ -38,6 +38,11 @@ struct TurnRouteInner {
     endpoint: String,
     cancel: CancellationToken,
     connection_cancel: CancellationToken,
+    // An optional suggestion holds this until the Hub has closed its turn.
+    // Dropping it, even on worker abort, lets the user's next turn proceed.
+    suggestion: std::sync::Mutex<Option<tokio_util::sync::DropGuard>>,
+    after_suggestion: Option<CancellationToken>,
+    optional: bool,
     finished: std::sync::atomic::AtomicBool,
     used_models: std::sync::Mutex<std::collections::BTreeSet<String>>,
     // Captured with the Main owner. None preserves older settings' Main Guardian;
@@ -140,7 +145,7 @@ impl HubConnection {
         context: HubReviewContext,
         cancel: CancellationToken,
     ) -> Result<Option<HubTurnRoute>, HubError> {
-        self.begin_request(context, HubRequestPurpose::UserTurn, cancel)
+        self.begin_request(context, HubRequestPurpose::UserTurn, cancel, false)
     }
 
     pub(crate) fn begin_preparation(
@@ -148,7 +153,21 @@ impl HubConnection {
         context: HubReviewContext,
         cancel: CancellationToken,
     ) -> Result<Option<HubTurnRoute>, HubError> {
-        self.begin_request(context, HubRequestPurpose::Preparation, cancel)
+        self.begin_request(context, HubRequestPurpose::Preparation, cancel, false)
+    }
+
+    /// Optional work that never waits in the Hub queue and gives its Main slot
+    /// to the user's next request.
+    pub(crate) fn begin_suggestion(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<Option<HubTurnRoute>, HubError> {
+        self.begin_request(
+            HubReviewContext::Main,
+            HubRequestPurpose::Preparation,
+            cancel,
+            true,
+        )
     }
 
     fn begin_request(
@@ -156,13 +175,24 @@ impl HubConnection {
         context: HubReviewContext,
         purpose: HubRequestPurpose,
         cancel: CancellationToken,
+        optional: bool,
     ) -> Result<Option<HubTurnRoute>, HubError> {
         let managed = self.managed_endpoint().is_some();
         let mut state = self.inner.state.lock().expect("Hub state lock poisoned");
         if !managed && context.mode(&state.settings) == HubRouteMode::Direct {
             return Ok(None);
         }
-        if state.active[context.index()].is_some() {
+        let earlier = (context == HubReviewContext::Main)
+            .then(|| state.suggestion.clone())
+            .flatten();
+        if state.active[context.index()]
+            .as_ref()
+            .is_some_and(|active| {
+                earlier
+                    .as_ref()
+                    .is_none_or(|(turn_id, _)| *turn_id != active.display.turn_id)
+            })
+        {
             return Err(HubError::RouteBusy);
         }
         if state.status != HubConnectionStatus::Connected {
@@ -192,13 +222,21 @@ impl HubConnection {
             None
         };
         let turn_id = ulid::Ulid::new().to_string();
-        state.active[context.index()] = Some(ActiveHubTurn {
+        let displaced = state.active[context.index()].replace(ActiveHubTurn {
             display: HubActiveTurnProjection {
                 turn_id: turn_id.clone(),
                 phase: "waiting",
                 logical_model_id: None,
             },
             cancel: cancel.clone(),
+        });
+        if let Some(displaced) = displaced {
+            displaced.cancel.cancel();
+        }
+        let suggestion = optional.then(|| {
+            let closed = CancellationToken::new();
+            state.suggestion = Some((turn_id.clone(), closed.clone()));
+            closed.drop_guard()
         });
         Ok(Some(HubTurnRoute {
             inner: Arc::new(TurnRouteInner {
@@ -214,6 +252,9 @@ impl HubConnection {
                 endpoint: state.settings.endpoint.clone(),
                 cancel,
                 connection_cancel: state.cancellation.clone(),
+                suggestion: std::sync::Mutex::new(suggestion),
+                after_suggestion: earlier.map(|(_, closed)| closed),
+                optional,
                 finished: std::sync::atomic::AtomicBool::new(false),
                 used_models: std::sync::Mutex::new(Default::default()),
                 approve_review,
@@ -334,6 +375,9 @@ impl HubTurnRoute {
                 endpoint: self.inner.endpoint.clone(),
                 cancel,
                 connection_cancel: state.cancellation.clone(),
+                suggestion: Default::default(),
+                after_suggestion: None,
+                optional: false,
                 finished: std::sync::atomic::AtomicBool::new(false),
                 used_models: std::sync::Mutex::new(Default::default()),
                 approve_review: self.inner.approve_review.clone(),
@@ -414,6 +458,9 @@ impl HubTurnRoute {
                 endpoint: self.inner.endpoint.clone(),
                 cancel,
                 connection_cancel: state.cancellation.clone(),
+                suggestion: Default::default(),
+                after_suggestion: None,
+                optional: false,
                 finished: std::sync::atomic::AtomicBool::new(false),
                 used_models: std::sync::Mutex::new(Default::default()),
                 approve_review: None,
@@ -693,11 +740,13 @@ impl TurnRouteInner {
         let context = self.context;
         let turn_id = self.turn_id.clone();
         let delegated = self.purpose == HubRequestPurpose::Delegated;
+        let suggestion = self.suggestion.lock().unwrap().take();
         let runtime = tokio::runtime::Handle::try_current().ok()?;
         Some(runtime.spawn(async move {
             client
                 .close_turn(context, &turn_id, cancelled, delegated)
                 .await;
+            drop(suggestion);
             // A received remote job uses a private registration. Descendants can outlive
             // its root, so retire that registration only after the final exact scope.
             let disconnect = if connection.inner.store.is_none() {
@@ -805,6 +854,14 @@ impl LlmClient for HubRoutedClient {
             let deadline = tokio::time::Instant::now()
                 + Duration::from_millis(request.provider_target().deadlines().request_timeout_ms);
             self.route.phase("waiting", None);
+            // The Hub admits one Main turn at a time, so let the suggestion close first.
+            if let Some(closed) = &self.route.inner.after_suggestion {
+                tokio::select! {
+                    _ = closed.cancelled() => {}
+                    _ = cancel.cancelled() => return Err(LlmError::Message("Hub request cancelled".into())),
+                    _ = tokio::time::sleep_until(deadline) => return Err(LlmError::Hub(HubError::Deadline)),
+                }
+            }
             let network_http = self
                 .route
                 .inner
@@ -836,6 +893,9 @@ impl LlmClient for HubRoutedClient {
                     } => {
                         // No permit exists while waiting. Let identity renewal run between polls.
                         drop(lease);
+                        if self.route.inner.optional {
+                            return Err(LlmError::Hub(HubError::RouteBusy));
+                        }
                         if !matches!(
                             reason.as_str(),
                             "busy"

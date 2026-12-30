@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// Files the MSI places under `Program Files\moyAI\Desktop`. Everything else
 /// there was left by the script-based Setup.
-const DESKTOP_MSI_FILES: [&str; 7] = [
+const DESKTOP_MSI_FILES: [&str; 8] = [
     "app/bin/moyai.exe",
     "app/bin/moyai-desktop.exe",
     "app/bin/moyai-runner.exe",
@@ -19,6 +19,8 @@ const DESKTOP_MSI_FILES: [&str; 7] = [
     "app/maintenance/moyai-cleanup-desktop.exe",
     "LICENSE",
     "THIRD_PARTY_NOTICES.txt",
+    // Z3 and Lean: thousands of files the script-based Setup never placed.
+    "app/fre/",
 ];
 /// The MSI's file under `Program Files\moyAI\SandboxService`.
 const SANDBOX_MSI_FILES: [&str; 1] = ["moyai-sandbox.exe"];
@@ -236,7 +238,8 @@ impl Sweep {
     }
 
     /// Remove everything under `root` except the `keep` files, given relative
-    /// to `root` with `/` separators.
+    /// to `root` with `/` separators. An entry ending in `/` keeps that whole
+    /// folder.
     fn keep_only(&mut self, root: &Path, keep: &[&str]) {
         self.keep_under(root, "", keep);
     }
@@ -251,6 +254,13 @@ impl Sweep {
                 .file_type()
                 .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink());
             let inside = format!("{relative}/");
+            if is_directory
+                && keep
+                    .iter()
+                    .any(|folder| folder.eq_ignore_ascii_case(&inside))
+            {
+                continue;
+            }
             if is_directory
                 && keep.iter().any(|file| {
                     file.get(..inside.len())
@@ -692,7 +702,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("moyAI");
         let program_data = dir.path().join("ProgramData").join("moyAI");
-        for file in DESKTOP_MSI_FILES {
+        let msi_files = DESKTOP_MSI_FILES
+            .into_iter()
+            .filter(|file| !file.ends_with('/'))
+            .chain(["app/fre/z3.exe", "app/fre/lean/bin/lean.exe"])
+            .collect::<Vec<_>>();
+        for file in &msi_files {
             write(&base.join("Desktop").join(file), b"from msi");
         }
         write(&base.join("SandboxService/moyai-sandbox.exe"), b"from msi");
@@ -724,7 +739,7 @@ mod tests {
             lines.iter().all(|line| !line.starts_with("Could not")),
             "{lines:?}"
         );
-        for file in DESKTOP_MSI_FILES {
+        for file in &msi_files {
             assert!(base.join("Desktop").join(file).exists(), "{file}");
         }
         assert!(base.join("SandboxService/moyai-sandbox.exe").exists());

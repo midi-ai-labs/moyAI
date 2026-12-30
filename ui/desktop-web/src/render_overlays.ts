@@ -122,7 +122,7 @@ export function renderLocalConfirmation(confirm: LocalConfirmation, pending = fa
     const title = confirm.locked ? "形式検証モードはONです" : "形式検証モードをONにしますか？";
     const message = confirm.locked
       ? "この会話ではOFFにできません。OFFで作業するときは、新しい会話を始めてください。"
-      : "Z3やLeanを使って文書やコードを検証するため、通常より時間がかかることがあります。一度ONにすると、この会話ではOFFに戻せません。";
+      : "実験機能です。仕事の質が上がるかは評価中です。Z3やLeanを使って文書やコードを検証するため、通常より時間がかかることがあります。一度ONにすると、この会話ではOFFに戻せません。";
     return `<div class="modal-backdrop">
       <section class="modal confirmation" role="alertdialog" data-modal="formal-verification" aria-modal="true" aria-labelledby="verification-title" aria-describedby="verification-message" tabindex="-1">
         <h2 id="verification-title">${title}</h2>

@@ -825,6 +825,7 @@ pub struct DesktopWebState {
     pub enhance_enabled: bool,
     pub image_input_enabled: bool,
     pub window_opacity_percent: i32,
+    pub next_prompt_enabled: bool,
 }
 
 #[cfg(test)]
@@ -1459,6 +1460,7 @@ pub(crate) fn desktop_web_state_with_permission(
             && state.app_state.prompt_review.is_none(),
         image_input_enabled,
         window_opacity_percent: state.view.window_opacity_percent,
+        next_prompt_enabled: state.view.next_prompt_enabled,
     }
 }
 

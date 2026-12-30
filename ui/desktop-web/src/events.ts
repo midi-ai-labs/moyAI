@@ -43,6 +43,7 @@ import { repeatedNewSessionPointerActivation } from "./new_session_mutation.ts";
 import {
   abandonQuickChatDeleteFocusContinuation,
 } from "./quick_chat_delete_focus_continuation.ts";
+import { acceptNextPrompt } from "./next_prompt.ts";
 import { composerSendTitle, sideChatCatalogStatusText } from "./render.ts";
 import {
   pendingSideChatQuoteFromDomSelection,
@@ -255,6 +256,7 @@ export function installGlobalKeyboardShortcuts(context: ActionContext): void {
       }
       return;
     }
+    if (acceptNextPrompt(event)) return;
     const shortcutAction = shortcutActionForComposer(
       event,
       target instanceof Element && target.closest("#side-chat-prompt") !== null,

@@ -128,7 +128,7 @@ export function retainConnectedMainPrompt(
   current.tabIndex = next.tabIndex;
   current.defaultValue = next.defaultValue;
   if (current.value !== nextValue) current.value = nextValue;
-  for (const name of ["aria-describedby", "aria-label", "aria-invalid", "aria-busy"]) {
+  for (const name of ["aria-describedby", "aria-label", "aria-invalid", "aria-busy", "data-next-prompt"]) {
     synchronizeOptionalAttribute(current, next, name);
   }
   next.replaceWith(current);

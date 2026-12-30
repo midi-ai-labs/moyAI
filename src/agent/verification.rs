@@ -78,6 +78,10 @@ pub(super) struct Run {
     shell_start: Option<SystemTime>,
     completed_shells: Vec<(SystemTime, SystemTime)>,
     attempted: bool,
+    /// Results from the completion check whose sources could not be matched.
+    hypotheses: Vec<String>,
+    /// Counterexamples which sent the agent back, kept for the user after a revision.
+    answered: Vec<(Check, String)>,
     returned: usize,
     unavailable: bool,
 }
@@ -588,6 +592,7 @@ impl Run {
         let mut prior = if during_work {
             std::mem::take(&mut self.problems)
         } else {
+            self.hypotheses.clear();
             BTreeSet::new()
         };
         let result = self.assess(c, focus, &mut lines).await;
@@ -962,7 +967,12 @@ impl Run {
                         let (specified, references) = match binding {
                             Ok(pair) => pair,
                             Err(reason) => {
-                                notes.push(check.hypothesis(&reason, &result, &inputs));
+                                let hint = check.hypothesis(&reason, &result, &inputs);
+                                if during_work {
+                                    notes.push(hint);
+                                } else {
+                                    self.hypotheses.push(hint);
+                                }
                                 // No source binding: keep this out of the reusable evaluations.
                                 self.events.push(json!({"kind":"unlinked", "question":check.question,
                                     "conclusion":(!during_work).then(|| result.conclusion(check.method, &inputs))}));
@@ -1119,6 +1129,10 @@ impl Run {
                 .map(|(i, e)| format!("判定{}　{}", i + 1, e.report())),
         );
         lines.extend(self.problems.iter().cloned());
+        // A changed answer or document clears `attempted`; its old hints no longer apply.
+        if self.attempted {
+            lines.extend(self.hypotheses.iter().cloned());
+        }
 
         if !self.evaluations.is_empty() {
             lines.push("判定は引用の解釈と式の範囲に限ります。実際の成果物を全入力で試したことにはなりません。".into());
@@ -1279,6 +1293,11 @@ impl Run {
             draft.hash = hash_bytes(answer.as_bytes());
             self.draft = Some(draft);
             self.attempted = true;
+            let known = self
+                .evaluations
+                .iter()
+                .map(|e| e.check.clone())
+                .collect::<Vec<_>>();
             let mut c = Context {
                 agent,
                 req,
@@ -1289,9 +1308,24 @@ impl Run {
             if req.run_control.is_cancelled() {
                 return Ok(false);
             }
-            if !self.withdrawn() && !self.skipped() && self.returned < 2 {
+            // Another answer costs a model round, so ask for one only when the check found
+            // a case the agent has not seen. Every other result still reaches the user below.
+            let found = self
+                .evaluations
+                .iter()
+                .filter(|e| {
+                    e.grounded() && e.result.has_counterexample() && !known.contains(&e.check)
+                })
+                .map(|e| (e.check.clone(), e.report()))
+                .collect::<Vec<_>>();
+            if !found.is_empty() && !self.withdrawn() && self.returned < 2 {
+                self.answered.extend(found);
                 self.events.push(json!({"kind":"feedback","report":report}));
                 self.returned += 1;
+                sink.emit(RunEvent::RecoverableRuntimeFeedback {
+                    session_id: req.session.session.id,
+                    feedback: DurableRuntimeFeedback::verification_follow_up(),
+                })?;
                 return Ok(true);
             }
         }
@@ -1325,7 +1359,20 @@ impl Run {
                 .evaluations
                 .iter()
                 .any(|e| !matches!(e.result, Outcome::Proved | Outcome::Compatible(_)));
-        record(req, sink, format!("形式検証の結果\n{report}"), warning)?;
+        let earlier = self
+            .answered
+            .iter()
+            .filter(|(check, _)| !self.evaluations.iter().any(|e| &e.check == check))
+            .map(|(_, found)| {
+                format!("\n答え直す前に見つかった反例です。変更後の回答や資料に当てはまるとは限りません。\n{found}")
+            })
+            .collect::<String>();
+        record(
+            req,
+            sink,
+            format!("形式検証の結果\n{report}{earlier}"),
+            warning,
+        )?;
         Ok(false)
     }
 }

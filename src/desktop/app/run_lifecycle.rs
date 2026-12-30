@@ -168,6 +168,7 @@ impl DesktopController {
             return false;
         };
         self.next_root_run_generation = next_generation;
+        self.next_prompt.cancel();
         let image_paths = self.state.composer.image_attachment_paths.clone();
         let run_control = RunControl::new();
         if let Some((session, key, id)) = grant {

@@ -1414,7 +1414,8 @@ export function renderComposer(
     <section class="composer ${goalHint ? "goal-command" : ""}" data-run-target="${escapeHtml(JSON.stringify(state.run_target))}">
       ${state.access_mode_notice ? `<div class="hub-help" role="status">${escapeHtml(state.access_mode_notice)}</div>` : ""}
       ${trayVisible ? renderAttachmentTray(state, controlsVisible) : ""}
-      ${renderConversationInput({ id: "prompt", value: state.draft_prompt, label: "moyAIへの依頼", placeholder: "moyAI に依頼する", attributes: `aria-describedby="goal-command-hint" ${state.navigation_loading ? "disabled" : ""}` })}
+      ${renderConversationInput({ id: "prompt", value: state.draft_prompt, label: "moyAIへの依頼", placeholder: local.nextPrompt ?? "moyAI に依頼する", attributes: `${local.nextPrompt ? "data-next-prompt" : ""} aria-describedby="goal-command-hint${local.nextPrompt ? " next-prompt-hint" : ""}" ${state.navigation_loading ? "disabled" : ""}` })}
+      ${local.nextPrompt ? '<div class="next-prompt-hint" id="next-prompt-hint"><kbd>Tab</kbd> で入力欄に入れる</div>' : ""}
       <div class="goal-command-hint" id="goal-command-hint" ${goalHint ? "" : "hidden"}>
         <span class="goal-command-badge">/goal</span>
         <span data-goal-command-help>${escapeHtml(goalHint ?? "")}</span>
@@ -1466,6 +1467,12 @@ function renderTokenDetails(state: DesktopWebState): string {
   }
   const format = (n: number) => n.toLocaleString("ja-JP");
   const percent = Math.round(100 * meter.used / Math.max(1, meter.limit));
+  const share = (n: number) => `${(100 * n / Math.max(1, meter.limit)).toFixed(1)}%`;
+  // Rust sends the parts in a fixed order, so each kind keeps its color even when others are zero.
+  const parts = [
+    ...meter.parts.map(([name, count], index) => ({ name, count, kind: name === "その他" ? "token-other" : `token-part-${index + 1}` })),
+    { name: "空き容量", count: meter.free, kind: "token-free" },
+  ];
   const next = meter.until_summary === null || meter.trigger === null
     ? "記録から自動要約の開始位置を特定できません。"
     : `自動要約まで あと <strong>${format(meter.until_summary)}</strong>（${format(meter.trigger)}で開始）`;
@@ -1474,9 +1481,10 @@ function renderTokenDetails(state: DesktopWebState): string {
       <header><strong>${heading}</strong>
         <span>${format(meter.used)} / ${format(meter.limit)}（${percent}%）</span>
       </header>
-      <progress value="${Math.min(meter.used, meter.limit)}" max="${meter.limit}" aria-label="入力容量の使用率"></progress>
-      <dl>${[...meter.parts, ["空き容量", meter.free] as [string, number]].map(([name, count]) =>
-        `<div><dt>${escapeHtml(name)}</dt><dd>${format(count)}</dd></div>`).join("")}</dl>
+      <div class="token-bar" role="img" aria-label="入力容量の${percent}%を使用">${parts.map(({ name, count, kind }) => count > 0
+        ? `<span class="${kind}" style="flex-grow: ${count}" title="${escapeHtml(name)} ${format(count)}（${share(count)}）"></span>` : "").join("")}</div>
+      <dl>${parts.map(({ name, count, kind }) =>
+        `<div><dt><i class="${kind}" aria-hidden="true"></i>${escapeHtml(name)}</dt><dd>${format(count)}</dd></div>`).join("")}</dl>
       <footer><span>${meter.advertised === null ? "直近の入力上限を表示" : `コンテキストの上限 ${format(meter.advertised)}`}</span>
         <span>${next}</span></footer>
       <small>文字数から見積もり、区別できない分は「その他」に含めています。空き容量は余裕枠を除いた入力上限までの残りです。</small>
@@ -2588,6 +2596,10 @@ function renderConfigOverlay(
                 <label for="opacity-input">ウィンドウ透過率</label>
                 <input id="opacity-input" class="desktop-preference-control" type="range" min="50" max="100" value="${state.window_opacity_percent}" aria-valuetext="${state.window_opacity_percent}%" />
                 <small class="settings-field-help">再起動しても維持されます。設定ファイルの読み込みでは変更されません。</small>
+              </div>
+              <div class="settings-field">
+                <button type="button" class="next-prompt-switch" data-action="toggle-next-prompt" role="switch" aria-checked="${state.next_prompt_enabled}" aria-label="次の依頼の候補を出す" aria-describedby="next-prompt-help"><span aria-hidden="true" class="verification-track"></span><span>次の依頼の候補を出す</span><strong>${state.next_prompt_enabled ? "オン" : "オフ"}</strong></button>
+                <small class="settings-field-help" id="next-prompt-help">仕事が終わったあと、次の依頼の候補を入力欄にグレーで出します。Tabで入力欄に入り、送信するまで実行しません。候補を作るために直近の会話をそのチャットのAIへもう一度送るため、接続先によっては利用料がかかります。</small>
               </div>
             </section>
           </div>

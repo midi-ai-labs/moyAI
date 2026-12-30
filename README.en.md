@@ -102,9 +102,23 @@ The `read_history` tool retrieves public records from the current conversation, 
 
 Approve supplies the separate, tool-free Guardian request in **Approve for me** mode. Its connection, model, API-key reference and timeouts can be configured independently. Leaving Approve unconfigured preserves the current Main connection for reviews. An explicit Approve selection stays independent of later Main changes; connection failures do not switch the reviewer to Main. Its response timeout bounds the entire review, including the latest user-turn generation lookup. Guardian receives the exact action and execution facts without conversation history. It reports a risk level: low or medium allows that action, high or unknown asks you to confirm, and critical refuses and stops the turn. This risk review does not independently enforce restrictions written in conversation text. Ask for approval and Full access do not contact the Approve model.
 
+### Next request suggestion
+
+When work in a local conversation finishes, moyAI shows a suggested next request in grey in the empty input box. Press Tab to put it in the box. Nothing runs until you send it. To ignore it, type something else. No suggestion appears when none fits or when Hub is busy.
+
+To write the suggestion, moyAI sends the latest requests and replies to that conversation's AI once more. Your provider may charge for this. Sending a new request cancels the suggestion. You can turn suggestions off under 画面設定 in Settings.
+
+### Formal verification mode (experimental)
+
+This mode uses Z3 and Lean to look for conflicts among the conditions and procedures in your documents or code. We are still evaluating whether it improves the work. It is off by default. Turn it on for one conversation with 形式検証モード in the input box. A conversation cannot return to off, so start a new one to work without it.
+
+In this mode the AI writes the conditions it wants to check as formulas and runs the checks. Read the outcome under 形式検証の結果 next to the reply. The extra AI requests and checks take time and may add provider charges. Work continues when a check cannot run.
+
+A result covers only what the AI wrote as formulas. Use the questions and quotations in the result to judge whether they match your documents. Finding no counterexample does not mean that the whole document or program is correct.
+
 ### Project memory
 
-Project memory is off by default. In Desktop settings, open 記憶 and select 記憶の設定 to turn it on. New conversations in the same local project can use prior decisions and corrections. Shared conversations, side chats and child agents are excluded.
+Project memory is on by default. To turn it off, open メモリ in Desktop settings and select メモリの設定. Once off, it stays off after updates and restarts. New conversations in the same local project can use prior decisions and corrections. Shared conversations, side chats and child agents are excluded.
 
 After ten idle minutes with the application open, moyAI asks the conversation's AI to organize new user messages, the answers immediately preceding them, the final answer and the project index. Provider charges may apply. Sending another request takes priority.
 

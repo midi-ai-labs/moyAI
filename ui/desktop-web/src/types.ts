@@ -545,6 +545,7 @@ export interface DesktopWebState {
   enhance_enabled: boolean;
   image_input_enabled: boolean;
   window_opacity_percent: number;
+  next_prompt_enabled: boolean;
 }
 
 export interface DesktopViewState extends DesktopWebState {

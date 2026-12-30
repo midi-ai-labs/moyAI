@@ -84,7 +84,7 @@ impl Memo {
         ))
     }
     fn parse(id: Ulid, data: &str) -> Result<Self> {
-        let error = || invalid("記憶のメモの形式が正しくありません。");
+        let error = || invalid("メモの形式が正しくありません。");
         let (header, body) = data.split_once("\n\n").ok_or_else(error)?;
         let mut memo: Self = serde_json::from_str(
             header
@@ -195,7 +195,7 @@ fn regular(path: &Path, directory: bool) -> Result<bool> {
     #[cfg(not(windows))]
     let indirect = meta.is_symlink();
     if indirect || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
-        return Err(invalid("記憶の保存先を確認できません。"));
+        return Err(invalid("メモリの保存先を確認できません。"));
     }
     Ok(true)
 }
@@ -225,7 +225,7 @@ fn load(dir: &Path) -> Result<Notes> {
             continue;
         };
         if !regular(&path, false)? || fs::metadata(&path)?.len() > MAX_NOTE_BYTES as u64 {
-            return Err(invalid("記憶のファイルを確認できません。"));
+            return Err(invalid("メモリのファイルを確認できません。"));
         }
         notes.insert(id, Memo::parse(id, &fs::read_to_string(path)?)?);
     }
@@ -273,7 +273,7 @@ fn publish(dir: &Path, before: &Notes, after: &Notes) -> Result<()> {
         if before.get(id) != Some(memo) {
             let data = memo.bytes()?;
             if data.len() > MAX_NOTE_BYTES {
-                return Err(invalid("記憶が長すぎます。"));
+                return Err(invalid("メモリが長すぎます。"));
             }
             write_file(&dir.join(format!("{id}.md")), &data)?;
         }
@@ -434,7 +434,7 @@ impl Memory {
     }
     pub fn lease(&self, turn: &Turn) -> Result<fs::File> {
         if self.generation()? != Some(turn.generation) {
-            return Err(invalid("記憶の設定が変わりました。"));
+            return Err(invalid("メモリの設定が変わりました。"));
         }
         let path = self.root.join(format!("{}.lock", turn.project));
         regular(&path, false)?;
@@ -455,7 +455,7 @@ impl Memory {
         Ok(Some(
             fs::read_to_string(path)?
                 .parse()
-                .map_err(|_| invalid("記憶の設定を確認できません。"))?,
+                .map_err(|_| invalid("メモリの設定を確認できません。"))?,
         ))
     }
     fn change<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -464,7 +464,7 @@ impl Memory {
             .store
             .connection
             .lock()
-            .map_err(|_| invalid("記憶を開けません。"))?;
+            .map_err(|_| invalid("メモリを開けません。"))?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let value = run(&tx)?;
         tx.commit()?;
@@ -475,7 +475,7 @@ impl Memory {
             let current = self.generation()?;
             if current != expected {
                 return Err(invalid(
-                    "別の操作で記憶の設定が変わりました。開き直してください。",
+                    "別の操作でメモリの設定が変わりました。開き直してください。",
                 ));
             }
             if current.is_some() == enabled {
@@ -494,6 +494,15 @@ impl Memory {
             }
             Ok(())
         })
+    }
+    /// Memory starts on. A `memory` folder without the `enabled` file means that
+    /// the user turned it off, so that choice is never reversed here.
+    #[cfg(feature = "tauri-desktop")]
+    pub fn enable_on_first_use(&self) -> Result<()> {
+        if regular(&self.root, true)? {
+            return Ok(());
+        }
+        self.set_enabled(None, true)
     }
     pub fn view(&self, project: Option<ProjectId>) -> Result<View> {
         let revision = self.generation()?;
@@ -526,14 +535,14 @@ impl Memory {
     ) -> Result<()> {
         self.change(|db| {
             self.generation()?
-                .ok_or_else(|| invalid("記憶はオフです。"))?;
+                .ok_or_else(|| invalid("メモリはオフです。"))?;
             let dir = self.dir(project);
             let before = load(&dir)?;
             let mut after = before.clone();
             let memo = after
                 .get_mut(&id)
                 .filter(|m| m.revision == revision)
-                .ok_or_else(|| invalid("この記憶は更新されています。開き直してください。"))?;
+                .ok_or_else(|| invalid("このメモは更新されています。開き直してください。"))?;
             if let Some((title, detail)) = content {
                 if !valid_text(&title, &detail) {
                     return Err(invalid(
@@ -586,13 +595,13 @@ impl Memory {
             .store
             .connection
             .lock()
-            .map_err(|_| invalid("記憶を開けません。"))?;
+            .map_err(|_| invalid("メモリを開けません。"))?;
         Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM project_memory_cursors m JOIN sessions s ON m.session_id=s.id WHERE s.id=?1 AND s.project_id=?2 AND m.start_index=?3)",
             params![turn.session.to_string(),turn.project.to_string(),&turn.index],|r|r.get(0))?)
     }
 
     pub fn read(&self, turn: &Turn, id: Ulid) -> Result<serde_json::Value> {
-        let missing = || invalid("この会話の索引にある記憶だけを読めます。");
+        let missing = || invalid("この会話の索引にあるメモだけを読めます。");
         if !self.current(turn)? {
             return Err(missing());
         }
@@ -864,6 +873,32 @@ fn dialogue(db: &Connection, session: SessionId, through: i64, last: i64) -> Res
         lines.push(p);
     }
     Ok(lines)
+}
+
+/// The newest exchanges as (is_user, text), ending with a finished answer.
+/// Each user message comes with the answer before it, as in memory organization.
+pub(crate) fn recent_dialogue(
+    store: &StoreBundle,
+    session: SessionId,
+    lines: usize,
+) -> Result<Vec<(bool, String)>> {
+    let db = store
+        .store
+        .connection
+        .lock()
+        .map_err(|_| invalid("会話を開けません。"))?;
+    let mut recent = dialogue(&db, session, 0, i64::MAX)?;
+    if recent
+        .last()
+        .is_none_or(|line| line.source.author == Author::User || line.text.trim().is_empty())
+    {
+        return Ok(Vec::new());
+    }
+    Ok(recent
+        .split_off(recent.len().saturating_sub(lines))
+        .into_iter()
+        .map(|line| (line.source.author == Author::User, line.text))
+        .collect())
 }
 
 pub(crate) struct Batch {

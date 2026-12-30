@@ -1338,6 +1338,23 @@ pub struct DurableRuntimeFeedback {
 impl DurableRuntimeFeedback {
     const COMPACTION_UNAVAILABLE: &str = "Semantic compaction was unavailable, so the task continued with the existing history. If the context fills up, start a new task or reduce the request.";
 
+    const VERIFICATION_FOLLOW_UP: &str =
+        "形式検証で反例が見つかりました。作業AIが回答を見直しています。";
+
+    /// Marks the answer committed just before it as complete. A later reply in
+    /// the same turn only adds to that answer, so the transcript keeps both.
+    pub(crate) fn verification_follow_up() -> Self {
+        Self::new(
+            DurableFeedbackSeverity::Info,
+            DurableFeedbackCategory::Runtime,
+            Self::VERIFICATION_FOLLOW_UP,
+        )
+    }
+
+    pub(crate) fn is_verification_follow_up(&self) -> bool {
+        *self == Self::verification_follow_up()
+    }
+
     pub(crate) fn compaction_unavailable() -> Self {
         Self::new(
             DurableFeedbackSeverity::Warning,

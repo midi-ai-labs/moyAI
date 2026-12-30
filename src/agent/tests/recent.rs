@@ -608,7 +608,6 @@ async fn compaction_with_verification_keeps_mode_without_trusting_a_past_verdict
             steps.extend([
                 finish(r#"{"material":true,"targets":[],"selected":["依頼"]}"#),
                 finish(r#"{"checks":[],"unresolved":["No statement"]}"#),
-                finish("Finished."),
             ]);
         }
         let run = run_scripted_internal_with_prior_user_and_api_key_resolver(
@@ -633,7 +632,7 @@ async fn compaction_with_verification_keeps_mode_without_trusting_a_past_verdict
         .await
         .unwrap();
         run.summary.unwrap();
-        assert_eq!(run.requests.len(), if on { 7 } else { 4 });
+        assert_eq!(run.requests.len(), if on { 6 } else { 4 });
         for i in [0, 1, 3] {
             assert_eq!(
                 run.requests[i]

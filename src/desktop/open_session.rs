@@ -324,7 +324,10 @@ fn merge_canonical_prefix_with_live_suffix(
     use super::models::DesktopTranscriptRowKind::{Assistant, EmptyPlaceholder, Error};
 
     prefix.retain(|row| row.row_kind != EmptyPlaceholder);
-    let expected = primary_conversation_rows_from_rows(&prefix);
+    let expected = canonical_conversation_rows_with_indices(&prefix)
+        .into_iter()
+        .map(|(kind, body, _)| (kind, body))
+        .collect::<Vec<_>>();
     let suffix_start =
         canonical_suffix_boundary(&expected, &live).map_or(0, |index| index.saturating_add(1));
 
@@ -451,6 +454,27 @@ fn primary_conversation_rows_with_indices(
     rows
 }
 
+/// Stored rows are already folded, so every answer in them stays on screen.
+/// A turn has more than one after formal verification asked for a supplement.
+fn canonical_conversation_rows_with_indices(
+    transcript_rows: &[super::models::DesktopTranscriptRow],
+) -> Vec<(super::models::DesktopTranscriptRowKind, String, usize)> {
+    use super::models::DesktopTranscriptRowKind::Assistant;
+    let mut rows = primary_conversation_rows_with_indices(transcript_rows);
+    let finals = rows.iter().map(|(_, _, index)| *index).collect::<Vec<_>>();
+    for (index, row) in transcript_rows.iter().enumerate() {
+        if row.row_kind != Assistant || row.body.trim().is_empty() || finals.contains(&index) {
+            continue;
+        }
+        let at = rows
+            .iter()
+            .position(|(kind, _, final_index)| *kind == Assistant && *final_index > index)
+            .unwrap_or(rows.len());
+        rows.insert(at, (Assistant, row.body.clone(), index));
+    }
+    rows
+}
+
 fn is_work_summary_kind(kind: super::models::DesktopTranscriptRowKind) -> bool {
     use super::models::DesktopTranscriptRowKind::{
         WorkSummaryCancelled, WorkSummaryCompleted, WorkSummaryFailed, WorkSummaryIncomplete,
@@ -486,7 +510,7 @@ fn stored_transcript_covers_live_conversation(
     items: &[crate::protocol::TurnItem],
 ) -> bool {
     let (stored_rows, indices): (Vec<_>, Vec<_>) =
-        primary_conversation_rows_with_indices(&stored.transcript_rows)
+        canonical_conversation_rows_with_indices(&stored.transcript_rows)
             .into_iter()
             .map(|(kind, body, index)| ((kind, body), index))
             .unzip();
@@ -925,6 +949,46 @@ mod tests {
             body: body.to_string(),
             file_changes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn stored_report_and_supplement_replace_a_live_view_missing_either() {
+        use DesktopTranscriptRowKind::{Assistant, User};
+        let detail = |answers: &[&str]| {
+            let mut detail =
+                build_session_detail_from_app_state_with_session(&AppState::default(), None);
+            detail.transcript_rows = vec![transcript_row(User, "依頼", "check")];
+            detail.transcript_rows.extend(
+                answers
+                    .iter()
+                    .map(|body| transcript_row(Assistant, "応答", body)),
+            );
+            detail
+        };
+        let stored = detail(&["report", "short reply"]);
+        for live in [
+            &["report"][..],
+            &["short reply"],
+            &["report", "short reply"],
+        ] {
+            assert!(stored_transcript_covers_live_conversation(
+                &stored,
+                &detail(live),
+                &[]
+            ));
+        }
+        assert!(!stored_transcript_covers_live_conversation(
+            &stored,
+            &detail(&["report", "newer live answer"]),
+            &[]
+        ));
+
+        let next = transcript_row(User, "依頼", "next");
+        let mut live = stored.transcript_rows.clone();
+        live.push(next.clone());
+        let merged = merge_canonical_prefix_with_live_suffix(stored.transcript_rows, live);
+        let bodies = merged.iter().map(|row| &*row.body).collect::<Vec<_>>();
+        assert_eq!(bodies, ["check", "report", "short reply", "next"]);
     }
 
     #[test]

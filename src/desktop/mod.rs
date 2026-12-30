@@ -23,6 +23,8 @@ pub mod models;
 #[cfg(feature = "tauri-desktop")]
 pub mod navigation;
 #[cfg(feature = "tauri-desktop")]
+mod next_prompt;
+#[cfg(feature = "tauri-desktop")]
 pub mod open_session;
 #[cfg(feature = "tauri-desktop")]
 pub mod preferences;

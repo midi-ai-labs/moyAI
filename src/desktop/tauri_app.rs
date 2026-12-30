@@ -198,6 +198,8 @@ macro_rules! desktop_command_manifest {
             set_formal_verification,
             preview_window_opacity,
             set_window_opacity,
+            set_next_prompt_enabled,
+            suggest_next_prompt,
             approve_deferred,
             answer_permission,
             start_window_drag,
@@ -7264,6 +7266,34 @@ async fn set_window_opacity(
     controller.drain_runtime_messages();
     apply_native_window_opacity(&window, controller.state.view.window_opacity_percent)?;
     controller.next_web_state()
+}
+
+#[tauri::command]
+async fn set_next_prompt_enabled(
+    controller: State<'_, SharedController>,
+    enabled: bool,
+) -> Result<DesktopWebState, String> {
+    let mut controller = controller.lock().await;
+    controller.set_next_prompt_enabled(enabled)?;
+    controller.drain_runtime_messages();
+    controller.next_web_state()
+}
+
+/// Returns no text whenever a suggestion is unavailable; it is never an error to show.
+#[tauri::command]
+async fn suggest_next_prompt(
+    controller: State<'_, SharedController>,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    let receiver = {
+        let mut controller = controller.lock().await;
+        controller.drain_runtime_messages();
+        controller.start_next_prompt(&session_id)
+    };
+    Ok(match receiver {
+        Some(receiver) => receiver.await.ok().flatten(),
+        None => None,
+    })
 }
 
 fn apply_native_window_opacity(window: &tauri::WebviewWindow, percent: i32) -> Result<(), String> {

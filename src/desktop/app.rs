@@ -1435,6 +1435,8 @@ pub(crate) struct DesktopController {
     update_preparation: Option<(u64, super::web_model::DesktopUpdatePreparationProjection)>,
     update_preparation_generation: u64,
     prompt_review_workers: Vec<std::thread::JoinHandle<()>>,
+    /// The optional suggestion in progress. New work cancels it first.
+    next_prompt: CancellationToken,
     pending_root_submission: Option<PendingRootSubmission>,
     // Keep text-edit snapshots with their draft session when the user navigates away.
     // The active composer's copy is a projection of this draft, consumed on durable send.
@@ -1683,6 +1685,7 @@ impl DesktopController {
         if let Some(opacity) = preferences.window_opacity_percent {
             state.set_window_opacity_percent(opacity);
         }
+        state.view.next_prompt_enabled = preferences.next_prompt_enabled.unwrap_or(true);
         let mut loaded_agent_activity_records = None;
         if let Some(session_id) = args.session_id.or_else(|| state.selected_session_id()) {
             let detail = load_session_detail(&app, session_id).await?;
@@ -1711,6 +1714,7 @@ impl DesktopController {
             update_preparation: None,
             update_preparation_generation: 0,
             prompt_review_workers: Vec::new(),
+            next_prompt: CancellationToken::new(),
             pending_root_submission: None,
             edit_image_drafts: HashMap::new(),
             composer_commit_generation: 0,
@@ -2528,6 +2532,7 @@ impl DesktopController {
             return false;
         };
         self.next_enhance_request_id = next_request_id;
+        self.next_prompt.cancel();
         let target = DraftRequestTarget {
             workspace_root: self.app.workspace.root.clone(),
             session_id: self.state.app_state.current_session_id,
@@ -3576,6 +3581,7 @@ impl DesktopController {
         if self.update_preparation.is_some() {
             return Ok(None);
         }
+        self.next_prompt.cancel();
         self.update_preparation_generation += 1;
         let generation = self.update_preparation_generation;
         self.update_preparation = Some((generation, Default::default()));
@@ -3654,6 +3660,7 @@ impl DesktopController {
         // Presence is the admission fence; the receipt below owns the outcome.
         self.exit_drain = Some(DesktopExitDrain::Completed(Ok(())));
         self.state.cancel_prompt_review();
+        self.next_prompt.cancel();
         for run in self.side_chat_runs.values_mut() {
             run.phase = "停止を要求しました".to_string();
             run.cancel.cancel();
@@ -3739,6 +3746,40 @@ impl DesktopController {
     pub(crate) fn set_window_opacity_percent(&mut self, percent: i32) {
         self.state.set_window_opacity_percent(percent);
         self.persist_preferences();
+    }
+
+    pub(crate) fn set_next_prompt_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        let mut candidate = self.preferences.clone();
+        candidate.next_prompt_enabled = Some(enabled);
+        if self.persist_preferences_to_disk {
+            candidate.save()?;
+        }
+        self.preferences = candidate;
+        self.state.view.next_prompt_enabled = enabled;
+        if !enabled {
+            self.next_prompt.cancel();
+        }
+        Ok(())
+    }
+
+    /// Cancels any earlier suggestion and returns the token for a new one.
+    pub(super) fn replace_next_prompt_token(&mut self) -> CancellationToken {
+        self.next_prompt.cancel();
+        self.next_prompt = CancellationToken::new();
+        self.next_prompt.clone()
+    }
+
+    /// Exit waits for these workers, so each one must end when its request is cancelled.
+    pub(super) fn track_background_worker(&mut self, worker: std::thread::JoinHandle<()>) {
+        self.prompt_review_workers
+            .retain(|worker| !worker.is_finished());
+        self.prompt_review_workers.push(worker);
+    }
+
+    pub(super) fn main_or_side_run_active(&self) -> bool {
+        self.run_lifecycle.root_is_active()
+            || self.current_agent_tree_active()
+            || !self.side_chat_runs.is_empty()
     }
 
     fn advance_composer_commit_generation(&mut self) {
@@ -4847,6 +4888,7 @@ impl DesktopController {
 impl Drop for DesktopController {
     fn drop(&mut self) {
         self.state.cancel_prompt_review();
+        self.next_prompt.cancel();
         for run in self.side_chat_runs.values() {
             run.cancel.cancel();
         }

@@ -435,6 +435,7 @@ impl DesktopController {
         };
         let run_control = RunControl::new();
         let cancel = run_control.token();
+        self.next_prompt.cancel();
         let hub_route = self
             .state
             .hub_connection

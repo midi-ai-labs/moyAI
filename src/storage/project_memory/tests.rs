@@ -53,6 +53,28 @@ fn fixture() -> Fixture {
         p,
     }
 }
+#[cfg(feature = "tauri-desktop")]
+#[test]
+fn memory_starts_on_and_an_explicit_off_survives_the_next_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = camino::Utf8PathBuf::from_path_buf(tmp.path().join("data")).unwrap();
+    let store = SqliteStore::open(&StoragePaths {
+        database_path: data.join("moyai.sqlite3"),
+        truncation_dir: data.join("truncation"),
+        data_dir: data,
+    })
+    .unwrap();
+    store.migrate().unwrap();
+    let memory = Memory::new(&StoreBundle::new(store));
+    memory.enable_on_first_use().unwrap();
+    let first = memory.generation().unwrap();
+    assert!(first.is_some());
+    memory.enable_on_first_use().unwrap();
+    assert_eq!(memory.generation().unwrap(), first);
+    memory.set_enabled(first, false).unwrap();
+    memory.enable_on_first_use().unwrap();
+    assert!(memory.generation().unwrap().is_none());
+}
 fn project(memory: &Memory) -> ProjectId {
     let p = ProjectId::new();
     memory.change(|db|{
@@ -656,4 +678,24 @@ fn pending_reference_does_not_reveal_later_messages_in_the_same_source_chat() {
     assert!(resumed.index.contains("Output convention"));
     assert!(!resumed.index.contains("Later decision"));
     assert!(!resumed.index.contains(&source.session.to_string()));
+}
+
+#[test]
+fn recent_dialogue_keeps_the_newest_exchanges_and_needs_a_finished_answer() {
+    let Fixture { memory: m, p, _tmp } = fixture();
+    let s = session(&m, p);
+    assert!(recent_dialogue(&m.store, s, 3).unwrap().is_empty());
+    say(&m, s, "one", "first");
+    say(&m, s, "two", "second");
+    let texts = |lines| {
+        recent_dialogue(&m.store, s, lines)
+            .unwrap()
+            .into_iter()
+            .map(|(user, text)| format!("{user}:{text}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(3), ["false:first", "true:two", "false:second"]);
+    assert_eq!(texts(9).len(), 4);
+    say(&m, s, "three", "");
+    assert!(texts(3).is_empty());
 }

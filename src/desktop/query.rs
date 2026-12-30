@@ -373,6 +373,8 @@ struct TurnTranscriptGroup {
     user_history_item_id: Option<crate::protocol::HistoryItemId>,
     assistant_bodies: Vec<String>,
     assistant_history_item_ids: Vec<Option<crate::protocol::HistoryItemId>>,
+    /// Answers which were complete before formal verification asked for a supplement.
+    completed_answer_indices: Vec<usize>,
     tool_rows: Vec<(crate::session::ToolCallId, String)>,
     file_change_items: Vec<crate::protocol::TurnItem>,
     system_rows: Vec<DesktopTranscriptRow>,
@@ -571,6 +573,13 @@ pub(super) fn transcript_rows_from_turn_items_with_context_and_elapsed_and_roots
                     message.clone(),
                     Vec::new(),
                 ));
+            }
+            crate::protocol::TurnItemPayload::DurableFeedback { feedback }
+                if feedback.is_verification_follow_up() =>
+            {
+                if let Some(index) = current.assistant_bodies.len().checked_sub(1) {
+                    current.completed_answer_indices.push(index);
+                }
             }
             crate::protocol::TurnItemPayload::DurableFeedback { feedback } => {
                 current.system_rows.push(desktop_transcript_row(
@@ -785,6 +794,7 @@ fn flush_turn_transcript_group(
     group.user_history_item_id = None;
     group.assistant_bodies.clear();
     group.assistant_history_item_ids.clear();
+    group.completed_answer_indices.clear();
     group.tool_rows.clear();
     group.file_change_items.clear();
     group.terminal_outcome = None;
@@ -861,25 +871,28 @@ fn turn_group_has_work_summary(group: &TurnTranscriptGroup) -> bool {
 fn primary_assistant_messages_for_turn_group(
     group: &TurnTranscriptGroup,
 ) -> Vec<(String, Option<crate::protocol::HistoryItemId>)> {
-    let bodies = group
+    let keep_all = !turn_group_has_work_summary(group);
+    let last = last_answer_index(group);
+    group
         .assistant_bodies
         .iter()
         .zip(&group.assistant_history_item_ids)
-        .filter_map(|(body, source_item_id)| {
-            let body = body.trim();
-            (!body.is_empty()).then_some((body, *source_item_id))
+        .enumerate()
+        .filter(|(index, (body, _))| {
+            !body.trim().is_empty()
+                && (keep_all
+                    || Some(*index) == last
+                    || group.completed_answer_indices.contains(index))
         })
-        .collect::<Vec<_>>();
-    if bodies.len() <= 1 || !turn_group_has_work_summary(group) {
-        return bodies
-            .into_iter()
-            .map(|(body, source_item_id)| (body.to_string(), source_item_id))
-            .collect();
-    }
-    bodies
-        .last()
-        .map(|(body, source_item_id)| vec![(body.to_string(), *source_item_id)])
-        .unwrap_or_default()
+        .map(|(_, (body, source_item_id))| (body.trim().to_string(), *source_item_id))
+        .collect()
+}
+
+fn last_answer_index(group: &TurnTranscriptGroup) -> Option<usize> {
+    group
+        .assistant_bodies
+        .iter()
+        .rposition(|body| !body.trim().is_empty())
 }
 
 fn turn_work_summary_body(
@@ -911,20 +924,18 @@ fn turn_work_history_text(group: &TurnTranscriptGroup) -> String {
 }
 
 fn folded_intermediate_assistant_history_rows(group: &TurnTranscriptGroup) -> Vec<String> {
-    let bodies = group
+    let last = last_answer_index(group);
+    group
         .assistant_bodies
         .iter()
-        .map(|body| body.trim())
-        .filter(|body| !body.is_empty())
-        .collect::<Vec<_>>();
-    if bodies.len() <= 1 {
-        return Vec::new();
-    }
-    bodies
-        .iter()
-        .take(bodies.len().saturating_sub(1))
+        .enumerate()
+        .filter(|(index, body)| {
+            !body.trim().is_empty()
+                && Some(*index) != last
+                && !group.completed_answer_indices.contains(index)
+        })
         .take(6)
-        .map(|body| format!("  - {}", single_line_preview(body, 160)))
+        .map(|(_, body)| format!("  - {}", single_line_preview(body.trim(), 160)))
         .collect()
 }
 
@@ -1145,6 +1156,8 @@ fn transcript_rows_with_context(
     session: Option<&SessionRecord>,
     file_changes: &[DesktopFileChangeRow],
 ) -> Vec<DesktopTranscriptRow> {
+    let follow_up = crate::session::DurableRuntimeFeedback::verification_follow_up();
+    let mut completed_answers = std::collections::HashSet::new();
     let base_rows = if state.transcript_entries.is_empty() {
         vec![desktop_transcript_row(
             DesktopTranscriptRowKind::EmptyPlaceholder,
@@ -1155,24 +1168,33 @@ fn transcript_rows_with_context(
             Vec::new(),
         )]
     } else {
-        state
-            .transcript_entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                let row_kind = transcript_row_kind_from_entry(entry.kind);
-                if is_internal_transcript_projection(row_kind, &entry.title) {
-                    return None;
+        let mut base_rows: Vec<DesktopTranscriptRow> = Vec::new();
+        for (index, entry) in state.transcript_entries.iter().enumerate() {
+            let row_kind = transcript_row_kind_from_entry(entry.kind);
+            if row_kind == DesktopTranscriptRowKind::System
+                && entry.body == follow_up.public_message
+                && entry.title == follow_up.public_title()
+            {
+                if let Some(answer) = base_rows
+                    .iter()
+                    .rposition(|row| row.row_kind == DesktopTranscriptRowKind::Assistant)
+                {
+                    completed_answers.insert(answer);
                 }
-                Some(desktop_transcript_row(
-                    row_kind,
-                    format!("{:02}", index + 1),
-                    entry_heading(entry.kind, &entry.title),
-                    transcript_entry_display_body(entry).trim().to_string(),
-                    Vec::new(),
-                ))
-            })
-            .collect::<Vec<_>>()
+                continue;
+            }
+            if is_internal_transcript_projection(row_kind, &entry.title) {
+                continue;
+            }
+            base_rows.push(desktop_transcript_row(
+                row_kind,
+                format!("{:02}", index + 1),
+                entry_heading(entry.kind, &entry.title),
+                transcript_entry_display_body(entry).trim().to_string(),
+                Vec::new(),
+            ));
+        }
+        base_rows
     };
 
     let terminal = state.run_status.is_terminal()
@@ -1187,6 +1209,7 @@ fn transcript_rows_with_context(
     let work_summary = work_summary_row(state, file_changes);
     let mut rows = fold_intermediate_assistant_rows(
         base_rows,
+        &completed_answers,
         state,
         file_changes,
         work_summary.is_some(),
@@ -1211,6 +1234,7 @@ fn transcript_rows_with_context(
 
 fn fold_intermediate_assistant_rows(
     rows: Vec<DesktopTranscriptRow>,
+    completed_answers: &std::collections::HashSet<usize>,
     state: &AppState,
     file_changes: &[DesktopFileChangeRow],
     has_work_summary: bool,
@@ -1226,7 +1250,7 @@ fn fold_intermediate_assistant_rows(
     }
     let mut folded = Vec::with_capacity(rows.len());
     let mut retained_assistant_for_turn = false;
-    for row in rows.into_iter().rev() {
+    for (index, row) in rows.into_iter().enumerate().rev() {
         if row.row_kind == DesktopTranscriptRowKind::User {
             retained_assistant_for_turn = false;
             folded.push(row);
@@ -1236,7 +1260,7 @@ fn fold_intermediate_assistant_rows(
             if row.body.trim().is_empty() {
                 continue;
             }
-            if retained_assistant_for_turn {
+            if retained_assistant_for_turn && !completed_answers.contains(&index) {
                 continue;
             }
             retained_assistant_for_turn = true;
@@ -4362,6 +4386,63 @@ mod tests {
                 .iter()
                 .any(|row| row.body.contains("まず tests/workflow.contract"))
         );
+    }
+
+    #[test]
+    fn formal_verification_follow_up_keeps_the_report_and_the_short_reply() {
+        let session = session_record(ProjectId::new(), "verified report");
+        let turn_id = crate::protocol::TurnId::new();
+        let feedback = |feedback| TurnItemPayload::DurableFeedback { feedback };
+        let say = |text: &str| TurnItemPayload::AgentMessage { text: text.into() };
+        let marker = crate::session::DurableRuntimeFeedback::verification_follow_up();
+        let note = marker.public_message.clone();
+        let items = [
+            TurnItemPayload::UserMessage {
+                text: "計画を点検してください。".into(),
+            },
+            say("資料を読みます。"),
+            say("報告：在庫の下限が抜けています。"),
+            feedback(marker),
+            say("追加の確認をします。"),
+            say("報告のとおりです。"),
+            TurnItemPayload::Terminal {
+                outcome: crate::protocol::TurnTerminalOutcome::Completed,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, payload)| TurnItem {
+            id: crate::protocol::TurnItemId::new(),
+            session_id: session.id,
+            turn_id,
+            source_item_id: Some(crate::protocol::HistoryItemId::new()),
+            sequence_no: index as i64 + 1,
+            payload,
+        })
+        .collect::<Vec<_>>();
+        let answers = |rows: &[DesktopTranscriptRow]| {
+            rows.iter()
+                .filter(|row| row.row_kind == DesktopTranscriptRowKind::Assistant)
+                .map(|row| row.body.clone())
+                .collect::<Vec<_>>()
+        };
+        let expected = ["報告：在庫の下限が抜けています。", "報告のとおりです。"];
+
+        let stored = transcript_rows_from_turn_items_with_context(&session, &items);
+        assert_eq!(answers(&stored), expected);
+        let summary = stored
+            .iter()
+            .find(|row| row.row_kind == DesktopTranscriptRowKind::WorkSummaryCompleted)
+            .unwrap();
+        assert!(summary.body.contains("資料を読みます。"));
+        assert!(!summary.body.contains("在庫の下限"));
+        assert!(!stored.iter().any(|row| row.body == note));
+
+        let mut state = AppState::default();
+        state.run_status = RunStatus::Completed;
+        state.last_summary = Some(completed_run_summary_fixture(session.id, 0, 0));
+        state.transcript_entries = crate::tui::state::transcript_entries_from_turn_items(&items);
+        assert_eq!(answers(&transcript_rows(&state)), expected);
     }
 
     #[test]

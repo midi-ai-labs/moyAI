@@ -4068,3 +4068,87 @@ async fn review_catalog_edit_then_first_approval_or_child() {
         ));
     }
 }
+
+#[tokio::test]
+async fn an_optional_suggestion_neither_queues_nor_blocks_the_next_main_turn() {
+    let server = Server::start(60_000).await;
+    let temp = tempfile::tempdir().unwrap();
+    let service = HubConnection::new(store(&temp));
+    let connected = connect_service(&service, &server).await;
+    let reviewed = save(&service, &connected, HubReviewContext::Main, "deep")
+        .await
+        .unwrap();
+    enable(&service, reviewed, HubReviewContext::Main).await;
+
+    // A busy Hub is for people who are waiting. The suggestion gives up at once.
+    let route = service
+        .begin_suggestion(CancellationToken::new())
+        .unwrap()
+        .unwrap();
+    let error = route
+        .client()
+        .stream_chat(
+            route_request(),
+            CancellationToken::new(),
+            &mut Output::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::error::LlmError::Hub(HubError::RouteBusy)
+    ));
+    route.finish().await;
+    let prepares = server.state.prepares.lock().unwrap().len();
+    assert_eq!(prepares, 1);
+
+    *server.state.prepare_response.lock().unwrap() = grant(&server, "deep");
+    let cancel = CancellationToken::new();
+    let suggestion = service.begin_suggestion(cancel.clone()).unwrap().unwrap();
+    let main = service
+        .begin_turn(HubReviewContext::Main, CancellationToken::new())
+        .unwrap()
+        .unwrap();
+    assert!(cancel.is_cancelled());
+    assert!(matches!(
+        service.begin_suggestion(CancellationToken::new()),
+        Err(HubError::RouteBusy)
+    ));
+    let client = main.client();
+    let mut output = Output::default();
+    let run = client.stream_chat(route_request(), CancellationToken::new(), &mut output);
+    let close = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The Hub would reject this turn while it still holds the suggestion.
+        assert_eq!(server.state.prepares.lock().unwrap().len(), prepares);
+        suggestion.finish().await;
+    };
+    let (result, ()) = tokio::join!(run, close);
+    result.unwrap();
+    assert!(service.projection_now().active_main.is_some());
+    main.finish().await;
+
+    // An aborted worker must not leave the user's turn waiting.
+    let suggestion = service
+        .begin_suggestion(CancellationToken::new())
+        .unwrap()
+        .unwrap();
+    let main = service
+        .begin_turn(HubReviewContext::Main, CancellationToken::new())
+        .unwrap()
+        .unwrap();
+    drop(suggestion);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        main.client().stream_chat(
+            route_request(),
+            CancellationToken::new(),
+            &mut Output::default(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    main.finish().await;
+    service.shutdown().await;
+}
