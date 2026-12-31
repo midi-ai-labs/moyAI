@@ -12,7 +12,7 @@ async function observeEntryControls(d) {
   value.entryShell=await d.cdp.evaluate(`(()=>{
     const disabled=e=>e.disabled||e.getAttribute('aria-disabled')==='true';
     return {title:document.querySelector('.topbar h1')?.textContent.trim(),
-      access:Array.from(document.querySelectorAll('.topbar [data-session-settings-trigger="access"],.topbar button[data-action="toggle-access"]')).map(e=>({label:e.textContent.trim(),disabled:disabled(e)})),
+      access:Array.from(document.querySelectorAll('.composer [data-session-settings-trigger="access"],.composer button[data-action="toggle-access"]')).map(e=>({label:e.textContent.trim(),disabled:disabled(e)})),
       archive:Array.from(document.querySelectorAll('aside.sidebar button[data-action="toggle-session-archived-search"]')).map(e=>({selected:e.classList.contains('selected'),disabled:disabled(e)})),
       project:Array.from(document.querySelectorAll('.topbar .chips > button[data-action="open-workspace-folder"],.topbar .chips > button[data-action="create-project-from-picker"]')).map(e=>({label:e.textContent.trim(),path:e.title})),
       emptyHeading:document.querySelector('.empty-thread h2')?.textContent.trim()??null};
@@ -30,7 +30,7 @@ export function entryDomFailures(value, step={}) {
   }
   if(step.archived!==undefined&&(shell?.archive?.length!==1||shell.archive[0].selected!==step.archived||shell.archive[0].disabled))failures.push('archive-dom');
   if(step.quick===true&&(shell?.project?.length!==1||shell.project[0].label!=='プロジェクトなし'
-    ||shell.project[0].path!==p?.workspace_path||shell.emptyHeading!=='何に取り組みますか？'))failures.push('quick-chat-dom');
+    ||shell.project[0].path!==p?.workspace_path||shell.emptyHeading!=='何を進めますか？'))failures.push('quick-chat-dom');
   return failures;
 }
 export const SHORTCUT_ENTRY_STEPS=Object.freeze([

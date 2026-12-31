@@ -97,7 +97,7 @@
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
-| R01 | `send` | 空 / 空白 / 日本語draft、Idle / Running / finalizing | 通常ボタンとCtrl+Enterで送信。IME中・連打も§4で確認 | 有効なdraftを一度だけ正しいsessionへ送信。青系活動表示と実行中文言。空・未準備は送らず説明がある |
+| R01 | `send` | 空 / 空白 / 日本語draft、Idle / Running / finalizing | 通常ボタンとCtrl+Enterで送信。IME中・連打も§4で確認 | 有効なdraftを一度だけ正しいsessionへ送信。回る印と実行中文言。空・未準備は送らず説明がある |
 | R02 | `cancel-run` | Running / 承認待ち / 停止処理中 / Idle | 停止を押し、受付→停止完了→次入力可能を観測 | 対象Mainを停止し、停止要求と完了を区別。無関係なSide / peerを止めない |
 | R03 | `enhance-prompt` | 有効draft / 空 / 実行中 | 依頼を整えるを選び、途中とレビュー画面を見る | 元draftを保持し改善案を表示。準備だけで本タスクを送信しない。不可理由と処理中表示が読める |
 | R04 | `review-uncommitted` | 試験Git差分あり / なし / Gitでないfolder | 未コミット差分レビューを選ぶ | 選択workspaceの差分に対する依頼になる。差分なし等を説明し、別projectの差分を使わない |
@@ -106,7 +106,11 @@
 | R07 | `send-review-raw` | review ready | 別caseで「元の依頼文」を選択 | 元の依頼を一度だけ送信し、改善案を誤送信しない |
 | R08 | `cancel-review` | 生成中 / review ready、draftあり | キャンセルして元画面へ戻る | 元draftを保持して本実行0。遅延した改善案が後から画面を奪わない |
 | R09 | `dismiss-ui-error` | recoverable error / 再試行後 | 詳細を開いて読み、閉じるを押す | 通知だけが消え、draft / ownerは保持。失敗を成功表示へ変えず、再試行手段が使える |
-| R10 | `formal-verification` `enable-verification` | このPCの新規チャット、入力中 / ONの会話 | スイッチの確認を取り消し、再度開いてONにする。同じ会話で押し、新しいチャットを開く | 取消時はOFF。確定時はつまみとONの表示が変わり、どちらも下書きを保つ。会話中はOFFへ戻せない理由が分かり、新しい会話はOFFで始まる |
+| R10 | `formal-verification` `enable-verification` | このPCの新規チャット、入力中 / ONの会話 | スイッチの確認を取り消し、再度開いてONにする。同じ会話で押し、新しいチャットを開く | 取消時はOFF。確定時はつまみが右へ動き、どちらも下書きを保つ。会話中はOFFへ戻せない理由が分かり、新しい会話はOFFで始まる |
+| R11 | `toggle-token-meter` | 会話の記録あり / 新規チャット | 入力欄の割合を押し、Escape・外側のクリックでも閉じる | コンテキストの内訳と、このチャットの累計が開く。閉じても下書きを保つ。記録がないときは「—」と理由が出る |
+| R12 | `project-memory` | ローカルのプロジェクトあり | プロジェクトの行のメモリを選び、内容を見て閉じる | 選んだプロジェクトのメモリだけが開く。閉じると元の画面へ戻り、下書きを保つ |
+| R13 | `memory-settings` | 設定を開いた状態 | 「メモリの設定」を選び、内容を見て閉じる | メモリの設定が開く。閉じると設定へ戻り、未保存の入力を保つ |
+| R14 | `toggle-next-prompt` | 設定を開いた状態、オン / オフ | 「次の依頼の候補を出す」を切り替え、仕事を一つ終える | オンのときだけ、空の入力欄に候補が出る。オフではAIへの追加の問い合わせをしない |
 
 自動補助: `shell.formal-verification`
 
@@ -132,7 +136,7 @@
 | C14 | `confirm-settings-discard-close` | Global dirtyの閉じる確認 | 破棄して閉じるを選び再表示 | 未保存だけを捨て、ファイル・一時effective値は保存済みのまま |
 | C15 | `load-provider-models` | URL A / B、有効 / 空 / 失敗 / loading | A(oMLX)読込→B(LM Studio)へ入力変更→読込。遅いA応答も用意 | Bの候補だけを表示。Aのmodelを候補として残さず、loading / 0件 / errorを区別。入力・dropdown focusを保持 |
 | C16 | `select-provider-model` | catalog候補あり / なし | 各候補を選択し適用前の値を見る | 選んだIDをdraftへ反映。未適用のまま本実行先を変えず、候補0件で旧モデルを偽表示しない |
-| C17 | `apply-provider-session` | 完全なProvider draft / 不正 | 「設定ファイルに保存せず適用」を選び、再起動前後を比較 | 今のUI sessionへ適用。global fileを保存しないことが文言と再起動結果で一致 |
+| C17 | `apply-provider-session` | 完全なProvider draft / 不正 | 「保存せず適用」を選び、再起動前後を比較 | 今のUI sessionへ適用。global fileを保存しないことが文言と再起動結果で一致 |
 | C18 | `save-provider-global` | Provider draft有効 / 保存不可 | 設定ファイルへ保存→再表示→正常再起動 | 選んだURL/profile/modelを永続復元。保存失敗で成功表示せず修正できる |
 | C19 | `apply-session-config` | Global draft有効 / 不正 / pending | 複数分類を編集しUI sessionに適用 | 全設定を一貫して一時適用。global保存とは区別し、不正値の一部だけ適用しない |
 | C20 | `save-global-config` | Global draft有効 / 不正 / pending | 保存し他画面→戻る→再起動 | ファイル保存・effective・表示が一致。二度押し競合なし。エラーはdraftを保持 |

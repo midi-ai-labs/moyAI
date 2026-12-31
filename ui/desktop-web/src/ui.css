@@ -1,0 +1,1678 @@
+/*
+ * The look (docs/design/ui-visual-design.md): colours for light and dark, and the shared parts
+ * inside .ui. styles.css keeps the older layout rules and takes its colours from here.
+ */
+:root {
+  --ui-bg: #ffffff;
+  --ui-card: #ffffff;
+  --ui-soft: #f4f4f4;
+  --ui-text: #171717;
+  --ui-muted: #5c5c5c;
+  --ui-line: #e2e2e2;
+  --ui-main: #1a1a1a;
+  --ui-main-hover: #3a3a3a;
+  --ui-on-main: #ffffff;
+  --ui-focus: #737373;
+  --ui-danger: #c0261c;
+  --ui-ok: #15803d;
+  --ui-shadow: 0 16px 48px rgba(0, 0, 0, 0.18);
+  /* What fills the context; the only place where kinds are told apart by colour. */
+  --token-part-1: #f47230;
+  --token-part-2: #00b894;
+  --token-part-3: #f2a600;
+  --token-part-4: #ee7fac;
+  --token-part-5: #008a17;
+  --token-part-6: #6a4ce2;
+  --token-other: #8c8c8c;
+  --token-free: var(--ui-line);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ui-bg: #161616;
+    --ui-card: #1e1e1e;
+    --ui-soft: #2a2a2a;
+    --ui-text: #f3f3f3;
+    --ui-muted: #b0b0b0;
+    --ui-line: #363636;
+    --ui-main: #ededed;
+    --ui-main-hover: #cfcfcf;
+    --ui-on-main: #171717;
+    --ui-focus: #a3a3a3;
+    --ui-danger: #ff8a80;
+    --ui-ok: #4ade80;
+    --ui-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+    --token-part-1: #e76624;
+    --token-part-2: #00a888;
+    --token-part-3: #d28e05;
+    --token-part-4: #e24d8b;
+    --token-part-5: #0aac23;
+    --token-part-6: #9887ef;
+    --token-other: #9c9c9c;
+  }
+}
+
+.ui {
+  accent-color: var(--ui-main);
+  color: var(--ui-text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.ui :focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.ui [hidden] {
+  display: none !important;
+}
+
+/* Buttons. One .main button per screen. */
+.ui .ui-button,
+.ui.settings-modal button,
+.ui.project-memory button,
+.ui.deferred button,
+.ui.confirmation .modal-actions button,
+.ui :is(.decision-actions, .shared-approval-decisions, .shared-approval-notice) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background: var(--ui-card);
+  color: var(--ui-text);
+  font-weight: 600;
+}
+
+.ui .ui-button:hover:not(:disabled),
+.ui .ui-button:active:not(:disabled),
+.ui.settings-modal button:hover:not(:disabled),
+.ui.settings-modal button:active:not(:disabled),
+.ui.project-memory button:hover:not(:disabled),
+.ui.deferred button:hover:not(:disabled),
+.ui.confirmation .modal-actions button:hover:not(:disabled),
+.ui :is(.decision-actions, .shared-approval-decisions, .shared-approval-notice) button:hover:not(:disabled) {
+  background: var(--ui-soft);
+}
+
+.ui .ui-button.main,
+.ui.settings-modal button.main,
+.ui.settings-modal button.setup-primary-action,
+.ui.project-memory button[data-memory="save"],
+.ui.confirmation .modal-actions button.main,
+.ui .decision-actions button[data-action="approve-permission"],
+.ui .shared-approval-decisions button:is([data-action="shared-approve"], [data-action="shared-reconfirm-approval"]),
+.ui.permission-card:has(textarea:not(:placeholder-shown)) button[data-action="comment-permission"] {
+  border-color: transparent;
+  background: var(--ui-main);
+  color: var(--ui-on-main);
+}
+
+.ui .ui-button.main:hover:not(:disabled),
+.ui .ui-button.main:active:not(:disabled),
+.ui.settings-modal button.main:hover:not(:disabled),
+.ui.settings-modal button.setup-primary-action:hover:not(:disabled),
+.ui.project-memory button[data-memory="save"]:hover:not(:disabled),
+.ui.confirmation .modal-actions button.main:hover:not(:disabled),
+.ui .decision-actions button[data-action="approve-permission"]:hover:not(:disabled),
+.ui .shared-approval-decisions button:is([data-action="shared-approve"], [data-action="shared-reconfirm-approval"]):hover:not(:disabled),
+.ui.permission-card:has(textarea:not(:placeholder-shown)) button[data-action="comment-permission"]:hover:not(:disabled) {
+  background: var(--ui-main-hover);
+}
+
+.ui .ui-button.icon,
+.ui.settings-modal button.ui-button.icon {
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ui-muted);
+}
+
+.ui button .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* A window opened over the app. */
+.modal.ui {
+  padding: 20px 24px 24px;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  background: var(--ui-card);
+  box-shadow: var(--ui-shadow);
+}
+
+.modal.ui:focus {
+  outline: 0;
+}
+
+.modal.ui h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.modal.ui .modal-header {
+  margin-right: -8px;
+}
+
+.modal.ui .modal-actions {
+  margin-top: 24px;
+}
+
+/* Name and value pairs. */
+.ui .ui-facts {
+  margin: 0;
+}
+
+.ui .ui-facts > div {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--ui-line);
+}
+
+.ui .ui-facts > div:last-child {
+  border-bottom: 1px solid var(--ui-line);
+}
+
+.ui .ui-facts dt {
+  color: var(--ui-muted);
+}
+
+.ui .ui-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* About */
+.modal.about-modal {
+  width: min(420px, calc(100vw - 44px));
+}
+
+.about-brand {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 0 24px;
+}
+
+.about-brand svg {
+  width: 72px;
+  flex: none;
+}
+
+.about-brand strong {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.about-copyright {
+  margin: 14px 0 0;
+  color: var(--ui-muted);
+  font-size: 12.5px;
+}
+
+/* Text fields, lists and switches. */
+.ui :is(input:not([type="checkbox"], [type="range"]), select, textarea) {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 11px;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background-color: var(--ui-bg);
+  color: var(--ui-text);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.ui :is(input, select, textarea)::placeholder {
+  color: var(--ui-muted);
+}
+
+.ui :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 1px;
+}
+
+.ui :is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--ui-danger);
+}
+
+.ui input[readonly] {
+  background-color: var(--ui-soft);
+}
+
+.ui select {
+  appearance: none;
+  padding-right: 32px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--ui-muted) 50%),
+    linear-gradient(135deg, var(--ui-muted) 50%, transparent 50%);
+  background-position: right 16px center, right 11px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.ui .toggle-ui,
+.ui .ui-check input {
+  position: relative;
+  flex: none;
+  width: 36px;
+  min-width: 36px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ui-text) 26%, var(--ui-card));
+  transition: background 120ms ease;
+}
+
+.ui .ui-check input {
+  appearance: none;
+  cursor: pointer;
+}
+
+.ui .toggle-ui::after,
+.ui .ui-check input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ui-card);
+  transition: transform 120ms ease;
+}
+
+.ui :is(input:checked + .toggle-ui, [aria-checked="true"] > .toggle-ui),
+.ui .ui-check input:checked {
+  background: var(--ui-main);
+}
+
+.ui :is(input:checked + .toggle-ui, [aria-checked="true"] > .toggle-ui)::after,
+.ui .ui-check input:checked::after {
+  transform: translateX(16px);
+}
+
+.ui .ui-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 8px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ui button.ui-switch-row,
+.ui.settings-modal button.ui-switch-row,
+.ui.project-memory button.ui-switch-row {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.ui button.ui-switch-row > span:first-child {
+  flex: 1;
+}
+
+.ui button.ui-switch-row > strong {
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.ui .validation {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background: var(--ui-card);
+  color: var(--ui-text);
+  font-size: 13px;
+}
+
+.ui .validation.error {
+  border-color: var(--ui-danger);
+  color: var(--ui-danger);
+}
+
+/* Settings fill the window under the title bar: categories on the left, one column of rows. */
+.modal.ui.settings-modal {
+  padding: 0;
+}
+
+.modal.ui.settings-modal:not(.session-settings-modal, .hub-modal, .mcp-history-modal) {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--ui-bg);
+  box-shadow: none;
+}
+
+.ui :is(.settings-content, .settings-nav)::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--ui-text) 28%, transparent);
+}
+
+.ui .settings-header {
+  align-items: center;
+  padding: 12px 20px;
+  border-color: var(--ui-line);
+  background: none;
+}
+
+.ui .settings-header h2 {
+  font-size: 15px;
+}
+
+.ui .settings-header p {
+  margin-top: 0;
+  font-size: 12.5px;
+}
+
+.ui .settings-header-actions {
+  flex: none;
+  flex-wrap: nowrap;
+}
+
+.ui .dirty-badge {
+  padding: 1px 10px;
+  border-color: var(--ui-line);
+  background: var(--ui-soft);
+  color: var(--ui-text);
+  font-size: 12px;
+}
+
+/* Correct input needs no message; it stays available to screen readers. */
+.ui #settings-validation {
+  margin: 12px 20px 0;
+}
+
+.ui #settings-validation.ok {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+}
+
+.ui .settings-layout {
+  grid-template-columns: 248px minmax(0, 1fr);
+}
+
+.ui .settings-nav {
+  gap: 2px;
+  padding: 12px;
+  border-color: var(--ui-line);
+  background: color-mix(in srgb, var(--ui-text) 2%, var(--ui-bg));
+}
+
+.ui .settings-nav a,
+.ui.settings-modal .settings-nav button {
+  justify-content: flex-start;
+  min-height: 34px;
+  margin: 0;
+  padding: 6px 10px;
+  border-color: transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--ui-text);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.ui .settings-nav a.settings-nav-subitem {
+  padding-left: 24px;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.ui .settings-nav a:is(:hover, :focus-visible),
+.ui.settings-modal .settings-nav button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-text) 5%, transparent);
+  color: var(--ui-text);
+}
+
+.ui .settings-nav a[aria-current] {
+  background: color-mix(in srgb, var(--ui-text) 9%, transparent);
+  color: var(--ui-text);
+  font-weight: 600;
+}
+
+.ui .settings-nav-group,
+.ui .settings-nav-group:first-child {
+  margin: 18px 10px 4px;
+  color: var(--ui-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.ui .settings-nav .settings-back + .settings-nav-group {
+  margin-top: 12px;
+}
+
+.ui.settings-modal .settings-nav a + button {
+  margin-top: 18px;
+}
+
+.ui .settings-content {
+  padding: 8px 24px 64px;
+  scroll-behavior: auto;
+}
+
+.ui .settings-section {
+  gap: 12px;
+  width: min(760px, 100%);
+  margin: 0 auto;
+  padding: 24px 0 16px;
+  border: 0;
+  scroll-margin-top: 0;
+}
+
+.ui .settings-section h3 {
+  color: var(--ui-text);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.ui .settings-section h4 {
+  color: var(--ui-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ui .settings-section p,
+.ui .hub-help,
+.ui .session-settings-group p {
+  margin: 2px 0 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.ui .settings-section-head {
+  align-items: flex-end;
+  gap: 24px;
+}
+
+.ui.settings-modal .settings-section-head button {
+  flex: none;
+}
+
+.ui .settings-subsection > h4 + p {
+  margin-top: -10px;
+}
+
+.ui .settings-subsection {
+  gap: 12px;
+  padding: 14px 0 0;
+  border: 0;
+}
+
+/* One card of rows: name and explanation on the left, the control on the right. */
+.ui :is(.settings-rows, .settings-grid-two) {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+  background: var(--ui-card);
+}
+
+.ui :is(.settings-field, .settings-toggle-field, .settings-row, .hub-field) {
+  min-width: 0;
+  margin: 0;
+  padding: 13px 16px;
+  box-shadow: 0 -1px 0 var(--ui-line);
+  color: var(--ui-text);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.ui :is(.settings-field, .hub-field) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  align-items: center;
+  gap: 0 24px;
+}
+
+.ui .hub-field {
+  font-weight: 600;
+}
+
+.ui .settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.ui :is(.settings-field, .settings-row) > :is(label, strong),
+.ui .settings-toggle {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ui .settings-field > * {
+  grid-column: 1;
+}
+
+.ui .settings-field > :is(input, select) {
+  grid-column: 2;
+  grid-row: 1 / span 5;
+}
+
+.ui .settings-field > :is(textarea, .ui-switch-row, .settings-field-technical, details) {
+  grid-column: 1 / -1;
+}
+
+/* A name without an explanation stays level with its control. */
+.ui .settings-field:has(> :is(input, select)):not(:has(> :is(small, details):not([hidden], :empty))) > label {
+  grid-row: 1 / span 5;
+}
+
+.ui .settings-field > textarea {
+  margin-top: 10px;
+}
+
+.ui .settings-field:has(> textarea) > .settings-field-help {
+  margin-top: 6px;
+}
+
+.ui .settings-field textarea:is(.settings-json, .settings-raw-value) {
+  font-family: Consolas, "BIZ UDGothic", monospace;
+  font-size: 13px;
+}
+
+.ui .settings-toggle-field {
+  display: block;
+}
+
+.ui .settings-toggle {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-text);
+  cursor: pointer;
+}
+
+.ui .settings-toggle:has(input:focus-visible) {
+  outline: 0;
+}
+
+.ui .settings-toggle input:focus-visible + .toggle-ui {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.ui :is(.settings-field-help, .side-chat-model-catalog-status, .settings-toggle-field > .settings-field-help) {
+  padding: 0;
+  color: var(--ui-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.ui .settings-field > small:empty {
+  display: none;
+}
+
+.ui .settings-field > small {
+  color: var(--ui-muted);
+  font-size: 12.5px;
+}
+
+.ui .settings-sensitive-status {
+  padding: 0;
+  border: 0;
+}
+
+/* Setting keys and formats appear only while 技術詳細を表示 is on. */
+.ui .settings-field-technical {
+  display: none;
+}
+
+.ui:has(#settings-show-technical:checked) .settings-field-technical {
+  display: block;
+  margin: 8px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-muted);
+  font-family: Consolas, "BIZ UDGothic", monospace;
+  font-size: 12px;
+}
+
+.ui details > summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.ui details > summary:hover {
+  color: var(--ui-text);
+}
+
+.ui .settings-scope-details > p {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ui .side-chat-manual-model label {
+  color: var(--ui-text);
+}
+
+.ui .settings-docling-dependent[aria-disabled="true"] :is(.settings-field, summary) {
+  color: var(--ui-muted);
+}
+
+.ui .settings-disabled-help {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-muted) !important;
+}
+
+.ui :is(.settings-readiness, .settings-readiness.ready, .settings-readiness.unavailable, .settings-readiness.checking, .provider-status) {
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-muted);
+}
+
+.ui :is(.settings-readiness, .provider-status) :is(strong, span, small, p) {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.ui :is(.settings-readiness.unavailable, .provider-status.error) strong {
+  color: var(--ui-danger);
+}
+
+.ui .settings-raw-grid {
+  margin-top: 8px;
+  gap: 0;
+}
+
+.ui .settings-field.raw > label {
+  padding: 0;
+  font-family: Consolas, "BIZ UDGothic", monospace;
+  font-size: 13px;
+}
+
+.ui .settings-field.raw > .settings-field-help {
+  grid-column: 1 / -1;
+}
+
+.ui .env-badge {
+  border-color: var(--ui-line);
+  background: var(--ui-soft);
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* Parts the Hub contributes to settings. */
+.ui .ai-connection {
+  display: grid;
+  gap: 8px;
+}
+
+.ui .hub-connection-actions {
+  margin: 4px 0;
+}
+
+/* Settings of one chat */
+.modal.ui.session-settings-modal {
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  background: var(--ui-card);
+}
+
+.ui .session-settings-content {
+  padding: 4px 20px 20px;
+}
+
+.ui .session-settings-group {
+  gap: 12px;
+  padding: 16px 0 0;
+  border: 0;
+  background: none;
+}
+
+.ui .session-settings-group h3 {
+  color: var(--ui-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ui .session-settings-footer {
+  border-color: var(--ui-line);
+  background: none;
+}
+
+.ui .session-settings-footer .validation {
+  border: 0;
+  padding: 0;
+  background: none;
+}
+
+.ui .session-settings-footer .validation:not(.error) {
+  color: var(--ui-muted);
+}
+
+.ui :is(.session-scope-badge, .inherited-badge, .session-settings-lock) {
+  padding: 1px 10px;
+  border: 1px solid var(--ui-line);
+  background: var(--ui-soft);
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* Project memory */
+.project-memory.ui {
+  width: min(600px, 94vw);
+  max-height: 82vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  color: var(--ui-text);
+  padding: 20px 24px 24px;
+  background: var(--ui-card);
+  box-shadow: var(--ui-shadow);
+}
+
+.project-memory.ui::backdrop {
+  background: rgba(0, 0, 0, 0.54);
+}
+
+.project-memory.ui :is(header, footer) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.project-memory.ui footer {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.project-memory.ui :is(h2, h3) {
+  margin: 0;
+  font-size: 16px;
+}
+
+.project-memory.ui :is(input, textarea) {
+  display: block;
+  margin: 5px 0 12px;
+}
+
+.project-memory.ui :is(small, .memory-notice) {
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.project-memory.ui p {
+  margin: 10px 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.project-memory.ui p.memory-detail {
+  white-space: pre-wrap;
+  color: var(--ui-text);
+  font-size: 14px;
+}
+
+.project-memory.ui section {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+  background: none;
+}
+
+.project-memory.ui .ui-switch-row {
+  margin: 16px 0;
+}
+
+.project-memory.ui button[data-memory="remove"] {
+  color: var(--ui-danger);
+}
+
+/* Approval: what would happen, why it is asked, then the three ways on. */
+.ui.permission-card,
+.ui.deferred {
+  width: min(100%, 780px);
+  margin: 16px auto;
+  overflow-wrap: anywhere;
+}
+
+.ui.permission-card {
+  display: grid;
+  gap: 12px;
+  overflow: hidden;
+  padding: 16px 18px 0;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  background: var(--ui-card);
+}
+
+.ui.permission-card :is(h2, p) {
+  margin: 0;
+}
+
+.ui.permission-card h2,
+.ui.confirmation h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ui.permission-card > h2 + p {
+  margin-top: -8px;
+}
+
+.ui.permission-card > p {
+  color: var(--ui-muted);
+}
+
+.ui.permission-card > label {
+  font-weight: 600;
+}
+
+.ui.permission-card > textarea {
+  min-height: 40px;
+  margin-top: -4px;
+  resize: vertical;
+}
+
+.ui.permission-card > p[role="alert"] {
+  color: var(--ui-danger);
+}
+
+.ui :is(.permission-facts, .confirm-details) {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 18px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.ui :is(.permission-facts, .confirm-details) dt {
+  max-width: 12em;
+  color: var(--ui-muted);
+}
+
+.ui :is(.permission-facts, .confirm-details) dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ui .permission-facts .wide {
+  grid-column: 1 / -1;
+}
+
+.ui :is(.permission-card, .deferred, .confirmation, .ui-note) pre,
+.ui.permission-card pre,
+.ui.deferred pre,
+.ui .confirm-command {
+  max-height: 240px;
+  margin: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background: var(--ui-soft);
+  color: var(--ui-text);
+  font-family: Consolas, "BIZ UDGothic", monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ui.permission-card details .permission-facts {
+  padding-top: 6px;
+}
+
+.ui .ui-note {
+  display: grid;
+  gap: 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.ui .decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px -18px 0;
+  padding: 14px 18px;
+  border-top: 1px solid var(--ui-line);
+  background: var(--ui-soft);
+}
+
+.ui .decision-actions [data-action="abort-permission"] {
+  margin-right: auto;
+}
+
+.ui.deferred {
+  padding: 8px 16px;
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+  background: var(--ui-card);
+}
+
+.ui.deferred article {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--ui-line);
+}
+
+.ui.deferred :is(pre, .permission-facts) {
+  width: 100%;
+}
+
+.ui.deferred article > p {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+/* The same card for work on a Hub project. The operation scrolls; the buttons stay in view. */
+.ui:is(.shared-approval-pending, .shared-approval-record) {
+  width: min(100%, 760px);
+  margin: 0 auto 18px;
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  background: var(--ui-card);
+  overflow-wrap: anywhere;
+}
+
+.ui.shared-approval-pending {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 16px;
+}
+
+.ui.shared-approval-pending > :not(.shared-approval-decisions) {
+  flex: none;
+  margin: 0;
+  padding: 0 18px;
+}
+
+.ui.shared-approval-pending h2 {
+  font-size: 16px;
+  font-weight: 600;
+  scroll-margin-top: 70px;
+}
+
+.ui.shared-approval-pending > p {
+  color: var(--ui-muted);
+}
+
+.ui.shared-approval-pending > .shared-approval-review {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding-block: 10px 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ui .shared-approval-review:focus-visible {
+  outline-offset: -2px;
+}
+
+.ui:is(.shared-approval-pending, .shared-approval-record) p {
+  margin: 8px 0;
+}
+
+.ui .shared-approval-context {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 18px;
+  margin: 0 0 12px;
+}
+
+.ui .shared-approval-context dt {
+  color: var(--ui-muted);
+}
+
+.ui .shared-approval-context dd {
+  margin: 0;
+}
+
+.ui:is(.shared-approval-pending, .shared-approval-record) strong {
+  font-weight: 600;
+}
+
+.ui:is(.shared-approval-pending, .shared-approval-record) h3 {
+  margin: 12px 0 4px;
+  font-size: 14px;
+}
+
+.ui .shared-error {
+  color: var(--ui-danger);
+}
+
+.ui:is(.shared-approval-pending, .shared-approval-record) pre {
+  color: var(--ui-text);
+  margin: 4px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background: var(--ui-soft);
+  font-family: Consolas, "BIZ UDGothic", monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ui .shared-approval-decisions {
+  flex: none;
+  padding: 14px 18px;
+  border-top: 1px solid var(--ui-line);
+  background: var(--ui-soft);
+}
+
+.ui .shared-approval-decisions p {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 12.5px;
+}
+
+.ui .shared-approval-decisions .shared-actions + p {
+  margin-top: 8px;
+}
+
+.ui .shared-approval-decisions [data-action="shared-stop"] {
+  margin-right: auto;
+}
+
+.ui .shared-approval-decisions [data-action="shared-reconfirm-approval"] {
+  margin-left: auto;
+}
+
+.ui.shared-approval-record {
+  padding: 8px 16px;
+}
+
+/* The notice above the conversation leads to that card. */
+.shared-work-message.ui.has-approval {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 18px;
+  border-bottom: 1px solid var(--ui-line);
+  background: var(--ui-soft);
+  font-size: 13px;
+}
+
+.ui .shared-approval-notice {
+  margin: 4px 0;
+}
+
+.ui .shared-approval-notice a {
+  margin-left: 12px;
+  color: inherit;
+  text-underline-offset: 3px;
+}
+
+/* Confirmation windows */
+.modal.ui.confirmation {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(560px, calc(100vw - 44px));
+  overflow: hidden;
+}
+
+.ui.confirmation :is(h2, p) {
+  margin: 0;
+}
+
+.ui.confirmation :is(.permission-header, .permission-footer) {
+  display: grid;
+  flex: none;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ui.confirmation .permission-review-body {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-right: 8px;
+}
+
+.ui .confirm-summary {
+  overflow-wrap: anywhere;
+}
+
+.ui .permission-decision-status {
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.ui .permission-decision-status:empty {
+  display: none;
+}
+
+.ui.confirmation .modal-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+
+.ui.confirmation .modal-actions button {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.ui.confirmation .modal-actions button.danger-button {
+  border-color: var(--ui-danger);
+  background: transparent !important;
+  color: var(--ui-danger) !important;
+}
+
+.ui .permission-agent {
+  display: inline-grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.ui .permission-agent :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.ui .permission-agent .agent-symbol {
+  color: var(--ui-text);
+}
+
+.ui .confirm-details small {
+  color: var(--ui-muted);
+  font-size: 12.5px;
+}
+
+.ui .permission-agent small {
+  color: var(--ui-muted);
+}
+
+/* Title bar and its menus. */
+.app-titlebar.ui {
+  background: var(--ui-bg);
+}
+
+.ui .app-brand-mark {
+  width: 20px;
+  height: 14px;
+}
+
+.titlebar-popover.ui {
+  display: grid;
+  gap: 2px;
+}
+
+.ui.choices .select-list {
+  gap: 2px;
+  max-height: min(420px, 60vh);
+}
+
+.titlebar-popover.ui button,
+.ui.choices .select-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-text);
+  text-align: left;
+}
+
+.titlebar-popover.ui button:is(:hover, :focus-visible),
+.ui.choices .select-list button:is(:hover, :focus-visible) {
+  background: var(--ui-soft);
+}
+
+.titlebar-popover.ui small,
+.ui.choices small {
+  overflow: hidden;
+  color: var(--ui-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.titlebar-popover.ui button:focus-visible,
+.ui.choices .select-list button:focus-visible,
+.sidebar.ui .sidebar-scroll :focus-visible {
+  outline-offset: -2px;
+}
+
+.ui .menu-slider {
+  margin-top: 4px;
+  padding: 10px;
+  border-top: 1px solid var(--ui-line);
+}
+
+.ui .menu-slider input {
+  width: 100%;
+}
+
+.modal.ui.choices {
+  border-radius: 14px;
+  background: var(--ui-card);
+  box-shadow: var(--ui-shadow);
+}
+
+.ui.choices h2 {
+  margin: 0 0 12px;
+  font-size: 17px;
+}
+
+/* The list on the left. */
+.sidebar.ui {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--ui-line);
+  background: var(--ui-bg);
+  line-height: 1.5;
+}
+
+.ui .sidebar-new {
+  flex: none;
+  justify-content: center;
+  margin: 12px 10px 4px;
+}
+
+.ui .sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 0 10px 12px;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-line) transparent;
+}
+
+.ui .rail-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 30px;
+  margin-top: 12px;
+  padding-left: 10px;
+  color: var(--ui-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ui .row-list {
+  display: grid;
+  gap: 2px;
+}
+
+.sidebar.ui .empty {
+  padding: 4px 10px;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.sidebar.ui .empty-row {
+  margin: 2px 10px 6px;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.sidebar.ui .ui-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.ui .nav-row-wrap,
+.ui .hub-project-heading,
+.ui .hub-chat-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.ui .nav-row,
+.sidebar.ui .rail-item,
+.sidebar.ui .settings,
+.ui .hub-project-chats button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-text);
+  font-size: 14px;
+  text-align: left;
+}
+
+.ui .nav-row-wrap:not(.project-row) .nav-row {
+  flex-wrap: wrap;
+  gap: 0 9px;
+}
+
+.ui .nav-title,
+.sidebar.ui .rail-item > span:not(.rail-icon),
+.ui .hub-chat-row > button:first-child {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui .nav-title:has(> .task-activity-indicator) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ui .nav-title > span:not(.task-activity-indicator) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar.ui small {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.ui .nav-row > small {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The folder's place is in the tooltip; it stays readable to a screen reader. */
+.ui .project-row .nav-row > small {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.ui .rail-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.ui .nav-row-wrap:hover,
+.sidebar.ui .rail-item:hover:not(:disabled),
+.sidebar.ui .settings:hover,
+.ui .hub-chat-row:hover {
+  background: var(--ui-soft);
+}
+
+.ui .project-session-list .nav-row-wrap.selected,
+.ui .chat-list .nav-row-wrap.selected,
+.ui .hub-chat-row:has(> .active) {
+  background: color-mix(in srgb, var(--ui-text) 9%, transparent);
+}
+
+.ui .nav-row-wrap.selected .nav-title,
+.sidebar.ui .rail-item.active,
+.ui .hub-project-chats button.active {
+  font-weight: 600;
+}
+
+/* Rows are locked while work runs, but its own state must stay readable. */
+.ui .nav-row-wrap[data-task-activity-row] .nav-row:disabled {
+  opacity: 1;
+}
+
+/* What can be done to a row appears on top of it, so the name keeps the full width. */
+.ui .row-actions {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  border-radius: 8px;
+  background: var(--ui-soft);
+  opacity: 0;
+}
+
+.ui .nav-row-wrap:is(:hover, :focus-within) .row-actions {
+  opacity: 1;
+}
+
+.ui .row-actions button,
+.ui .session-search button,
+.sidebar.ui .tiny-button,
+.sidebar.ui .icon-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--ui-muted);
+}
+
+.ui .row-actions button:hover,
+.ui .session-search button:hover,
+.sidebar.ui .tiny-button:hover,
+.sidebar.ui .icon-button:hover {
+  background: color-mix(in srgb, var(--ui-text) 12%, transparent);
+  color: var(--ui-text);
+}
+
+.ui .project-session-list,
+.ui .hub-project-chats {
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 6px 17px;
+  padding-left: 8px;
+  border-left: 1px solid var(--ui-line);
+}
+
+.ui .session-search {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding-bottom: 2px;
+}
+
+.ui .session-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font-size: 13px;
+}
+
+.ui .session-search button.selected {
+  background: color-mix(in srgb, var(--ui-text) 12%, transparent);
+  color: var(--ui-text);
+}
+
+.ui .hub-project-stale .rail-item {
+  color: var(--ui-muted);
+  cursor: default;
+}
+
+.ui .hub-project-confirmation,
+.ui .hub-project-pending {
+  margin: 4px 0 8px 27px;
+  font-size: 13px;
+}
+
+.ui .hub-project-confirmation p {
+  margin: 4px 0 8px;
+}
+
+.ui .hub-project-confirmation button {
+  min-height: 30px;
+  margin-right: 6px;
+  padding: 0 11px;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+}
+
+.ui .sidebar-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--ui-line);
+}
+
+.ui .sidebar-foot .rail-item {
+  flex: 1 0 100%;
+}
+
+/* The state of a chat: a quiet ring while it works, red only when it waits for the user. */
+/* Only the open chat moves; the others stay still. */
+.nav-row-wrap:not(.selected) .task-activity-indicator {
+  animation: none;
+}
+
+.sidebar.ui [data-task-activity-row="attention"] small {
+  color: var(--ui-danger);
+}
+
+@media (max-width: 900px) {
+  .ui .settings-layout {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .ui .settings-nav {
+    grid-template-columns: minmax(0, 1fr);
+    border-right: 1px solid var(--ui-line);
+    border-bottom: 0;
+  }
+
+  .ui .settings-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .ui .session-settings-header {
+    flex-direction: row;
+  }
+
+  .ui .settings-header-actions {
+    flex-wrap: wrap;
+  }
+
+  .ui :is(.settings-field, .hub-field) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .ui .settings-field > * {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .ui .settings-field > :is(input, select) {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+
+@media (forced-colors: active) {
+  .ui :is(.toggle-ui, .ui-check input) {
+    border-color: ButtonText;
+  }
+
+  .ui :is(.toggle-ui, .ui-check input)::after {
+    background: ButtonText;
+  }
+
+  .ui .settings-nav a[aria-current] {
+    outline: 1px solid Highlight;
+  }
+
+  .ui :is(.settings-field, .settings-toggle-field, .settings-row, .hub-field) {
+    border-top: 1px solid CanvasText;
+  }
+}

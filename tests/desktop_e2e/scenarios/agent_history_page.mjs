@@ -46,7 +46,7 @@ export async function executeAgentHistoryPage({cdp,input,commandProbe,provider,s
   const p=held.surface.p,target=structuredClone(p.agent_activity_rows.find(row=>row.agent_path===agentPath).interrupt_target);
   const root={workspace:p.workspace_path,sessionId:target.rootSessionId,history:rootHistory(p)};
   const executionTarget={workspacePath:target.workspacePath,rootSessionId:target.rootSessionId,agentPath:target.agentPath,childSessionId:target.childSessionId};
-  await trustedClick(input,cdp,selectors.output,sink);await trustedClick(input,cdp,selectors.card,sink);
+  await trustedClick(input,cdp,selectors.pane,sink);await trustedClick(input,cdp,selectors.output,sink);await trustedClick(input,cdp,selectors.card,sink);
   const latest=await invokeDesktopCommand(cdp,'load_agent_execution',{expectedTarget:executionTarget});
   if(!latest.turn_page_has_previous||latest.turn_page_offset<=0||latest.turn_page_offset>=80||latest.turn_page_end!==latest.turn_page_total){throw new DesktopE2eError('harness','agent-history-fixture-too-short','Finite child tools did not create one older history page',{count,latest,ledger:provider.requestLedger});}
   const before=await wait('Child inspector exposes actual previous-history button and latest range',()=>surface(cdp,agentPath),v=>v.agentPath===agentPath&&v.previous===1&&v.interrupt===1&&v.errors===0

@@ -38,17 +38,17 @@ function copyOperationLabel(header: string, detail: string): string | null {
 
 function commandFirst(targets: string[], details: string[]): string[] {
   const index = details.findIndex(line => line.startsWith("Command: "));
-  if (index === -1) return [...targets, ...details.map(permissionDetailLabel)];
-  return [permissionDetailLabel(details[index]), ...targets,
+  if (index === -1) return [...targets.map(target => `対象: ${target}`), ...details.map(permissionDetailLabel)];
+  return [permissionDetailLabel(details[index]), ...targets.map(target => `対象: ${target}`),
     ...details.filter((_, i) => i !== index).map(permissionDetailLabel)];
 }
 
-export function permissionCardLabel(targets: string[], details: string[]): string {
+/** One entry per fact; a command keeps its own line breaks inside its entry. */
+export function permissionCardLines(targets: string[], details: string[]): string[] {
   const copy = targets.length === 2 && copyOperationLabel(`ファイルの変更 ${targets.join("、")}`, details[0] ?? "");
-  const lines = copy
-    ? [copy, ...details.slice(1).map(permissionDetailLabel)]
+  return copy
+    ? [...copy.split("\n"), ...details.slice(1).map(permissionDetailLabel)]
     : commandFirst(targets, details);
-  return lines.join("\n");
 }
 
 // The full quoted operation remains in history and in the model's input.

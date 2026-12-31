@@ -391,8 +391,9 @@ export function createUiLocalState(): UiLocalState {
     pendingRefreshPromptFocus: null,
     focusPromptAfterRender: false,
     initialPromptFocusDone: false,
+    // Closed until the user opens it; the button in the title row shows how much there is.
     artifactPaneCollapsed: typeof window !== "undefined"
-      && window.localStorage.getItem("moyai.artifactPaneCollapsed") === "true",
+      && window.localStorage.getItem("moyai.artifactPaneCollapsed") !== "false",
     artifactPaneFocusAfterRender: null,
     artifactPaneMode: "output",
     fileView: createFileViewUiState(),

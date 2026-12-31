@@ -79,7 +79,7 @@ test("output pane uses one document-flow scroll owner with semantic ordered sect
 
   assert.equal(html.match(/class="output-scroll"/g)?.length, 1);
   assert.match(html, /class="output-scroll"[^>]*role="region"[^>]*aria-label="出力内容"[^>]*tabindex="0"/);
-  assert.match(html, /<aside class="artifact-pane" data-pane-mode="output" aria-labelledby="output-pane-heading">/);
+  assert.match(html, /<aside class="ui artifact-pane" data-pane-mode="output" aria-labelledby="output-pane-heading">/);
   assert.match(html, /<h2 id="output-pane-heading">出力<\/h2>/);
   assert.match(html, /<h3 id="output-plan-heading">計画<\/h3>/);
   assert.match(html, /<h3 id="output-files-heading">ファイル<\/h3>/);
@@ -124,7 +124,7 @@ test("Sub Agent inspector keeps its independent pane contract", () => {
   const local = useOutputPane("agents");
   const html = renderArtifactPane(outputState(), local);
 
-  assert.match(html, /class="artifact-pane agent-inspector-pane"/);
+  assert.match(html, /class="ui artifact-pane agent-inspector-pane"/);
   assert.doesNotMatch(html, /class="output-scroll"/);
   assert.doesNotMatch(html, /output-pane-heading/);
 });
@@ -148,7 +148,7 @@ test("the topbar keeps a visible responsive route to the right pane", () => {
   } as DesktopViewState;
 
   const expanded = renderTopbar(state, local);
-  assert.match(expanded, /class="icon-button responsive-output-toggle"/);
+  assert.match(expanded, /class="top-button output-toggle"/);
   assert.match(expanded, /data-action="toggle-artifact-pane"[^>]*aria-expanded="true"/);
 
   const collapsed = {
@@ -157,7 +157,7 @@ test("the topbar keeps a visible responsive route to the right pane", () => {
   };
   assert.match(
     renderTopbar(state, collapsed),
-    /aria-label="右ペインを表示"[^>]*aria-expanded="false"/,
+    /aria-label="右側の欄を表示（出力 0件）"[^>]*aria-expanded="false"/,
   );
 });
 

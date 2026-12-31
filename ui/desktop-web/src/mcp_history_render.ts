@@ -31,8 +31,8 @@ export function renderMcpHistoryOverlay(input?: McpHistoryPresentation, legacyPr
   const detail = local.detail?.row.id === local.selectedId && local.detail.row.direction === local.direction ? local.detail : null;
   const direction = local.direction;
   return `<div class="modal-backdrop">
-    <section class="modal settings-modal mcp-history-modal" data-modal="mcp_history" data-surface="mcp_history" data-history-page="${direction}:${local.offset}" data-history-detail-owner="${direction}:${escapeHtml(local.selectedId ?? "")}" role="dialog" aria-modal="true" aria-labelledby="mcp-history-title" tabindex="-1">
-      <header class="mcp-history-header"><div><span class="hub-eyebrow">過去のPC間連携</span><h2 id="mcp-history-title">過去の連携履歴</h2><p>ほかのPCに送った依頼と、このPCで受け付けた仕事の記録を表示します。</p></div><button id="mcp-history-close-top" class="icon-button" data-action="close-overlay" aria-label="閉じる" title="閉じる">${icon("x")}</button></header>
+    <section class="modal settings-modal ui mcp-history-modal" data-modal="mcp_history" data-surface="mcp_history" data-history-page="${direction}:${local.offset}" data-history-detail-owner="${direction}:${escapeHtml(local.selectedId ?? "")}" role="dialog" aria-modal="true" aria-labelledby="mcp-history-title" tabindex="-1">
+      <header class="mcp-history-header"><div><h2 id="mcp-history-title">過去の連携履歴</h2><p>ほかのPCに送った依頼と、このPCで受け付けた仕事の記録を表示します。</p></div><button id="mcp-history-close-top" class="ui-button icon" data-action="close-overlay" aria-label="閉じる" title="閉じる">${icon("x")}</button></header>
       <div class="mcp-history-toolbar"><nav aria-label="履歴の種類">
         <button id="mcp-history-instruction" data-action="mcp-history-direction" data-value="instruction" aria-pressed="${direction === "instruction"}">${icon("send")}MCP指示</button>
         <button id="mcp-history-execution" data-action="mcp-history-direction" data-value="execution" aria-pressed="${direction === "execution"}">${icon("download")}MCP実行</button></nav>

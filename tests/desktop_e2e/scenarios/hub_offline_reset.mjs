@@ -95,7 +95,7 @@ export function createHubOfflineResetScenario(options = {}) {
           return {value:url?.value,editable:Boolean(url&&!url.readOnly&&!url.disabled&&url.getClientRects().length),hubModels:document.querySelectorAll('[data-ai-connection]').length};
         })()`),p=>p.value===direct.endpoint&&p.editable&&p.hubModels===0);
         await captureScenarioScreenshot({cdp,sink,name:"offline-reset-manual-ai-restored",owner:OWNER});
-        await trustedClick(input,cdp,{selector:'.settings-modal button[aria-label="閉じる"][data-action="close-overlay"]',identity:{tag:"BUTTON",action:"close-overlay"}},sink);
+        await trustedClick(input,cdp,{selector:'.settings-modal .settings-back[data-action="close-overlay"]',identity:{tag:"BUTTON",action:"close-overlay"}},sink);
         await startNetwork(state.replacement);
         const fresh = await enrollDesktopFromHubBrowser({resource:state.replacement,context,runtime,cdp,input,sink:sink.scope("new-enrollment"),nativeState:state});
         if (fresh.network.device_id===joined.network.device_id || fresh.keySha256===joined.keySha256 || fresh.certificateSha256===joined.certificateSha256) throw fail("New Hub reused old registration or private key");

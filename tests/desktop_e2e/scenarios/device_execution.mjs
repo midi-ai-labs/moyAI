@@ -3,7 +3,7 @@ import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { prepareDesktopFixtureEnvironment } from "../core/desktop_isolation.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
-import { normalizeHubBrowserOptions, startHubBrowserResource } from "../drivers/hub_browser_resource.mjs";
+import { normalizeHubBrowserOptions, startHubBrowserResource, openHubRegister } from "../drivers/hub_browser_resource.mjs";
 import { startSharedWorkflowProvider } from "../drivers/shared_work_runner_fixture.mjs";
 import { createManagedExecutionRunner } from "../drivers/managed_execution_runner.mjs";
 import { WebviewInput } from "../drivers/webview_input.mjs";
@@ -157,7 +157,7 @@ export function createDeviceExecutionScenario(options = {}) {
         const before = await state.runner.command(["identity"]).then(() => true, () => false);
         if (before) throw fail("The fresh fixture already has an execution host before consent");
         await page.locator('nav a[href="#models"]').click();
-        await page.locator("#endpoint").fill(state.provider.baseUrl);
+        await openHubRegister(page); await page.locator("#endpoint").fill(state.provider.baseUrl);
         await page.locator("#profile").selectOption("openai_compatible_chat");
         await page.locator("#discover").click();
         await page.locator('#model option[value="shared-workflow"]').waitFor({ state: "attached" });

@@ -62,16 +62,16 @@ function renderSharedApproval(local: SharedWorkPresentation): string {
   const operation = renderApprovalOperation(approval.request);
   const metadata = `<p>操作種別: ${esc(approvalDetail(approval.request, "操作: ") ?? approvalAccessLabels[approval.request.access] ?? approval.request.access)}${approval.request.agent_task_name ? ` · ${esc(approval.request.agent_task_name)}` : ""}</p><p>有効期限: ${esc(new Date(approval.expires_at_ms).toLocaleString("ja-JP"))}</p><h3>元の承認データ</h3><pre>${esc(JSON.stringify(approval.request, null, 2))}</pre>`;
   if (approval.status === "expired" && approval.can_reconfirm) {
-    return `<section data-shared-region="approval" class="shared-card shared-approval-pending"><h2>操作の再確認を待っています</h2><p>承認の期限が切れたため、この操作は実行せず待機しています。</p>${location}${button("reconfirm-approval", "この操作を再確認", approval.id, Boolean(local.pending))}${operation}</section>`;
+    return `<section data-shared-region="approval" class="ui shared-approval-pending"><h2>操作の再確認を待っています</h2><p>承認の期限が切れたため、この操作は実行せず待機しています。</p><div class="shared-approval-review" role="region" aria-label="再確認する操作の詳細" tabindex="0">${location}${operation}</div><div class="shared-approval-decisions"><div class="shared-actions">${button("reconfirm-approval", "この操作を再確認", approval.id, Boolean(local.pending))}</div></div></section>`;
   }
   if (approval.status !== "pending") {
     // A different details owner closes the record when an expanded pending
     // explanation settles; subsequent reading still retains its open state.
-    return `<section data-shared-region="approval" class="shared-card shared-approval-record" aria-labelledby="shared-approval-title"><details data-details-key="shared-approval-record-${esc(approval.id)}"><summary id="shared-approval-title">${approvalResultTitle(approval.status, approval.decision)} <span class="shared-secondary">（詳細）</span></summary>${operation}${metadata}</details></section>`;
+    return `<section data-shared-region="approval" class="ui shared-approval-record" aria-labelledby="shared-approval-title"><details data-details-key="shared-approval-record-${esc(approval.id)}"><summary id="shared-approval-title">${approvalResultTitle(approval.status, approval.decision)} <span class="shared-secondary">（詳細）</span></summary>${operation}${metadata}</details></section>`;
   }
   const review = `<div class="shared-approval-review" role="region" aria-label="承認する操作の詳細" tabindex="0">${location}${operation}<details data-details-key="shared-approval-${esc(approval.id)}"><summary>承認の詳細・元のデータ</summary>${metadata}</details></div>`;
-  const decisions = `<div class="shared-approval-decisions">${approval.can_decide ? `<div class="shared-actions">${button("approve", "この操作を許可", approval.id, Boolean(local.pending))}${button("deny", "許可しない", approval.id, Boolean(local.pending))}${button("stop", "仕事を停止", approval.id, Boolean(local.pending))}</div><p>許可は、表示された1回の操作にだけ適用されます。「許可しない」「仕事を停止」では、この依頼全体を止め、次の指示を待ちます。</p>` : "<p>この仕事を依頼したPCで判断します。</p>"}</div>`;
-  return `<section data-shared-region="approval" class="shared-card shared-approval-pending" aria-labelledby="shared-approval-title"><h2 id="shared-approval-title">${approval.can_decide ? "あなたの承認を待っています" : "依頼元の承認待ち"}</h2>${decisions}${review}</section>`;
+  const decisions = `<div class="shared-approval-decisions">${approval.can_decide ? `<div class="shared-actions">${button("stop", "仕事を停止", approval.id, Boolean(local.pending))}${button("deny", "許可しない", approval.id, Boolean(local.pending))}${button("approve", "この操作を許可", approval.id, Boolean(local.pending))}</div><p>許可は、表示された1回の操作にだけ適用されます。「許可しない」「仕事を停止」では、この依頼全体を止め、次の指示を待ちます。</p>` : "<p>この仕事を依頼したPCで判断します。</p>"}</div>`;
+  return `<section data-shared-region="approval" class="ui shared-approval-pending" aria-labelledby="shared-approval-title"><h2 id="shared-approval-title">${approval.can_decide ? "あなたの承認を待っています" : "依頼元の承認待ち"}</h2>${review}${decisions}</section>`;
 }
 
 function approvalResultTitle(status: string, decision: string | null): string {

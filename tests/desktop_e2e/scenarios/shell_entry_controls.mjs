@@ -22,8 +22,8 @@ export const SHELL_MENU_ENTRY_PLAN = Object.freeze([
 export const SHELL_PALETTE_ENTRY_PLAN = Object.freeze([
   ...SHELL_MENU_ENTRY_PLAN,
   {action:'show-workspace-picker',command:'show_workspace_picker',overlay:'workspace',heading:'workspace-dialog-title'},
-  {action:'toggle-artifact-pane',collapsed:true},
   {action:'toggle-artifact-pane',collapsed:false},
+  {action:'toggle-artifact-pane',collapsed:true},
   {action:'toggle-session-archived-search',command:'set_session_search_include_archived',archived:true},
   {action:'toggle-session-archived-search',command:'set_session_search_include_archived',archived:false},
 ]);
@@ -89,7 +89,7 @@ function createEntryScenario(kind){
       try{
         await input.installProbe();await commands.install();
         const initial=await observeShellEntryControls(cdp);
-        if(initial.collapsed||initial.projection.session_search_include_archived)throw failure('Fixture must begin with expanded output and ordinary session search',initial);
+        if(!initial.collapsed||initial.projection.session_search_include_archived)throw failure('Fixture must begin with closed output and ordinary session search',initial);
         for(let index=0;index<plan.length;index++){
           const entry=plan[index],before=await observeShellEntryControls(cdp);
           let target;

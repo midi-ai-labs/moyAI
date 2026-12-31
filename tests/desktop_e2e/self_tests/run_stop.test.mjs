@@ -104,8 +104,8 @@ function runningIndicator(overrides = {}) {
     visible: true,
     width: 18,
     height: 18,
-    css_width: "18px",
-    css_height: "18px",
+    css_width: "16px",
+    css_height: "16px",
     small: false,
     opacity: "1",
     color: "rgb(229, 233, 240)",
@@ -172,7 +172,7 @@ function runningSample(overrides = {}) {
   return {
     surface: {
       projection: runningProjection(),
-      stop_button: { count: 1, visible: true, enabled: true, aria_label: "メインチャットを停止", text: "メインチャットを停止" },
+      stop_button: { count: 1, visible: true, enabled: true, aria_label: "メインチャットを停止", text: "停止" },
       task_activity: {
         total_count: 2,
         visible_count: 2,
@@ -190,8 +190,8 @@ function runningSample(overrides = {}) {
         },
         run_strip: runningIndicator({
           aria_hidden: "true",
-          css_width: "20px",
-          css_height: "20px",
+          css_width: "16px",
+          css_height: "16px",
         }),
         selected_sidebar: runningIndicator({
           aria_hidden: "true",
@@ -397,11 +397,6 @@ test("in-flight oracle binds one held provider request to the projected and row 
   eraseIndicatorPaint(transparentSelected.surface.task_activity.selected_sidebar);
   assert.ok(runStopInFlightFailures(transparentSelected).includes("selected-running-indicator-not-painted"));
   assert.ok(runStopInFlightFailures(transparentSelected).includes("selected-running-indicator-shape-mismatch"));
-
-  const missingCenterDot = runningSample();
-  missingCenterDot.surface.task_activity.run_strip.after.width = "0px";
-  missingCenterDot.surface.task_activity.run_strip.after.height = "0px";
-  assert.ok(runStopInFlightFailures(missingCenterDot).includes("central-running-indicator-shape-mismatch"));
 
   const squareRunningIndicator = runningSample();
   squareRunningIndicator.surface.task_activity.selected_sidebar.border_radius = "0px";

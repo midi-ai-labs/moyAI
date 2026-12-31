@@ -512,6 +512,7 @@ pub async fn run_with_startup_report(
                 // builder so ordinary launches use the migrated browser data.
                 tauri::WebviewWindowBuilder::from_config(app, window)?
                     .data_directory(webview_data.clone())
+                    .background_color(startup_background())
                     .on_navigation({
                         let dev = app.config().build.dev_url.clone();
                         move |url| {
@@ -579,6 +580,31 @@ pub async fn run_with_startup_report(
         .run(context);
     managed_shells.shutdown().await;
     result.map_err(|error| AppRunError::Message(format!("tauri desktop runtime failed: {error}")))
+}
+
+/// The window colour until the page paints: `--ui-bg` of ui.css, light or dark as Windows asks.
+#[cfg(windows)]
+fn startup_background() -> tauri::window::Color {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (mut light, mut size) = (1u32, size_of::<u32>() as u32);
+    // SAFETY: both strings are NUL-terminated and the output is a DWORD of the given size.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(),
+            wide("AppsUseLightTheme").as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut light).cast(),
+            &mut size,
+        )
+    };
+    if status == 0 && light == 0 {
+        tauri::window::Color(0x16, 0x16, 0x16, 0xff)
+    } else {
+        tauri::window::Color(0xff, 0xff, 0xff, 0xff)
+    }
 }
 
 #[cfg(windows)]
@@ -809,11 +835,26 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 restore_main_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    if let Some(icon) = tray_icon(app) {
+        builder = builder.icon(icon);
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// The window icon is 32 px wide. At 100% scaling the notification area shows 16 px,
+/// where a shrunken copy blurs, so that size has its own drawing.
+fn tray_icon(app: &tauri::AppHandle) -> Option<tauri::image::Image<'static>> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        // SAFETY: GetSystemMetrics takes no pointers.
+        if unsafe { GetSystemMetrics(SM_CXSMICON) } <= 16 {
+            return Some(tauri::include_image!("logo/fabicon/moyai_tray_16.png"));
+        }
+    }
+    app.default_window_icon()
+        .map(|icon| icon.clone().to_owned())
 }
 
 fn restore_main_window(app: &tauri::AppHandle) {

@@ -174,10 +174,7 @@ function runningIndicatorHasShape(observation) {
     && cssNumber(observation?.border_radius) >= minimumDimension * 0.45;
   const completeRing = ["top", "right", "bottom", "left"]
     .every((side) => borderSideHasPaint(observation, side));
-  const centerDot = cssNumber(observation?.after?.width) >= 3
-    && cssNumber(observation?.after?.height) >= 3
-    && pseudoHasPaint(observation?.after);
-  return circular && completeRing && centerDot;
+  return circular && completeRing;
 }
 
 function runningIndicatorAnimationIsMeaningful(observation, reducedMotion) {
@@ -247,7 +244,7 @@ export function runStopInFlightFailures(sample) {
     || surface?.stop_button?.enabled !== true) {
     failures.push("semantic-stop-not-interactable");
   }
-  if (surface?.stop_button?.aria_label !== "メインチャットを停止" || surface?.stop_button?.text !== "メインチャットを停止") {
+  if (surface?.stop_button?.aria_label !== "メインチャットを停止" || surface?.stop_button?.text !== "停止") {
     failures.push("main-stop-label-mismatch");
   }
   const taskActivity = surface?.task_activity;
@@ -259,19 +256,19 @@ export function runStopInFlightFailures(sample) {
   if (!centralBadgeIsSemantic(taskActivity?.central_badge, "running", "実行中")) {
     failures.push("central-running-badge-not-semantic");
   }
-  if (!visibleTaskIndicator(taskActivity?.run_strip, "running", 17)
+  if (!visibleTaskIndicator(taskActivity?.run_strip, "running", 16)
     || taskActivity?.run_strip?.small !== false
     || taskActivity?.run_strip?.aria_hidden !== "true") {
     failures.push("central-running-indicator-not-visible");
   }
-  if (!indicatorOwnsCssBox(taskActivity?.run_strip, 20)) {
+  if (!indicatorOwnsCssBox(taskActivity?.run_strip, 16)) {
     failures.push("central-running-indicator-size-mismatch");
   }
-  if (!visibleTaskIndicator(taskActivity?.selected_sidebar, "running", 17)
+  if (!visibleTaskIndicator(taskActivity?.selected_sidebar, "running", 16)
     || taskActivity?.selected_sidebar?.small !== false) {
     failures.push("selected-running-indicator-not-visible");
   }
-  if (!indicatorOwnsCssBox(taskActivity?.selected_sidebar, 18)) {
+  if (!indicatorOwnsCssBox(taskActivity?.selected_sidebar, 16)) {
     failures.push("selected-running-indicator-size-mismatch");
   }
   if (taskActivity?.selected_sidebar?.aria_hidden !== "true"

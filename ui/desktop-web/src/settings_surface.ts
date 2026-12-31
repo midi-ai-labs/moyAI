@@ -60,6 +60,8 @@ export function activateSettingsSectionNavigation(anchor: HTMLAnchorElement): bo
   // navigation before that render captures/restores the connected form's viewport;
   // CSS smooth scrolling would otherwise be cancelled at its old position.
   section.scrollIntoView({ behavior: "instant", block: "start", inline: "nearest" });
+  markCurrentSettingsSection(nav, anchor);
+  navigatedContents.add(content);
   const editor = Array.from(
     section.querySelectorAll<HTMLElement>(".settings-control, .desktop-preference-control"),
   ).find(settingsNavigationEditorIsAvailable);
@@ -67,6 +69,32 @@ export function activateSettingsSectionNavigation(anchor: HTMLAnchorElement): bo
   const focusTarget = editor ?? (summary && settingsNavigationTargetIsVisible(summary) ? summary : anchor);
   focusTarget.focus({ preventScroll: true });
   return focusTarget.ownerDocument.activeElement === focusTarget;
+}
+
+/** Contents whose next scroll event comes from choosing a category, not from reading on. */
+const navigatedContents = new WeakSet<HTMLElement>();
+
+function markCurrentSettingsSection(nav: HTMLElement, current: HTMLAnchorElement): void {
+  nav.querySelectorAll<HTMLAnchorElement>("a[href^='#']").forEach((link) => {
+    if (link === current) link.setAttribute("aria-current", "true");
+    else link.removeAttribute("aria-current");
+  });
+}
+
+/** Keeps the category list pointing at the section being read. */
+export function followSettingsScroll(content: HTMLElement): void {
+  if (navigatedContents.delete(content)) return;
+  const nav = content.closest<HTMLElement>(".settings-modal")?.querySelector<HTMLElement>(".settings-nav");
+  if (!nav) return;
+  const atEnd = content.scrollTop + content.clientHeight >= content.scrollHeight - 2;
+  const line = atEnd ? Number.POSITIVE_INFINITY : content.getBoundingClientRect().top + 96;
+  const reached = Array.from(nav.querySelectorAll<HTMLAnchorElement>("a[href^='#']")).filter((link) => {
+    const id = settingsSectionTargetId(link.getAttribute("href"));
+    const section = id ? content.ownerDocument.getElementById(id) : null;
+    return section !== null && section.getBoundingClientRect().top <= line;
+  });
+  const current = reached[reached.length - 1];
+  if (current) markCurrentSettingsSection(nav, current);
 }
 
 export function settingsSectionTargetId(href: string | null): string | null {

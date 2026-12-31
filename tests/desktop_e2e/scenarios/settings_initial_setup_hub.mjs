@@ -1,3 +1,4 @@
+import { openHubRegister } from "../drivers/hub_browser_resource.mjs";
 import { lstat, mkdir, readFile, rename, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -129,14 +130,14 @@ export function createInitialSetupHubScenario(options = {}, preferencesFailure =
       try {
         await input.installProbe(); await commands.install();
         await trustedClick(input, cdp, {
-          selector: '[data-surface="initial-setup"] details[data-details-key="initial-setup-model-relay"] > summary',
-          identity: { tag:'DETAILS', detailsKey:'initial-setup-model-relay' },
+          selector: '[data-surface="initial-setup"] details[data-details-key="initial-setup-other-ways"] > summary',
+          identity: { tag:'DETAILS', detailsKey:'initial-setup-other-ways' },
         }, sink);
         const before = await wait('The advanced model-relay choice shows the actual Initial Hub entry', () => observeEntry(cdp), v => initialHubEntryReady(v, context.paths.workspace));
         await captureScenarioScreenshot({ cdp, sink, name:'initial-hub-start-entry', owner:OWNER });
         await page.goto(hub.url); await page.locator('#management-status').filter({ hasText:'Hub本体に接続中' }).waitFor();
         await page.locator('nav a[href="#models"]').click();
-        await page.locator('#endpoint').fill(provider.url); await page.locator('#discover').click();
+        await openHubRegister(page); await page.locator('#endpoint').fill(provider.url); await page.locator('#discover').click();
         await page.locator('#model option[value="fixture-alpha"]').waitFor({ state:'attached' });
         await page.locator('#model').selectOption('fixture-alpha'); await page.locator('#label').fill('Initial Hub Main');
         await page.locator('#allow-tools').check(); await page.locator('#register').click();

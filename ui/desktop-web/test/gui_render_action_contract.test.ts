@@ -1,3 +1,4 @@
+import { initiatingTriggerYieldsToComposerFocus } from "../src/session_interaction_state.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deviceUiFixture } from "./device_network_fixture.ts";
@@ -564,6 +565,7 @@ test("Hub conversation disables actions that implicitly target the hidden local 
 function defaultRenderLocal(overrides: {
   artifactPane?: Partial<DesktopRenderLocalPresentation["artifactPane"]>;
   attachmentTrayOpen?: boolean;
+  tokenMeterOpen?: boolean;
   configMutationPending?: boolean;
   initialSetup?: Partial<DesktopRenderLocalPresentation["initialSetup"]>;
   modal?: Partial<DesktopRenderLocalPresentation["modal"]>;
@@ -579,6 +581,7 @@ function defaultRenderLocal(overrides: {
       ...overrides.artifactPane,
     },
     attachmentTrayOpen: overrides.attachmentTrayOpen ?? true,
+    tokenMeterOpen: overrides.tokenMeterOpen ?? false,
     configMutationPending: overrides.configMutationPending ?? false,
     initialSetup: {
       ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION.initialSetup,
@@ -832,8 +835,8 @@ function representativeSurfaces(): RenderedSurface[] {
     },
   });
   surfaces.push({
-    name: "topbar-session-settings",
-    html: renderTopbar(sessionSettingsState, sessionSettingsLocal),
+    name: "composer-session-settings",
+    html: renderComposer(sessionSettingsState, sessionSettingsLocal),
   });
   surfaces.push({
     name: "overlay-session_settings",
@@ -1101,7 +1104,7 @@ test("initial setup retains advanced setup and session settings exposes stable r
   assert.match(surfaces.get("initial-setup-finish") ?? "", /data-action="finish-initial-setup"/);
 
   const session = surfaces.get("overlay-session_settings") ?? "";
-  assert.match(session, /class="modal settings-modal session-settings-modal" data-modal="session-settings" data-surface="session-settings"/);
+  assert.match(session, /class="modal settings-modal ui session-settings-modal" data-modal="session-settings" data-surface="session-settings"/);
   assert.match(session, /data-session-scope="root-only">このチャットだけ/);
   assert.equal(Array.from(session.matchAll(/placeholder="共通設定を継承"/g)).length, 1);
   assert.match(session, /次に承認が必要になる操作から適用/);
@@ -1115,7 +1118,7 @@ test("initial setup retains advanced setup and session settings exposes stable r
   }
   assert.doesNotMatch(session, /class="modal-backdrop"[^>]*data-action/);
 
-  const triggers = surfaces.get("topbar-session-settings") ?? "";
+  const triggers = surfaces.get("composer-session-settings") ?? "";
   assert.equal(Array.from(triggers.matchAll(/data-action="show-session-settings"/g)).length, 2);
   assert.match(triggers, /data-session-settings-trigger="model"/);
   assert.match(triggers, /data-session-settings-trigger="access"/);
@@ -1559,7 +1562,7 @@ test("an unavailable Session Settings underlay becomes inert below its dirty-clo
   );
   assert.match(
     html,
-    /<div class="modal-backdrop" inert aria-hidden="true">\s*<section class="modal settings-modal session-settings-modal"/,
+    /<div class="modal-backdrop" inert aria-hidden="true">\s*<section class="modal settings-modal ui session-settings-modal"/,
   );
   assert.match(html, /data-modal="session-settings-close-confirmation"/);
 });
@@ -1598,9 +1601,8 @@ test("each primary GUI surface retains its required action routes", () => {
     ],
     topbar: [
       "open-workspace-folder",
-      "show-provider",
-      "toggle-access",
       "export-transcript",
+      "show-side-chat-pane",
       "toggle-artifact-pane",
     ],
     composer: [
@@ -1608,8 +1610,9 @@ test("each primary GUI surface retains its required action routes", () => {
       "toggle-attachment-tray",
       "show-command-palette",
       "enhance-prompt",
+      "toggle-access",
+      "show-provider",
       "send",
-      "open-workspace-folder",
       "set-image",
       "browse-image",
       "clear-images",
@@ -1632,7 +1635,7 @@ test("each primary GUI surface retains its required action routes", () => {
       "import-config-toml",
     ],
     "initial-setup-finish": ["initial-setup-back", "finish-initial-setup"],
-    "topbar-session-settings": ["show-session-settings"],
+    "composer-session-settings": ["show-session-settings"],
     "overlay-session_settings": [
       "close-overlay",
       "discard-session-settings",
@@ -1679,7 +1682,6 @@ test("each primary GUI surface retains its required action routes", () => {
       "open-artifact-folder",
       "artifact",
       "show-agent-pane",
-      "show-side-chat-pane",
     ],
     "artifact-side-chat": [
       "show-output-pane",
@@ -1784,7 +1786,8 @@ test("the context bar stacks each part in the color of its label", () => {
 });
 
 test("composer shows canonical session usage separately from the context meter", () => {
-  const html = renderComposer(representativeState(), defaultRenderLocal());
+  assert.doesNotMatch(renderComposer(representativeState(), defaultRenderLocal()), /このチャットの累計/);
+  const html = renderComposer(representativeState(), defaultRenderLocal({ tokenMeterOpen: true }));
 
   assert.match(html, /class="token-meter low"/);
   assert.match(html, /class="session-usage partial"/);
@@ -1802,12 +1805,12 @@ test("Initial Setup Finish and Session Settings Apply render as text-sized prima
   assert.ok(finish);
   assert.match(
     finish,
-    /<button id="initial-setup-primary" class="send wide-send" data-action="finish-initial-setup"[^>]*>設定を保存してmoyAIを開く<\/button>/,
+    /<button id="initial-setup-primary" class="ui-button main" data-action="finish-initial-setup"[^>]*>設定を保存してmoyAIを開く<\/button>/,
   );
   assert.ok(sessionSettings);
   assert.match(
     sessionSettings,
-    /<button class="send wide-send" data-action="apply-session-settings"[^>]*>このチャットに適用<\/button>/,
+    /<button class="main" data-action="apply-session-settings"[^>]*>このチャットに適用<\/button>/,
   );
 });
 
@@ -1882,9 +1885,9 @@ test("update preparation actions open and close with the preparation and stop at
 test("verification preserves the active turn and a locked chat only offers close", () => {
   const state = representativeState({ formal_verification: true });
   const shown = renderComposer(state, defaultRenderLocal());
-  assert.match(shown, /role="switch" aria-checked="true"[\s\S]*?>ON</);
+  assert.match(shown, /role="switch" aria-checked="true" aria-label="形式検証モード（実験機能）"/);
   const off = renderComposer({ ...state, formal_verification: false }, defaultRenderLocal());
-  assert.match(off, /role="switch" aria-checked="false"[\s\S]*?>OFF</);
+  assert.match(off, /role="switch" aria-checked="false" aria-label="形式検証モード（実験機能）"/);
   const unknown = renderComposer({ ...state, formal_verification: null }, defaultRenderLocal());
   assert.match(unknown, /形式検証モード 確認中/);
   assert.doesNotMatch(unknown, /data-action="formal-verification"/);
@@ -1965,11 +1968,11 @@ test("local review keeps chat usable and exposes only the selected deferred iden
   const local = defaultRenderLocal({modal: {permissionInput: {comment: "なぜ？", held: ["送信待ちの発言"]}}});
   const markup = () => renderDesktopMarkup(createDesktopRenderModel(state,local), {backgroundInert:false,taskActivityDelay:"0ms"});
   const card = markup();
-  assert.match(card, /class="permission-card"/);
+  assert.match(card, /class="ui permission-card"/);
   assert.match(card, /送信待ちの発言/);
   assert.match(card, /なぜ？/);
   assert.match(card, /data-action="comment-permission"/);
-  assert.doesNotMatch(card, /class="modal confirmation permission-confirmation"/);
+  assert.doesNotMatch(card, /class="modal ui confirmation permission-confirmation"/);
   assert.match(card, /id="prompt"/);
   state.confirmation_visible=false;
   state.confirmation=null;
@@ -2014,7 +2017,7 @@ test("dirty Settings close layers an inert retained dialog below the alertdialog
 
   const settingsIndex = html.indexOf('class="modal settings-modal');
   const confirmationIndex = html.indexOf(
-    'class="modal confirmation settings-close-confirmation" role="alertdialog"',
+    'class="modal ui confirmation settings-close-confirmation" role="alertdialog"',
   );
   assert.ok(settingsIndex >= 0, "the underlying Settings dialog remains rendered");
   assert.ok(confirmationIndex > settingsIndex, "the close alertdialog is layered after Settings");
@@ -2031,7 +2034,7 @@ test("dirty Settings close layers an inert retained dialog below the alertdialog
 
 test("Main and Side Stop are named visibly and an idle Side has no misleading Stop control", () => {
   const running = representativeState();
-  assert.match(renderRunStatusStrip(running), />メインチャットを停止<\/span>/);
+  assert.match(renderRunStatusStrip(running), /aria-label="メインチャットを停止"[^\n]*<span>停止<\/span>/);
   const local = defaultRenderLocal({ artifactPane: { mode: "side_chat" } });
   assert.match(renderArtifactPane(running, local), />Sideを停止<\/span>/);
   const completed = representativeState({
@@ -2138,7 +2141,7 @@ test("a selected active row keeps the Rust state and removes its duplicate durab
     html,
     /class="task-activity-indicator" data-task-activity="running" aria-hidden="true"/,
   );
-  assert.match(html, /<span>Active session active<\/span>/);
+  assert.match(html, /title="Active session active"[^>]*>\s*<span class="nav-title">.*<span>Active session<\/span>/);
   assert.match(html, /<small>実行中 · 依頼 4<\/small>/);
   assert.doesNotMatch(html, /\[実行中\]/);
   assert.doesNotMatch(html, /class="task-activity-indicator[^>]*aria-label=/);
@@ -2183,9 +2186,20 @@ test("send button names the Hub review gate when Hub blocks an otherwise open co
     can_change_main_mode: false, can_change_side_chat_mode: false, can_change_approve_mode: false,
   } satisfies NonNullable<DesktopViewState["hub"]>;
   const blocked = renderComposer(representativeState({ hub, can_submit: false }), defaultRenderLocal());
-  const send = /<button class="send composer-text-action"[^>]*>/.exec(blocked)?.[0] ?? "";
+  const send = /<button class="send"[^>]*>/.exec(blocked)?.[0] ?? "";
   assert.match(send, /title="Hubのモデル選択を再確認・保存してください。"/);
   assert.match(send, /\bdisabled\b/);
   const open = renderComposer(representativeState({ hub: { ...hub, main_confirmation: "confirmed", can_enable_main_hub: true } }), defaultRenderLocal());
-  assert.match(/<button class="send composer-text-action"[^>]*>/.exec(open)?.[0] ?? "", /title="送信"/);
+  assert.match(/<button class="send"[^>]*>/.exec(open)?.[0] ?? "", /title="送信"/);
+});
+
+test("the sidebar's main button makes a new chat where the user is", () => {
+  const button = (overrides: Partial<DesktopViewState>) =>
+    renderSidebar(representativeState({ navigation_admission_open: true, ...overrides })).match(/<button class="ui-button sidebar-new"[^>]*>/)?.[0] ?? "";
+  const project_rows = [{ project_id: "project-a", label: "売上の集計", path: "C:/work" }];
+  assert.match(button({ project_rows, selected_project_index: 0 }), /data-action="new-project-session" data-index="0" data-focus-key="sidebar:new-chat" title="「売上の集計」/);
+  assert.match(button({ project_rows, selected_project_index: -1 }), /data-action="new-chat" data-focus-key="sidebar:new-chat" title="このPCで/);
+  assert.match(button({ project_rows, selected_project_index: 0, hub_project_open: true }), /data-action="new-chat" data-focus-key="sidebar:new-chat" title="開いているHub/);
+  assert.equal(initiatingTriggerYieldsToComposerFocus({ mutationName: "new_project_session", activeAction: "new-project-session",
+    activeFocusKey: "sidebar:new-chat", selectedProjectId: "project-a" }), true);
 });

@@ -1,6 +1,6 @@
 import { DesktopE2eError } from "../core/execution.mjs";
 import { createCompanionContext } from "../core/run_context.mjs";
-import { normalizeHubBrowserOptions, startHubBrowserResource } from "../drivers/hub_browser_resource.mjs";
+import { normalizeHubBrowserOptions, startHubBrowserResource, openHubView } from "../drivers/hub_browser_resource.mjs";
 import { WebviewInput } from "../drivers/webview_input.mjs";
 import { prepareDesktopFixture } from "./fixture.mjs";
 import { captureScenarioScreenshot, invokeDesktopCommand } from "./observations.mjs";
@@ -137,7 +137,7 @@ export function createSharedWorkIsolationScenario(options = {}) {
         await enroll(a);
         // The physical Windows name is initially identical. Rename the approved
         // PC through the normal Hub control before the second independent join.
-        await page.locator("#network-clients-refresh").click();
+        await openHubView(page, "clients"); await page.locator("#network-clients-refresh").click();
         const row = page.locator(`[data-id="device:${a.identity.network.device_id}"]`);
         await row.locator("details[data-device-identity] > summary").click();
         await row.getByRole("button", { name: /を管理$/ }).click();

@@ -94,12 +94,21 @@ export interface NewSessionRetryFocusContext {
   promptTarget: object | null;
 }
 
+const SIDEBAR_NEW_CHAT_FOCUS_KEY = "sidebar:new-chat";
+
 const NEW_CHAT_FOCUS_KEYS = new Set([
+  SIDEBAR_NEW_CHAT_FOCUS_KEY,
   "quick-chat:new-session",
   "titlebar-menu:file:new-chat",
   "palette-action:new-chat",
   "shortcut-action:new-chat",
 ]);
+
+/** The project's own button, or the sidebar's main button while that project is selected. */
+function isProjectNewSessionFocusKey(focusKey: string | null, projectId: string | null): boolean {
+  return projectId !== null
+    && (focusKey === `project:${projectId}:new-session` || focusKey === SIDEBAR_NEW_CHAT_FOCUS_KEY);
+}
 
 /**
  * A completed new-session mutation intentionally transfers focus from its exact initiating control
@@ -118,7 +127,7 @@ export function initiatingTriggerYieldsToComposerFocus(
   return context.mutationName === "new_project_session"
     && context.activeAction === "new-project-session"
     && context.selectedProjectId !== null
-    && context.activeFocusKey === `project:${context.selectedProjectId}:new-session`;
+    && isProjectNewSessionFocusKey(context.activeFocusKey, context.selectedProjectId);
 }
 
 export function beginNewChatFocusContinuation(
@@ -164,7 +173,7 @@ export function beginNewProjectSessionFocusContinuation(
     || requestOwner === null
     || expectedProjectId === null
     || activeAction !== "new-project-session"
-    || activeFocusKey !== `project:${expectedProjectId}:new-session`
+    || !isProjectNewSessionFocusKey(activeFocusKey, expectedProjectId)
   ) {
     return null;
   }
@@ -269,7 +278,7 @@ function initiatingRouteStillOwnsFocus(
     && continuation.activeFocusKey === activeFocusKeyOf(currentActiveElement)
     && (
       continuation.mutationName === "new_project_session"
-        ? continuation.activeFocusKey === `project:${continuation.targetProjectId}:new-session`
+        ? isProjectNewSessionFocusKey(continuation.activeFocusKey, continuation.targetProjectId)
         : NEW_CHAT_FOCUS_KEYS.has(continuation.activeFocusKey)
     );
 }

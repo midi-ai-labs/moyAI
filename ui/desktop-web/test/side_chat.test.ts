@@ -16,6 +16,7 @@ import {
   renderSideChatDeleteConfirmation,
 } from "../src/render.ts";
 import { renderTranscriptRows } from "../src/render_transcript.ts";
+import type { TranscriptRow } from "../src/types.ts";
 import {
   createDesktopRenderModel,
   DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
@@ -1671,6 +1672,32 @@ test("cached transcript Markdown follows visible text while quoted and edited ac
   assert.deepEqual([...markdownCache.keys()], ["new answer"]);
   renderTranscriptRows([], { markdownCache });
   assert.equal(markdownCache.size, 0);
+});
+
+test("a finished review folds the earlier report and keeps the last one open", () => {
+  const row = (row_kind: TranscriptRow["row_kind"], body: string, id: string): TranscriptRow => (
+    { row_kind, stable_history_identity: id, step: "", title: "", body, file_changes: [] });
+  const report = "The total was wrong because three returns were added.";
+  const last = "Three returns were added and one row was counted twice.";
+  const turn = (summary: TranscriptRow["row_kind"], ...answers: string[]) => [
+    row("user", "fix the total", "u"), row(summary, "", "w"),
+    ...answers.map((body, index) => row("assistant", body, `a${index}`)),
+  ];
+  const folded = (rows: TranscriptRow[]) => renderTranscriptRows(rows).match(/見直し前の報告/g)?.length ?? 0;
+
+  const html = renderTranscriptRows(turn("work_summary_completed", report, last), { sideChatQuoteOwnerSessionId: "s" });
+  const details = /<details data-details-key="earlier-report:[^"]+">[\s\S]*?<\/details>/.exec(html)?.[0] ?? "";
+  assert.ok(details.includes(report) && details.includes("quote-selection-to-side-chat"));
+  assert.ok(!details.includes(last) && html.includes(last));
+
+  assert.equal(folded(turn("work_summary_completed", last)), 0);
+  assert.equal(folded(turn("work_summary_completed", report, "As reported above.")), 0);
+  // The review may still fail, so its report stays the readable result until the turn completes.
+  for (const kind of ["work_summary_running", "work_summary_failed", "work_summary_cancelled"] as const) {
+    assert.equal(folded(turn(kind, report, last)), 0);
+  }
+  // Answers of separate requests never fold each other.
+  assert.equal(folded([...turn("work_summary_completed", report), ...turn("work_summary_completed", last)]), 0);
 });
 
 test("settled canonical transcript and artifact rows expose one native quote action", () => {

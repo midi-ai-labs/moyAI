@@ -71,6 +71,10 @@ const FINISH = Object.freeze({
   selector: '[data-surface="initial-setup"] button[data-action="finish-initial-setup"]',
   identity: { tag: "BUTTON", action: "finish-initial-setup" },
 });
+const OTHER_WAYS = Object.freeze({
+  selector: '[data-surface="initial-setup"] details[data-details-key="initial-setup-other-ways"] > summary',
+  identity: { tag: "DETAILS", detailsKey: "initial-setup-other-ways" },
+});
 const IMPORT_CONFIG = Object.freeze({
   selector: '[data-surface="initial-setup"] button[data-action="import-config-toml"]',
   identity: { tag: "BUTTON", action: "import-config-toml" },
@@ -745,6 +749,7 @@ export function createSettingsInitialSetupScenario() {
         const initialStart = (await waitForStep(firstCdp, provider, context, "start")).value.surface;
         observations.push(initialStart);
 
+        await trustedClick(input, OTHER_WAYS);
         const nativeBefore = await snapshotOwnedTopLevelWindows(state.nativeOwner);
         const importCommandStart = (await commands.snapshot()).sequence;
         const importActivation = await trustedClick(input, IMPORT_CONFIG);

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createCompanionContext } from "../core/run_context.mjs";
 import { prepareDesktopFixtureEnvironment } from "../core/desktop_isolation.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
-import { normalizeHubBrowserOptions, startHubBrowserResource } from "../drivers/hub_browser_resource.mjs";
+import { normalizeHubBrowserOptions, startHubBrowserResource, openHubRegister, openHubView } from "../drivers/hub_browser_resource.mjs";
 import { startSharedWorkflowProvider } from "../drivers/shared_work_runner_fixture.mjs";
 import { createManagedExecutionRunner } from "../drivers/managed_execution_runner.mjs";
 import { WebviewInput, assertTrustedTextInsertion } from "../drivers/webview_input.mjs";
@@ -114,7 +114,7 @@ export async function prepareOnboardingHubModels({ page, hub, providerBaseUrl, m
     const identity = JSON.stringify([provider.registeredEndpoint, model, provider.apiKey]);
     if (registrations.has(identity)) { expected[role] = registrations.get(identity); continue; }
     const label = role === "main" ? "WinBの標準AI" : role === "side_chat" ? "WinBのSub AI" : "WinBのApprove AI";
-    await page.locator("#endpoint").fill(provider.providerBaseUrl);
+    await openHubRegister(page); await page.locator("#endpoint").fill(provider.providerBaseUrl);
     try { await page.locator("#api-key").fill(provider.apiKey ?? ""); }
     catch { throw new DesktopE2eError("harness", "onboarding-private-key-input", "Could not enter the private upstream credential"); }
     await page.locator("#profile").selectOption("openai_compatible_chat");
@@ -239,7 +239,7 @@ export function createOnboardingWinAbScenario(options = {}) {
         await checkpoint(pc, entry === "hub" ? "registered-before-execution" : "registered-before-person");
       }
       async function renameDevice(pc) {
-        await page.locator("#network-clients-refresh").click();
+        await openHubView(page, "clients"); await page.locator("#network-clients-refresh").click();
         const row = page.locator(`[data-id="device:${pc.identity.network.device_id}"]`);
         await row.locator("details[data-device-identity] > summary").click(); await row.getByRole("button", { name: /を管理$/ }).click();
         await page.locator("#network-device-label").fill(pc.label); await page.locator("#network-device-save").click(); await page.locator("#network-device-dialog").waitFor({ state: "hidden" });

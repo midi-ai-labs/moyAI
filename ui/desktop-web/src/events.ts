@@ -94,6 +94,7 @@ import {
 } from "./utils.ts";
 import {
   activateSettingsSectionNavigation,
+  followSettingsScroll,
   settingsSurfaceIdentity,
 } from "./settings_surface.ts";
 import {
@@ -749,6 +750,9 @@ function installDelegatedActionEvents(context: ActionContext): void {
   };
   document.addEventListener("input", updateSettingsControl);
   document.addEventListener("change", updateSettingsControl);
+  document.addEventListener("scroll", (event) => {
+    if (event.target instanceof HTMLElement && event.target.matches(".settings-content")) followSettingsScroll(event.target);
+  }, { capture: true, passive: true });
   document.addEventListener("focusout", (event) => {
     if (event.target instanceof Element && event.target.closest(".hub-modal")) {
       // Apply a deferred passive model-list refresh only after the user leaves its controls.
@@ -794,7 +798,7 @@ function installDelegatedActionEvents(context: ActionContext): void {
     if (!currentState) return;
     if (handleSettingsNavigationClick(event, currentState)) return;
     const node = target.closest<HTMLElement>("[data-action]");
-    if (!node || (node instanceof HTMLButtonElement && node.disabled)) return;
+    if (!node || (node instanceof HTMLButtonElement && (node.disabled || node.getAttribute("aria-disabled") === "true"))) return;
     if (
       node.hasAttribute("data-window-control")
       && titlebarDragGesture.consumeWindowControlClickSuppression(event.detail > 0)
@@ -1321,13 +1325,19 @@ function validateSettingsForm(
     else control.setAttribute("aria-invalid", "true");
   }
   if (validation) {
+    // Name the item as the screen does; the key is only a fallback.
+    const invalidControl = visibleValidation.ok ? undefined
+      : controls.find((control) => control.dataset.configKey === visibleValidation.invalidKey);
+    const invalidLabel = invalidControl?.labels?.[0];
+    const environmentName = invalidLabel?.querySelector(".env-badge")?.textContent ?? "";
+    const invalidName = invalidLabel?.textContent?.replace(environmentName, "").trim() || visibleValidation.invalidKey;
     validation.textContent = visibleValidation.ok
       ? initialSetup
         ? "入力形式は問題ありません。"
         : context.uiState.configDirty
           ? "未保存の設定があります。適用、保存、または変更を破棄してから別画面の設定を変更できます。"
           : "入力形式は問題ありません。"
-      : `${visibleValidation.invalidKey}: ${visibleValidation.message}`;
+      : `${invalidName}: ${visibleValidation.message}`;
     validation.classList.toggle("ok", visibleValidation.ok);
     validation.classList.toggle("error", !visibleValidation.ok);
   }

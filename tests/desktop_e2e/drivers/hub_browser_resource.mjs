@@ -123,3 +123,16 @@ export async function startHubBrowserResource({ context, sink, phase = "prepared
     throw error;
   }
 }
+
+/** Hub management shows one view at a time. Open it from the sidebar unless it is already open. */
+export async function openHubView(page, id) {
+  if (await page.locator(`#${id}`).isVisible()) return;
+  await page.locator(`nav a[href="#${id}"]`).click();
+  await page.locator(`#${id}`).waitFor({ state: "visible" });
+}
+/** Open the model registration window, keeping one that is already open. */
+export async function openHubRegister(page) {
+  if (await page.locator("#register-dialog").isVisible()) return;
+  await openHubView(page, "models");
+  await page.locator("#open-register").click();
+}

@@ -51,7 +51,7 @@ export function renderMemory(view: MemoryView, project: string | null): string {
     ? `<p>このPCの同じプロジェクトで、前の会話の決定や訂正を新しい会話に引き継ぎます。初期設定はオンです。</p>
        <p>オンにしてからの仕事が終わり、10分間操作がなければ、会話の発言と回答、メモリの索引をその会話のAIに送って整理します。終了時に残った整理は次の起動後に再開します。接続先によっては利用料がかかります。</p>
        <p>整理の前でも、同じプロジェクトの別の会話から未整理の発言と最後の回答を参照できます。オフにすると整理と次の依頼からの参照を止めます。保存したメモは残ります。</p>
-       <button type="button" data-memory="toggle" role="switch" aria-checked="${view.enabled}" aria-label="プロジェクトのメモリを使う">メモリを使う　${view.enabled ? "オン" : "オフ"}</button>`
+       <button type="button" class="ui-switch-row" data-memory="toggle" role="switch" aria-checked="${view.enabled}" aria-label="プロジェクトのメモリを使う"><span>メモリを使う</span><strong>${view.enabled ? "オン" : "オフ"}</strong><span class="toggle-ui" aria-hidden="true"></span></button>`
     : !view.enabled ? "<p>メモリはオフです。設定の「メモリ」でオンにできます。</p>"
     : `<p>新しい会話の参考に使います。ご自分で直したメモをAIが上書きすることはありません。メモは操作の許可には使いません。</p>
         <p class="memory-result">${escapeHtml(organizationStatus(view.last))}</p>
@@ -73,7 +73,7 @@ export async function openMemory(state: DesktopWebState, index?: number): Promis
   const target = index === undefined ? {} : rowMutationArgs(state, index, row?.project_id);
   if (!target) return;
   const dialog = document.createElement("dialog");
-  dialog.className = "project-memory";
+  dialog.className = "project-memory ui";
   dialog.setAttribute("aria-labelledby", "memory-heading");
   const send = (request: Record<string, unknown>) => command<MemoryView>("project_memory", { ...target, request });
   let view = await send({ op: "view" });

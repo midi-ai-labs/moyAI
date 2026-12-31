@@ -3623,11 +3623,11 @@ test("access-mode control consumes the Rust mutation capability", () => {
     },
   });
   assert.match(
-    renderTopbar(enabled),
+    renderComposer(enabled),
     /data-action="toggle-access"[^>]*aria-disabled="false"(?![^>]*\sdisabled(?:\s|>|=))[^>]*>/,
   );
   assert.match(
-    renderTopbar(disabled),
+    renderComposer(disabled),
     /data-action="toggle-access"[^>]*aria-disabled="true"[^>]*\sdisabled>/,
   );
 });
@@ -3665,7 +3665,7 @@ test("drive-root projects use the selected Rust display label without changing p
   const topbar = renderTopbar(state);
   assert.match(
     topbar,
-    /data-action="open-workspace-folder" title="R:\/">MappedProjectFolder<\/button>/,
+    /data-action="open-workspace-folder" title="R:\/">[^\n]*<span>MappedProjectFolder<\/span><\/button>/,
   );
 
   const thread = renderThreadContent(state);
@@ -4476,11 +4476,11 @@ test("provider catalog completion is rejected after an ABA draft edit", () => {
   const rejectedHtml = renderOverlay(view);
   assert.match(
     rejectedHtml,
-    /data-action="apply-provider-session" >設定ファイルに保存せず適用/,
+    /data-action="apply-provider-session" >保存せず適用/,
   );
   assert.match(
     rejectedHtml,
-    /data-action="save-provider-global" >設定ファイルに保存/,
+    /data-action="save-provider-global" >保存/,
   );
 
   const reloadRequest = beginProviderCatalogRequest(ui, completion);
@@ -4524,11 +4524,11 @@ test("provider catalog completion is rejected after an ABA draft edit", () => {
   const reloadedHtml = renderOverlay(reloadedView);
   assert.match(
     reloadedHtml,
-    /data-action="apply-provider-session" >設定ファイルに保存せず適用/,
+    /data-action="apply-provider-session" >保存せず適用/,
   );
   assert.match(
     reloadedHtml,
-    /data-action="save-provider-global" >設定ファイルに保存/,
+    /data-action="save-provider-global" >保存/,
   );
 });
 
@@ -4861,11 +4861,11 @@ test("initial setup makes durable save primary and explains its blocking alterna
     const applyAction = overlay === "config" ? "apply-session-config" : "apply-provider-session";
     assert.match(
       html,
-      new RegExp(`class="setup-primary-action" data-action="${saveAction}"(?![^>]*\\sdisabled(?:\\s|>))[^>]*>設定を保存して開始</button>`),
+      new RegExp(`class="(?:setup-primary-action|ui-button main)" data-action="${saveAction}"(?![^>]*\\sdisabled(?:\\s|>))[^>]*>設定を保存して開始</button>`),
     );
     assert.match(
       html,
-      new RegExp(`class="setup-secondary-action" data-action="${applyAction}"[^>]*>設定ファイルに保存せず適用</button>`),
+      new RegExp(`class="(?:setup-secondary-action|ui-button)" data-action="${applyAction}"[^>]*>設定ファイルに保存せず適用</button>`),
     );
     assert.match(html, /role="group" aria-label="初期設定の完了方法" aria-describedby="initial-setup-action-help"/);
     assert.match(html, /TOMLのファイル選択をキャンセルしても設定は変わりません。/);
@@ -4874,13 +4874,13 @@ test("initial setup makes durable save primary and explains its blocking alterna
   }
 
   const preferences = renderOverlay(projection({ overlay: "config" }), local);
-  assert.match(preferences, /data-action="apply-session-config"[^>]*>設定ファイルに保存せず適用</);
-  assert.match(preferences, /data-action="save-global-config"[^>]*>設定ファイルに保存</);
+  assert.match(preferences, /data-action="apply-session-config"[^>]*>保存せず適用</);
+  assert.match(preferences, /class="main" data-action="save-global-config"[^>]*>保存</);
   assert.doesNotMatch(preferences, /setup-primary-action/);
 
   const provider = renderOverlay(projection({ overlay: "provider" }), local);
-  assert.match(provider, /data-action="apply-provider-session"[^>]*>設定ファイルに保存せず適用</);
-  assert.match(provider, /data-action="save-provider-global"[^>]*>設定ファイルに保存</);
+  assert.match(provider, /data-action="apply-provider-session"[^>]*>保存せず適用</);
+  assert.match(provider, /data-action="save-provider-global"[^>]*>保存</);
   assert.doesNotMatch(provider, /setup-primary-action/);
 
   const blocked = projection({ overlay: "config" });
@@ -4917,7 +4917,7 @@ test("Settings renders independent Approve connection fields and shows Main inhe
   assert.match(inherited, /id="approve-model"[^>]*value="fast-reviewer"/);
   assert.match(inherited, /id="approve-api-key-env"[^>]*value="APPROVE_API_KEY"/);
   assert.match(inherited, /id="approve-provider-profile"/);
-  assert.match(inherited, /href="#settings-provider">Main（メイン）/);
+  assert.match(inherited, /href="#settings-provider"[^>]*>Main（メイン）/);
   assert.match(inherited, /href="#settings-side-chat">Sub（サイドチャット）/);
   for (let index = 0; index < fields.length; index++) {
     assert.equal((inherited.match(new RegExp(`data-config-index="${index}"`, "g")) ?? []).length, 1,
@@ -5074,7 +5074,7 @@ test("Help exposes a Rust-owned accessible About dialog", () => {
   assert.match(html, /9\.8\.7-test/);
   assert.match(html, /License-ID/);
   assert.match(html, /Copyright notice from the bundled license/);
-  assert.match(html, /class="about-logo"[^>]*alt=""[^>]*aria-hidden="true"/);
+  assert.match(html, /<svg class="about-mark"[^>]*aria-hidden="true"/);
   assert.equal((html.match(/data-action="close-overlay"/g) ?? []).length, 3);
 });
 
@@ -5239,7 +5239,7 @@ test("dirty Settings close confirmation is modal, target-scoped, and has no back
     kind: "settings_close",
     expectedTarget: projection().config_target,
   });
-  assert.match(html, /class="modal confirmation settings-close-confirmation" role="alertdialog"/);
+  assert.match(html, /class="modal ui confirmation settings-close-confirmation" role="alertdialog"/);
   assert.match(html, /aria-labelledby="settings-close-confirm-title"/);
   assert.match(html, /aria-describedby="settings-close-confirm-summary"/);
   assert.match(html, /data-action="cancel-local-confirm"/);
@@ -5673,10 +5673,11 @@ test("every Settings field has unique connected help, validation, and explicit l
     .exec(html)?.[1] ?? "";
   assert.match(contextHelp, /範囲: 0以上4294967295以下/);
   assert.doesNotMatch(contextHelp, /設定キー:|形式:|環境変数:/);
-  const technicalDetails = Array.from(html.matchAll(/(<details\b[^>]*class="settings-field-technical"[^>]*>)([\s\S]*?)<\/details>/g))
+  const technicalDetails = Array.from(html.matchAll(/(<p class="settings-field-technical">)([\s\S]*?)<\/p>/g))
     .find((match) => match[2].includes("設定キー: model.context_window。"));
   assert.ok(technicalDetails, "technical metadata remains available without expanding the primary field help");
-  assert.doesNotMatch(technicalDetails[1], /\sopen(?:\s|>)/, "technical metadata is collapsed initially");
+  assert.match(html, /<input type="checkbox" role="switch" id="settings-show-technical"[^>]*\/>技術詳細を表示/);
+  assert.doesNotMatch(html, /id="settings-show-technical"[^>]*\schecked/, "technical metadata is hidden initially");
   assert.match(technicalDetails[2], /形式: 整数/);
   assert.match(technicalDetails[2], /環境変数: MOYAI_CONTEXT_WINDOW/);
   assert.doesNotMatch(technicalDetails[2], /<(?:input|select|textarea)\b/, "collapsing metadata must not hide an editor");

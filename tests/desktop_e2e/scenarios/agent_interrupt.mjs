@@ -42,6 +42,11 @@ const SEND = Object.freeze({
   selector: 'section.composer button[data-action="send"]',
   identity: { tag: "BUTTON", action: "send" },
 });
+// The output pane stays closed until the user opens it.
+const OUTPUT_PANE = Object.freeze({
+  selector: 'header.topbar button[data-action="toggle-artifact-pane"]',
+  identity: { tag: "BUTTON", action: "toggle-artifact-pane" },
+});
 const OUTPUT_AGENT_TRIGGER = Object.freeze({
   selector: 'aside.artifact-pane[data-pane-mode="output"] button.output-agent-trigger[data-action="show-agent-pane"]',
   identity: { tag: "BUTTON", action: "show-agent-pane" },
@@ -724,12 +729,13 @@ export function createAgentInterruptScenario(options = {}) {
         if (childToolCalls > 0) {
           const history = await executeAgentHistoryPage({
             cdp, input, commandProbe, provider, sink, count: childToolCalls, agentPath: AGENT_INTERRUPT_PATH,
-            selectors: { output: OUTPUT_AGENT_TRIGGER, card: AGENT_LIST_CARD, interrupt: INTERRUPT },
+            selectors: { pane: OUTPUT_PANE, output: OUTPUT_AGENT_TRIGGER, card: AGENT_LIST_CARD, interrupt: INTERRUPT },
           });
           state.acceptedLedger = history.acceptedLedger;
           return history.result;
         }
 
+        await trustedClick(input, OUTPUT_PANE);
         const inFlight = await waitForProductStage({
           label: "completed root and one exact held child interrupt target",
           timeoutMs: 60_000,

@@ -53,7 +53,7 @@ export function renderManagedAiConnection(local: HubPresentation | undefined, co
     <p id="ai-${context}-feedback" class="hub-help" data-settings-passive="ai-${context}-feedback" role="status">${escapeHtml(feedback || hubErrorText(projection?.error))}</p>
     <div class="hub-connection-actions"><button data-action="hub-save-${context === "side_chat" ? "side" : context}" ${hubCanSave(state, context) ? "" : "disabled"}>${state.pending === context ? "保存しています…" : "モデル選択を保存"}</button><button data-action="hub-refresh" ${state.pending ? "disabled" : ""}>最新情報を取得</button></div>
     ${context === "approve" ? `<div data-settings-passive="ai-approve-inheritance-slot">${inheritsMain ? '<p class="hub-help" data-settings-passive="ai-approve-inheritance">Approveは未設定のため、Mainのモデルを使います。Approve用のモデルを選択・保存すると、Mainと別に承認を審査します。</p>' : ""}</div>` : ""}
-    <p class="hub-help">Main・Sub・Approveは別々に保存します。共有仕事には、実行するPCのMainのモデル選択を使います。</p>
+    ${context === "main" ? '<p class="hub-help">Main・Sub・Approveは別々に保存します。共有仕事には、実行するPCのMainのモデル選択を使います。</p>' : ""}
   </div>`;
 }
 
@@ -66,8 +66,8 @@ function renderHubComparisonSlot(projection: HubPresentation["projection"], cont
 
 export function renderHubOverlay(input?: HubPresentation, network?: DeviceNetworkPresentation, shared?: SharedWorkPresentation): string {
   const local = input ?? createHubUiState();
-  return `<div class="modal-backdrop"><section class="modal settings-modal hub-modal" data-modal="hub" data-surface="hub" role="dialog" aria-modal="true" aria-labelledby="hub-dialog-title" tabindex="-1">
-    <header class="hub-modal-header"><div><h2 id="hub-dialog-title">moyAI Hub</h2></div><button class="icon-button" data-action="close-overlay" aria-label="閉じる">${icon("x")}</button></header>
+  return `<div class="modal-backdrop"><section class="modal settings-modal ui hub-modal" data-modal="hub" data-surface="hub" role="dialog" aria-modal="true" aria-labelledby="hub-dialog-title" tabindex="-1">
+    <header class="hub-modal-header"><h2 id="hub-dialog-title">moyAI Hub</h2><button class="ui-button icon" data-action="close-overlay" aria-label="閉じる">${icon("x")}</button></header>
     <nav class="hub-tabs" aria-label="Hub設定の分類"><button id="hub-tab-devices" data-action="hub-tab-devices" aria-controls="hub-panel-devices" aria-pressed="${local.tab === "devices"}">PCの接続</button><button data-action="show-config">AIの接続</button></nav>
     <div class="hub-modal-body settings-content"><div id="hub-panel-devices" data-hub-panel="devices">${renderDeviceNetwork(network, shared)}</div></div>
     <footer class="hub-modal-footer"><button data-action="close-overlay">閉じる</button></footer>

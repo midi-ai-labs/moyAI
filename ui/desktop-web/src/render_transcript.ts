@@ -55,6 +55,7 @@ export function renderTranscriptRows(
     if (anchor.row.row_kind.startsWith("work_summary")) lastWorkSummaryIndex = index;
   });
   const lastAgentSummaryIndexes = lastAgentSummaryIndexByPath(anchors);
+  const earlierReports = earlierReportIndexes(rows);
   const pendingAgentEvents: AgentHistoryEvent[] = [];
   const rendered: string[] = [];
 
@@ -94,6 +95,7 @@ export function renderTranscriptRows(
       options.sideChatQuoteOwnerSessionId ?? null,
       options.editableUserHistoryId ?? null,
       cache,
+      earlierReports.has(index) ? prefixedAnchorId(prefix, anchor.detailsId) : null,
     ));
   });
   if (pendingAgentEvents.length > 0) {
@@ -122,7 +124,6 @@ function renderHistoryRail(anchors: readonly TranscriptAnchor[]): string {
   return `
     <nav class="history-rail" aria-label="会話履歴">
       <div class="history-rail-markers" style="--history-marker-count: ${markers.length}">
-        <span class="history-rail-label" aria-hidden="true">履歴</span>
         ${markers.map((anchor) => `
           <button type="button" class="history-rail-marker history-kind-${escapeHtml(anchor.row.row_kind)}"
             data-action="jump-history-anchor" data-history-target="${escapeHtml(anchor.id)}"
@@ -162,12 +163,41 @@ function railAnchors(anchors: readonly TranscriptAnchor[]): TranscriptAnchor[] {
   return sampled;
 }
 
+/**
+ * Reports given before a review, which the last report of the same finished turn replaces.
+ * A completed turn keeps several answers only when a review followed one of them. A last
+ * answer much shorter than the report ("As reported above.") does not replace it, so that
+ * report stays open.
+ */
+function earlierReportIndexes(rows: readonly TranscriptRow[]): ReadonlySet<number> {
+  const earlier = new Set<number>();
+  let answers: number[] | null = null;
+  const finishTurn = () => {
+    const last = answers?.at(-1);
+    if (answers && last !== undefined) {
+      const lastLength = rows[last]!.body.trim().length;
+      for (const index of answers.slice(0, -1)) {
+        if (lastLength * 2 >= rows[index]!.body.trim().length) earlier.add(index);
+      }
+    }
+    answers = null;
+  };
+  rows.forEach((row, index) => {
+    if (row.row_kind === "user" || row.row_kind.startsWith("work_summary")) finishTurn();
+    if (row.row_kind === "work_summary_completed") answers = [];
+    else if (row.row_kind === "assistant") answers?.push(index);
+  });
+  finishTurn();
+  return earlier;
+}
+
 function renderTranscriptRow(
   row: TranscriptRow,
   anchorId: string,
   sideChatQuoteOwnerSessionId: string | null,
   editableUserHistoryId: string | null,
   cache?: Map<string, string>,
+  earlierReportDetailsId: string | null = null,
 ): string {
   if (row.row_kind === "file_changes") {
     return renderFileChanges(row, anchorId, sideChatQuoteOwnerSessionId);
@@ -183,15 +213,21 @@ function renderTranscriptRow(
     markdown = renderMarkdown(row.body);
     if (durableIdentity) cache?.set(row.body, markdown);
   }
+  const content = `
+        <div class="markdown-body">${markdown}</div>
+        ${renderMessageTools([
+          row.row_kind === "user" && durableIdentity === editableUserHistoryId ? `<div class="message-edit-actions"><span>作成済みファイルや起動中のアプリは元に戻りません。</span><button type="button" data-action="edit-local-message" data-value="${escapeHtml(durableIdentity)}">編集して再送</button></div>` : "",
+          quoteSourceKind && durableIdentity ? renderSideChatQuoteAction(durableIdentity) : "",
+        ])}`;
   return `
-    <article class="message ${escapeHtml(row.row_kind)}" data-history-anchor="${escapeHtml(anchorId)}" tabindex="-1" data-focus-key="history:${escapeHtml(anchorId)}"
+    <article class="message ${escapeHtml(row.row_kind)}${earlierReportDetailsId ? " earlier-report" : ""}" data-history-anchor="${escapeHtml(anchorId)}" tabindex="-1" data-focus-key="history:${escapeHtml(anchorId)}"
       ${durableIdentity ? `data-history-identity="${escapeHtml(durableIdentity)}"` : ""}
       ${quoteSourceKind ? `data-side-chat-quote-source-kind="${quoteSourceKind}" data-side-chat-quote-owner-session-id="${escapeHtml(sideChatQuoteOwnerSessionId ?? "")}"` : ""}>
       <div class="message-body">
         ${routineConversation ? "" : `<h2>${escapeHtml(row.title)}</h2>`}
-        <div class="markdown-body">${markdown}</div>
-        ${row.row_kind === "user" && durableIdentity === editableUserHistoryId ? `<div class="message-edit-actions"><button type="button" data-action="edit-local-message" data-value="${escapeHtml(durableIdentity)}">編集して再送</button><span>作成済みファイルや起動中のアプリは元に戻りません。</span></div>` : ""}
-        ${quoteSourceKind && durableIdentity ? renderSideChatQuoteAction(durableIdentity) : ""}
+        ${earlierReportDetailsId
+          ? `<details data-details-key="earlier-report:${escapeHtml(earlierReportDetailsId)}"><summary data-focus-key="earlier-report:${escapeHtml(anchorId)}">見直し前の報告</summary><div class="earlier-report-body">${content}</div></details>`
+          : content}
       </div>
     </article>
   `;
@@ -216,7 +252,7 @@ function renderFileChanges(
       <div class="message-body">
         <h2>${escapeHtml(row.title)}</h2>
         ${body}
-        ${quoteSourceKind && durableIdentity ? renderSideChatQuoteAction(durableIdentity) : ""}
+        ${renderMessageTools([quoteSourceKind && durableIdentity ? renderSideChatQuoteAction(durableIdentity) : ""])}
       </div>
     </article>
   `;
@@ -228,6 +264,12 @@ function sideChatQuoteSourceKind(row: TranscriptRow): "transcript" | "artifact" 
     return "artifact";
   }
   return null;
+}
+
+/** What can be done to one message; the stylesheet shows it on hover and keyboard focus. */
+function renderMessageTools(tools: readonly string[]): string {
+  const present = tools.filter(Boolean);
+  return present.length > 0 ? `<div class="message-tools">${present.join("")}</div>` : "";
 }
 
 function renderSideChatQuoteAction(historyItemId: string): string {
@@ -421,13 +463,13 @@ function renderOrphanAgentEvents(
 
 function renderWorkHistoryItem(item: WorkHistoryItem): string {
   return `
-    <div class="work-history-event">
+    <div class="work-history-event" data-work-status="${escapeHtml(item.status)}">
       <span class="work-history-event-icon" aria-hidden="true">${workHistoryGlyph(item.status)}</span>
       <span class="work-history-event-copy">
         <strong>${escapeHtml(item.label)}</strong>
         ${item.detail ? `<small>${escapeHtml(item.detail)}</small>` : ""}
       </span>
-      ${item.status ? `<span class="work-history-event-status">${escapeHtml(item.status)}</span>` : ""}
+      ${item.status ? `<span class="work-history-event-status${item.status === "完了" ? " sr-only" : ""}">${escapeHtml(item.status)}</span>` : ""}
     </div>
   `;
 }

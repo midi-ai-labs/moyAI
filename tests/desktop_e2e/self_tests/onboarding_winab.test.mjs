@@ -89,6 +89,7 @@ function modelPreparationFixture({ failKeyInput = false, deploymentPatch = {}, i
     filter: () => locator(selector),
     getByRole: (role, options) => { assert.equal(role, "option"); assert.equal(options.exact, true); return locator(selector, options.name); },
     waitFor: async () => {},
+    isVisible: async () => true,
     getAttribute: async name => { assert.equal(name, "value"); return snapshot.store.catalog.models.find(model => model.label === label)?.id ?? null; },
     fill: async value => {
       if (selector === "#api-key") {

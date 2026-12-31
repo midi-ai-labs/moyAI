@@ -87,7 +87,7 @@ export function managementRowsMatch(surface, kind, expectedIds, archived = {}) {
     const id = idOf(row);
     const matches = dom.filter((entry) => entry.focus_key === `${kind}:${id}:select`);
     return matches.length === 1 && matches[0].visible === true && matches[0].enabled === true
-      && matches[0].title === row.label
+      && matches[0].title === (row.title?.trim() || row.label)
       && (!Object.hasOwn(archived, id) || row.archived === archived[id]);
   });
 }

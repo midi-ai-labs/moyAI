@@ -32,7 +32,7 @@ export function renderFileViewPane(
   const tab = presentation.tabs.find((candidate) => candidate.path === presentation.activePath) ?? null;
   if (!tab) return "";
   return `
-    <aside class="artifact-pane file-view-pane" data-pane-mode="file" aria-labelledby="file-view-heading">
+    <aside class="ui artifact-pane file-view-pane" data-pane-mode="file" aria-labelledby="file-view-heading">
       <div class="pane-title">
         <h2 id="file-view-heading">ファイル</h2>
         <div class="pane-actions">${paneActions}</div>

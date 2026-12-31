@@ -2,7 +2,7 @@ import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { waitForObservation } from "../core/deadline.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
-import { normalizeHubBrowserOptions, startHubBrowserResource } from "../drivers/hub_browser_resource.mjs";
+import { normalizeHubBrowserOptions, startHubBrowserResource, openHubRegister, openHubView } from "../drivers/hub_browser_resource.mjs";
 import { WebviewInput, assertTrustedProbeSequence } from "../drivers/webview_input.mjs";
 import { snapshotOwnedTopLevelWindows, selectFreshOwnedRootWindow, openFilePathInOwnedNativeDialog,
   probeExactOwnedWindow, closeOwnedWindowForCleanup, captureOwnedWindowPng } from "../drivers/windows_native_input.mjs";
@@ -90,9 +90,12 @@ export async function trustedFocus(input, cdp, target) {
     try { await input.pressKey("Tab"); } finally { await input.keyUp("Shift"); }
   }
   let focused = false, reentered = false;
+  const visited = [];
   for (let count = 0; count <= navigationBudget; ++count) {
     const observation = await cdp.evaluate(`(() => { const nodes = document.querySelectorAll(${JSON.stringify(target.selector)});
-      return { count: nodes.length, focused: nodes.length === 1 && document.activeElement === nodes[0] }; })()`);
+      return { count: nodes.length, focused: nodes.length === 1 && document.activeElement === nodes[0],
+        active: [document.activeElement?.tagName, document.activeElement?.id, document.activeElement?.dataset?.action, document.activeElement?.dataset?.value].filter(Boolean).join(" ") }; })()`);
+    visited.push(observation.active);
     if (observation.count !== 1) throw fail("Desktop control is not unique", { target, observation });
     if (observation.focused) {
       const { observation: geometry } = await input.observeExactTarget(target);
@@ -110,9 +113,12 @@ export async function trustedFocus(input, cdp, target) {
       focused = true; break;
     }
     if (count === navigationBudget) break;
+    // Buttons are unavailable while the Hub answers. A person sees that and waits;
+    // scripted keys would pass the target in a few milliseconds.
+    await waitForAvailableControl(cdp, target);
     await pressTab();
   }
-  if (!focused) throw new DesktopE2eError("harness", "hub-browser-focus-unreachable", "Desktop control cannot be reached by keyboard", { target, navigationBudget });
+  if (!focused) throw new DesktopE2eError("harness", "hub-browser-focus-unreachable", "Desktop control cannot be reached by keyboard", { target, navigationBudget, visited });
 }
 export async function trustedClick(input, cdp, target, sink) {
   await waitForAvailableControl(cdp, target);
@@ -202,13 +208,13 @@ export function createHubBrowserEnrollmentScenario(options = {}) {
       await page.goto(hub.url);
       await page.locator("#management-status").filter({ hasText: "Hub本体に接続中" }).waitFor();
       await page.locator('nav a[href="#models"]').click();
-      await page.locator("#endpoint").fill(provider.url);
+      await openHubRegister(page); await page.locator("#endpoint").fill(provider.url);
       provider.setModels(["fixture-alpha", "fixture-beta", "fixture-gamma"]);
       await page.locator("#profile").selectOption("openai_compatible_chat");
       await page.locator("#discover").click();
       await page.locator('#model option[value="fixture-alpha"]').waitFor({ state: "attached" });
       for (const [model, label, tools] of [["fixture-alpha", "Enrollment Main", true], ["fixture-beta", "Enrollment Side", true], ["fixture-gamma", "Enrollment Approve", false]]) {
-        await page.locator("#model").selectOption(model);
+        await openHubRegister(page); await page.locator("#model").selectOption(model);
         await page.locator("#label").fill(label);
         await page.locator("#allow-tools").setChecked(tools);
         await page.locator("#register").click();
@@ -407,6 +413,7 @@ export async function importDesktopHubParticipationFile({ context, runtime, cdp,
 /** GUI enrollment shared by combined Desktop scenarios; nativeState owns interrupted picker cleanup. */
 export async function enrollDesktopFromHubBrowser({ resource, context, runtime, cdp, input, sink, nativeState: state, entry = "hub", onEnrollmentError = null }) {
   const { page, hub } = resource;
+  await openHubView(page, "device-network");
   const downloading = page.waitForEvent("download");
   await page.locator("#network-save-config").click();
   const download = await downloading;

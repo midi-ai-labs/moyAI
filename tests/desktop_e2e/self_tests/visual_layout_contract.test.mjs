@@ -30,11 +30,11 @@ test("states keep distinct shapes and long text stays inside its box", () => {
   assert.deepEqual(staticFailures({ ...sample, hidden_notice_display: "flex" }), ["hidden-notice-visible"]);
 });
 
-test("the output toggle appears only when narrow and the composer stays left of the drawer", () => {
-  const wide = { toggle_display: "none" }, narrow = { toggle_display: "grid" };
+test("the output toggle is always reachable and the composer stays left of the drawer", () => {
+  const wide = { toggle_display: "flex" }, narrow = { toggle_display: "grid" };
   const opened = { collapsed: false, pane: { left: 740 }, composer: { right: 700 } };
   assert.deepEqual(narrowFailures(wide, narrow, opened), []);
-  assert.deepEqual(narrowFailures(narrow, narrow, opened), ["output-toggle-visible-when-wide"]);
+  assert.deepEqual(narrowFailures({ toggle_display: "none" }, narrow, opened), ["output-toggle-hidden-when-wide"]);
   assert.deepEqual(narrowFailures(wide, narrow, { ...opened, composer: { right: 800 } }), ["composer-under-drawer"]);
   assert.deepEqual(narrowFailures(wide, narrow, { ...opened, collapsed: true }), ["drawer-not-open"]);
 });

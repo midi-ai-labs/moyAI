@@ -165,7 +165,7 @@ async function expectView(cdp, label, accept, code) {
   }
 }
 
-const red = value => /^rgba?\((\d+), (\d+), (\d+)/.exec(value ?? "")?.slice(1).map(Number) ?? null;
+const red = value => /^(?:rgba?\(|color\(srgb )([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)/.exec(value ?? "")?.slice(1).map(Number) ?? null;
 const reddish = value => { const c = red(value); return c !== null && c[0] > c[1] && c[0] > c[2]; };
 const greenish = value => { const c = red(value); return c !== null && c[1] > c[0] && c[1] > c[2]; };
 

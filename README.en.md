@@ -110,7 +110,7 @@ To write the suggestion, moyAI sends the latest requests and replies to that con
 
 ### Formal verification mode (experimental)
 
-This mode uses Z3 and Lean to look for conflicts among the conditions and procedures in your documents or code. We are still evaluating whether it improves the work. It is off by default. Turn it on for one conversation with 形式検証モード in the input box. A conversation cannot return to off, so start a new one to work without it.
+This mode uses Z3 and Lean to look for conflicts among the conditions and procedures in your documents or code. We are still evaluating whether it improves the work. It is off by default. Turn it on for one conversation with the 形式検証 switch in the input box. A conversation cannot return to off, so start a new one to work without it.
 
 In this mode the AI writes the conditions it wants to check as formulas and runs the checks. Read the outcome under 形式検証の結果 next to the reply. The extra AI requests and checks take time and may add provider charges. Work continues when a check cannot run.
 

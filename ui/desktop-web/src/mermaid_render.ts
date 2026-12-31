@@ -24,6 +24,7 @@ const results = new Map<string, MermaidResult>();
 const queued = new Set<string>();
 let nextKey = 1;
 let nextRenderId = 1;
+let themeVersion = 0;
 let renderQueue: Promise<void> = Promise.resolve();
 let mermaidModule: Promise<MermaidApi> | null = null;
 
@@ -84,12 +85,25 @@ export function mermaidSvgWidth(svg: string): number | null {
 function loadMermaid(): Promise<MermaidApi> {
   mermaidModule ??= import("mermaid").then((module) => {
     const mermaid = module.default as unknown as MermaidApi;
-    mermaid.initialize({
+    const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+    const configure = () => mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
-      theme: "dark",
+      theme: scheme.matches ? "dark" : "neutral",
       suppressErrorRendering: true,
       fontFamily: "inherit",
+    });
+    configure();
+    // A drawn diagram carries its colours, so it is drawn again when Windows changes light and dark.
+    scheme.addEventListener("change", () => {
+      configure();
+      themeVersion += 1;
+      results.clear();
+      queued.clear();
+      document.querySelectorAll<HTMLElement>(".md-mermaid[data-mermaid-key]").forEach((figure) => {
+        figure.dataset.mermaidState = "pending";
+      });
+      hydrateMermaidDiagrams();
     });
     return mermaid;
   });
@@ -124,15 +138,19 @@ export function hydrateMermaidDiagrams(root: ParentNode = document): void {
     queued.add(key);
     // Mermaid keeps global render state, so diagrams are drawn one at a time.
     renderQueue = renderQueue.then(async () => {
+      let version = themeVersion;
       try {
         const mermaid = await loadMermaid();
+        version = themeVersion;
         const { svg } = await mermaid.render(`moyai-mermaid-${nextRenderId++}`, source);
+        // Drawn in the colours before the change; the newer request draws it again.
+        if (version !== themeVersion) return;
         settle(key, { status: "ready", svg });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         settle(key, { status: "error", message: message.split("\n").slice(0, 4).join(" ") });
       } finally {
-        queued.delete(key);
+        if (version === themeVersion) queued.delete(key);
       }
     });
   });

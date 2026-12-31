@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { assertNoLocalRunner, preparePreviousPublication } from "../drivers/previous_publication_fixture.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
-import { normalizeHubBrowserOptions, startHubBrowserResource } from "../drivers/hub_browser_resource.mjs";
+import { normalizeHubBrowserOptions, startHubBrowserResource, openHubRegister } from "../drivers/hub_browser_resource.mjs";
 import { startSharedWorkflowProvider } from "../drivers/shared_work_runner_fixture.mjs";
 import { WebviewInput } from "../drivers/webview_input.mjs";
 import { DesktopCommandProbe } from "../drivers/desktop_command_probe.mjs";
@@ -225,7 +225,7 @@ export function createHubModelPropagationScenario(options = {}) {
       try {
         await page.locator('nav a[href="#models"]').click();
         for (let i=0; i<providers.length; i++) {
-          await page.locator("#endpoint").fill(providers[i].baseUrl.replace(/\/v1$/, ""));
+          await openHubRegister(page); await page.locator("#endpoint").fill(providers[i].baseUrl.replace(/\/v1$/, ""));
           await page.locator("#profile").selectOption("openai_compatible_chat");
           await page.locator("#discover").click();
           await page.locator('#model option[value="shared-workflow"]').waitFor({ state: "attached" });
@@ -399,7 +399,7 @@ export function createHubModelPropagationScenario(options = {}) {
         if(liveProvider){
           before=await projection(); afterSequence=(await state.commands.snapshot()).sequence;
           await page.locator('nav a[href="#models"]').click();
-          await page.locator("#endpoint").fill(liveProvider.provider_base_url);
+          await openHubRegister(page); await page.locator("#endpoint").fill(liveProvider.provider_base_url);
           await page.locator("#profile").selectOption("openai_compatible_chat");
           if(state.credential){
             try { await page.locator("#api-key").fill(state.credential); }

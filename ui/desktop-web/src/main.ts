@@ -13,7 +13,6 @@ import { sharedEditorFocusIntent, sharedWorkPresentation } from "./shared_work_s
 import { applyLocalMessageEditHandoff } from "./local_revision_source.ts";
 import { retainSharedWorkSurface } from "./shared_work_render.ts";
 import { shouldRetainSharedWorkMain } from "./shared_work_retention.ts";
-import "./shared_work.css";
 import { refreshMcpHistory } from "./mcp_history_actions.ts";
 import { invalidateMcpHistory, mcpHistoryPresentation } from "./mcp_history_state.ts";
 import { synchronizeMcpHistorySurface } from "./mcp_history_dom.ts";
@@ -83,6 +82,7 @@ import {
 } from "./focus_arbiter";
 import {
   renderDesktopMarkup,
+  renderFatalError,
   renderStartupSplash,
   synchronizeTitlebarMenuState,
 } from "./render";
@@ -234,7 +234,7 @@ import {
   recoverPermissionDecisionFromConflict,
   type PermissionReviewDecision,
 } from "./decision_state";
-import { escapeHtml, humanizeError } from "./utils";
+import { humanizeError } from "./utils";
 import { createStartupReadyNotification } from "./startup_ready";
 import {
   configMutationPending,
@@ -266,8 +266,11 @@ import {
 } from "./render_commit_plan";
 import "./styles.css";
 import "./hub_surface.css";
-import "./device_network_surface.css";
 import "./mcp_history_surface.css";
+import "./ui.css";
+import "./conversation.css";
+import "./shared_work.css";
+import "./setup.css";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 const desktopWindow = getCurrentWindow();
@@ -351,6 +354,8 @@ if (!app) {
   throw new Error("app root missing");
 }
 const appRoot = app;
+// The window is already visible while the desktop core prepares the first state.
+appRoot.innerHTML = renderStartupSplash(null);
 const eventContext: ActionContext = {
   desktopWindow,
   uiState,
@@ -1138,7 +1143,7 @@ function renderCommitted(
   const renderNowMs = performance.now();
   const elapsedSplashMs = renderNowMs - splashStartedAt;
   if (!splashDismissed && shouldShowSplash(elapsedSplashMs)) {
-    appRoot.innerHTML = renderStartupSplash(state, elapsedSplashMs, SPLASH_MIN_VISIBLE_MS);
+    appRoot.innerHTML = renderStartupSplash(state);
     scheduleSplashReveal(elapsedSplashMs);
     lastRenderedState = state;
     lastRenderedModel = model;
@@ -1748,6 +1753,11 @@ function renderCommitted(
   ) {
     void loadAgentExecution(state, uiState.selectedAgentPath);
   }
+  if (focusSnapshot && focusSnapshotIntent) {
+    postRenderFocusResultHandlers.push((result) => {
+      if (result.source === "focus-snapshot" && result.kind === "unavailable") keepBusySharedControlFocused(focusSnapshot);
+    });
+  }
   schedulePostRenderFocus(
     postRenderFocusIntents,
     revealGeneration,
@@ -2164,16 +2174,6 @@ function reconcileUiLocalState(
     uiState,
     state.confirmation_visible ? state.confirmation_id : null,
   );
-  const previousOutputCount = (previous?.artifact_rows.length ?? 0)
-    + (previous?.file_change_rows.length ?? 0)
-    + (previous?.agent_activity_rows.length ?? 0);
-  const outputCount = state.artifact_rows.length
-    + state.file_change_rows.length
-    + state.agent_activity_rows.length;
-  if (previous && outputCount > 0 && previousOutputCount === 0 && uiState.artifactPaneCollapsed) {
-    uiState.artifactPaneCollapsed = false;
-    window.localStorage.setItem("moyai.artifactPaneCollapsed", "false");
-  }
   return attachmentFocusDecision;
 }
 
@@ -2289,8 +2289,7 @@ function restoreFileViewScroll(snapshot: FileViewScrollSnapshot | null): void {
 }
 
 const STABLE_LIST_SCROLL_SELECTORS = [
-  ".project-list",
-  ".chat-list",
+  ".sidebar-scroll",
   ".sub-agent-list",
   ".agent-execution-scroll",
 ];
@@ -2358,6 +2357,20 @@ function captureCurrentFocusSnapshot(settingsSurfaceOwner: string | null = null)
     selectionEnd: active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active.selectionEnd : null,
     settingsSurfaceOwner: active.closest(".settings-modal") ? settingsSurfaceOwner : null,
   };
+}
+
+/**
+ * Every shared-work button is disabled while the Hub answers. The one holding the keyboard keeps it:
+ * a disabled button would drop focus to the page, and Tab would start again from the top.
+ * It stays marked unavailable, and the action registry still refuses to run it.
+ */
+function keepBusySharedControlFocused(snapshot: FocusSnapshot): void {
+  const target = document.querySelectorAll<HTMLElement>(snapshot.selector)[snapshot.occurrence];
+  if (!(target instanceof HTMLButtonElement) || !target.disabled) return;
+  if (!/^(?:shared-|open-hub-project$)/.test(target.dataset.action ?? "")) return;
+  if (document.activeElement && document.activeElement !== document.body) return;
+  target.disabled = false;
+  target.focus({ preventScroll: true });
 }
 
 function captureModalReturnFocusSnapshot(
@@ -2942,14 +2955,5 @@ function reportError(value: unknown): void {
     acceptState(currentState, true);
     return;
   }
-  appRoot.innerHTML = `
-    <div class="fatal">
-      <h1>moyAI Desktop</h1>
-      <h2>${escapeHtml(error.title)}</h2>
-      <p>${escapeHtml(error.hint)}</p>
-      <details>
-        <summary>技術詳細</summary>
-        <pre>${escapeHtml(error.details)}</pre>
-      </details>
-    </div>`;
+  appRoot.innerHTML = renderFatalError(error);
 }

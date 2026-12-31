@@ -10,7 +10,7 @@ export function renderConversationMain(parts: {
   threadClassName?: string;
   composer: string;
 }): string {
-  return `<main class="conversation ${parts.className ?? ""}" ${parts.attributes ?? ""}>
+  return `<main class="ui conversation ${parts.className ?? ""}" ${parts.attributes ?? ""}>
     ${parts.topbar}
     <div class="run-activity-stack">${parts.activity}</div>
     <section class="thread ${parts.threadClassName ?? ""}" id="thread" tabindex="-1" aria-label="会話履歴">

@@ -3,7 +3,7 @@ import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { prepareDesktopFixtureEnvironment } from "../core/desktop_isolation.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
-import { normalizeHubBrowserOptions, startHubBrowserResource } from "../drivers/hub_browser_resource.mjs";
+import { normalizeHubBrowserOptions, startHubBrowserResource, openHubRegister } from "../drivers/hub_browser_resource.mjs";
 import { startSharedWorkflowProvider } from "../drivers/shared_work_runner_fixture.mjs";
 import { createManagedExecutionRunner } from "../drivers/managed_execution_runner.mjs";
 import { WebviewInput } from "../drivers/webview_input.mjs";
@@ -115,7 +115,7 @@ export function createSharedWorkContinuationScenario(options = {}, folderRecover
         if ((await execution()).isolated_test_host !== true) throw fail("The Runner is not isolated from this PC's real settings");
         await openHubProjectSurface(state.input, cdp, sink);
         await page.locator('nav a[href="#models"]').click();
-        await page.locator("#endpoint").fill(state.provider.baseUrl);
+        await openHubRegister(page); await page.locator("#endpoint").fill(state.provider.baseUrl);
         await page.locator("#profile").selectOption("openai_compatible_chat");
         await page.locator("#discover").click();
         await page.locator('#model option[value="shared-workflow"]').waitFor({ state: "attached" });

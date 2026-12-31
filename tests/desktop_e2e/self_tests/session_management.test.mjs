@@ -30,7 +30,7 @@ function surface() {
       transcript_rows:[{row_kind:"user",stable_history_identity:"user-b",body:"beta prompt"}],
     },
     rows:[ALPHA,BETA].map((id,index)=>({action:"session",focus_key:`session:${id}:select`,
-      title:index===0?"alpha [000002]":"beta [000003]",visible:true,enabled:true})),
+      title:index===0?"alpha":"beta",visible:true,enabled:true})),
   };
 }
 

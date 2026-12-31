@@ -16,7 +16,7 @@ const ID = "visual.layout-contract";
 const OWNER = `scenario:${ID}`;
 const PROBE_ID = "e2e-style-probe";
 const LONG = "agent_" + "x".repeat(160);
-const TOGGLE = { selector: ".icon-button.responsive-output-toggle", identity: { tag: "BUTTON", action: "toggle-artifact-pane" } };
+const TOGGLE = { selector: ".topbar .output-toggle", identity: { tag: "BUTTON", action: "toggle-artifact-pane" } };
 
 const PROBE_MARKUP = `
   <div class="nav-row-wrap selected" data-probe="selected-row"><span class="task-activity-indicator" data-task-activity="running" data-probe="selected-running"></span></div>
@@ -74,7 +74,7 @@ async function measure(cdp) {
 
 async function layout(cdp) {
   return cdp.evaluate(`(() => {
-    const toggle = document.querySelector('.icon-button.responsive-output-toggle');
+    const toggle = document.querySelector('.topbar .output-toggle');
     const frame = document.querySelector('.app-frame');
     const composer = document.querySelector('.composer');
     const pane = document.querySelector('.artifact-pane');
@@ -111,7 +111,7 @@ export function staticFailures(sample) {
 
 export function narrowFailures(wide, narrow, opened) {
   const failures = [];
-  if (wide.toggle_display !== "none") failures.push("output-toggle-visible-when-wide");
+  if (wide.toggle_display === "none") failures.push("output-toggle-hidden-when-wide");
   if (narrow.toggle_display === "none") failures.push("output-toggle-hidden-when-narrow");
   if (opened.collapsed !== false || !opened.pane || !opened.composer) failures.push("drawer-not-open");
   else if (opened.composer.right > opened.pane.left + 1) failures.push("composer-under-drawer");

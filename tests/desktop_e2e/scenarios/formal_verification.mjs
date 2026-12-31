@@ -50,7 +50,7 @@ export function createFormalVerificationScenario() {
         const result = await waitForObservation({
           label, timeoutMs: 7000, pollMs: 50, sample: () => observe(cdp),
           accept: value => value.mode === mode && value.checked === String(mode)
-            && value.visible && value.label.endsWith(mode ? "ON" : "OFF") && accept(value),
+            && value.visible && value.label.includes("形式検証") && value.label.includes("実験") && accept(value),
           retrySampleErrors: false,
         });
         await sink.record("verification-state", { label, ...result.value }, { phase: "executing", owner });

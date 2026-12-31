@@ -46,7 +46,7 @@ test('archive row requires both values to reach its actual sidebar selection',()
 test('Quick Chat must expose its independent workspace and matching composer DOM owner',()=>{
   const value=base();value.p.selected_session_index=-1;value.p.workspace_path='quick-chat-workspace';value.p.run_target.sessionId=null;
   value.composerRunTarget=structuredClone(value.p.run_target);value.entryShell.title='新しいチャット';
-  value.entryShell.project=[{label:'プロジェクトなし',path:value.p.workspace_path}];value.entryShell.emptyHeading='何に取り組みますか？';
+  value.entryShell.project=[{label:'プロジェクトなし',path:value.p.workspace_path}];value.entryShell.emptyHeading='何を進めますか？';
   assert.deepEqual(entryDomFailures(value,{quick:true}),[]);
   for(const change of [v=>v.composerRunTarget.sessionId='old',v=>v.entryShell.project[0].path='old-workspace',
     v=>v.entryShell.project[0].label='workspace',v=>v.entryShell.emptyHeading=null]){

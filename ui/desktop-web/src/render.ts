@@ -9,6 +9,7 @@ import {
   type ActionMenu,
   type ActionPayload,
 } from "./actions.ts";
+import { brandMark } from "./brand_mark.ts";
 import { icon } from "./icons.ts";
 import { aiConnectionManaged, renderManagedAiConnection, renderHubOverlay } from "./hub_render.ts";
 import { renderDeviceConnectionReset } from "./device_network_render.ts";
@@ -83,13 +84,12 @@ import {
 } from "./utils.ts";
 import { normalizeProviderBaseUrl, providerCapabilities } from "./view_state.ts";
 
-import { renderConfirmation, renderLocalConfirmation } from "./render_overlays.ts";
-import { deferredApprovalLabel, deferredOperationLabel, deferredReasonLabel, permissionCardLabel, permissionDetailLabel } from "./permission_copy.ts";
+import { renderConfirmation, renderLocalConfirmation, renderPermissionLines } from "./render_overlays.ts";
+import { deferredApprovalLabel, deferredOperationLabel, deferredReasonLabel, permissionCardLines, permissionDetailLabel } from "./permission_copy.ts";
 
 export type { LocalConfirmation } from "./render_overlays.ts";
 export { renderConfirmation, renderLocalConfirmation };
 
-const splashLogoUrl = new URL("../../../logo/fabicon/android-chrome-512x512.png", import.meta.url).href;
 
 const TYPED_CONFIG_KEYS: readonly string[] = Object.freeze([
   "model.base_url",
@@ -200,7 +200,7 @@ export function renderDesktopMarkup(
   options: DesktopMarkupOptions,
 ): string {
   const exitNotice = model.view.exit_requested
-    ? '<div class="desktop-exit-notice" role="status" aria-live="polite"><strong>moyAIの終了処理</strong><span>このPCの仕事と起動したアプリの停止を確認しています。</span></div>'
+    ? '<div class="ui desktop-exit-notice" role="status" aria-live="polite"><strong>moyAIの終了処理</strong><span>このPCの仕事と起動したアプリの停止を確認しています。</span></div>'
     : model.view.update_preparation
       ? renderUpdatePreparationNotice(model.view.update_preparation)
       : "";
@@ -227,12 +227,12 @@ export function renderUpdatePreparationNotice(progress: UpdatePreparation): stri
   if (progress.retained_apps > 0) notes.push(`終了の際に、保持中のアプリ${progress.retained_apps}件を停止します。`);
   if (progress.intake_paused) notes.push("新しい共有の仕事の受付を一時停止しました。次にmoyAIを起動すると、自動で再開します。");
   notes.push("準備中は新しい依頼を送信できません。");
-  return `<section class="desktop-update-notice" role="status" aria-live="polite" aria-labelledby="desktop-update-notice-title">
+  return `<section class="ui desktop-update-notice" role="status" aria-live="polite" aria-labelledby="desktop-update-notice-title">
     <strong id="desktop-update-notice-title">更新の準備中</strong>
     <p>${escapeHtml(summary)}</p>
     ${waits.length > 0 ? `<ul>${waits.map((wait) => `<li>${escapeHtml(wait)}</li>`).join("")}</ul>` : ""}
     ${notes.map((note) => `<p class="desktop-update-note">${escapeHtml(note)}</p>`).join("")}
-    <div class="desktop-update-actions"><button type="button" data-action="cancel-update-preparation">準備を取りやめる</button></div>
+    <div class="desktop-update-actions"><button type="button" class="ui-button" data-action="cancel-update-preparation">準備を取りやめる</button></div>
   </section>`;
 }
 
@@ -338,47 +338,37 @@ function decodeHtmlAttribute(value: string): string {
     .replaceAll("&amp;", "&");
 }
 
-export function renderStartupSplash(state: DesktopWebState, elapsedMs: number, minVisibleMs: number): string {
-  const remainingMs = Math.max(0, minVisibleMs - elapsedMs);
-  const progressLabel =
-    remainingMs > 0
-      ? "起動中"
-      : state.startup.status === "ready"
-        ? "準備完了"
-        : "確認が必要";
+/** Shown from the first paint; the state is null until the desktop core has answered. */
+export function renderStartupSplash(state: DesktopWebState | null): string {
+  const startup = state?.startup ?? null;
+  const ready = startup === null || startup.status === "ready";
+  // The setup screen lists its own warnings, so only a failure is worth naming before it opens.
+  const problems = (startup?.checks ?? []).filter((check) => check.status === "fail"
+    || (check.status === "warning" && !startup?.initial_setup_required));
   return `
-    <div class="splash-screen">
-      <div class="splash-core">
-        <img class="splash-logo" src="${splashLogoUrl}" alt="moyAI" />
-        <div class="splash-title">${escapeHtml(state.startup.title)}</div>
-        <div class="splash-message">${escapeHtml(state.startup.message)}</div>
-        <div class="splash-progress" aria-label="${escapeHtml(progressLabel)}">
-          <span></span>
-        </div>
-        <div class="splash-detail">${escapeHtml(state.startup.detail)}</div>
-        <div class="splash-checks">
-          ${state.startup.checks
-            .map(
-              (check) => `
-                <div class="splash-check ${check.status}">
-                  <span class="splash-check-status">${startupCheckMark(check.status)}</span>
-                  <span class="splash-check-label">${escapeHtml(check.label)}</span>
-                  <span class="splash-check-message">${escapeHtml(check.message)}</span>
-                </div>
-              `,
-            )
-            .join("")}
-        </div>
-      </div>
-    </div>
+    <main class="splash-screen ui" role="status" aria-live="polite">
+      ${brandMark("splash-mark")}
+      <strong class="splash-title">moyAI</strong>
+      <p class="splash-message">${escapeHtml(ready ? "起動しています" : startup.message)}</p>
+      <div class="splash-progress" aria-hidden="true"><span></span></div>
+      ${problems.length > 0 ? `<ul class="splash-checks">${problems.map((check) => `
+        <li><strong>${escapeHtml(check.label)}</strong><span>${escapeHtml(check.message)}</span></li>`).join("")}</ul>` : ""}
+    </main>
   `;
 }
 
-function startupCheckMark(status: string): string {
-  if (status === "pass") return "OK";
-  if (status === "warning") return "!";
-  if (status === "fail") return "NG";
-  return "…";
+/** The desktop core could not be reached, so there is no screen to return to. */
+export function renderFatalError(error: { title: string; hint: string; details: string }): string {
+  return `
+    <main class="fatal ui" role="alert">
+      ${brandMark("fatal-mark")}
+      <h1>${escapeHtml(error.title)}</h1>
+      <p>${escapeHtml(error.hint)}</p>
+      <details>
+        <summary>技術詳細</summary>
+        <pre>${escapeHtml(error.details)}</pre>
+      </details>
+    </main>`;
 }
 
 const INITIAL_SETUP_STEP_LABELS: Readonly<Record<InitialSetupStep, string>> = {
@@ -398,6 +388,7 @@ function renderInitialSetupWizard(
   const steps: readonly InitialSetupStep[] = step === "start" ? ["start"] : initialSetupSteps(local.initialSetup.guided ?? false);
   const execution = state.startup.onboarding_intent === "execution";
   const stepIndex = steps.indexOf(step);
+  const initialSetupReason = initialSetupReasonLabel(state.startup.initial_setup_reason);
   const values = state.config_fields.map((field) => ({ key: field.key, text: field.value }));
   const validation = validateInitialSetupStep(step, state.config_fields, values);
   const auxiliaryKind = local.initialSetup.auxiliaryPendingKind;
@@ -412,16 +403,13 @@ function renderInitialSetupWizard(
         ? "Doclingの接続確認を開始しています…"
         : auxiliaryKind === "purpose" ? "利用目的を保存しています…" : "";
   return `
-    <main class="initial-setup-shell" data-surface="initial-setup" data-current-step="${step}" aria-labelledby="initial-setup-title" aria-busy="${String(pending)}">
+    <main class="initial-setup-shell ui" data-surface="initial-setup" data-current-step="${step}" aria-labelledby="initial-setup-title" aria-busy="${String(pending)}">
       <aside class="initial-setup-progress" aria-label="初期設定の進行状況">
-        <div class="initial-setup-brand">
-          <span>moyAI</span>
-          <strong>初回設定</strong>
-        </div>
+        <strong class="initial-setup-brand">初回設定</strong>
         <ol>
           ${steps.map((candidate, index) => `
             <li data-step="${candidate}" data-step-state="${index < stepIndex ? "complete" : index === stepIndex ? "current" : "upcoming"}" aria-label="${index + 1}. ${escapeHtml(INITIAL_SETUP_STEP_LABELS[candidate])}" ${index === stepIndex ? 'aria-current="step"' : ""}>
-              <span>${index + 1}</span>
+              <span>${index < stepIndex ? icon("check") : index + 1}</span>
               <strong>${escapeHtml(INITIAL_SETUP_STEP_LABELS[candidate])}</strong>
             </li>
           `).join("")}
@@ -430,11 +418,8 @@ function renderInitialSetupWizard(
       </aside>
       <section class="initial-setup-workspace">
         <header class="initial-setup-header">
-          <div>
-            <small>${step === "start" ? "ようこそ moyAI へ" : `STEP ${stepIndex + 1} / ${steps.length}`}</small>
-            <h1 id="initial-setup-title">${escapeHtml(INITIAL_SETUP_STEP_LABELS[step])}</h1>
-          </div>
-          <span class="initial-setup-reason">${escapeHtml(initialSetupReasonLabel(state.startup.initial_setup_reason))}</span>
+          <h1 id="initial-setup-title">${escapeHtml(INITIAL_SETUP_STEP_LABELS[step])}</h1>
+          ${initialSetupReason ? `<span class="initial-setup-reason">${escapeHtml(initialSetupReason)}</span>` : ""}
         </header>
         <div class="initial-setup-content" data-step-panel="${step}">
           ${renderInitialSetupStep(state, local, step)}
@@ -447,11 +432,11 @@ function renderInitialSetupWizard(
         </div>` : ""}
         ${renderInitialSetupRecoverableError(local.recoverableError)}
         <footer class="initial-setup-actions">
-          <button data-action="initial-setup-back" ${step === "start" ? "hidden" : ""}>前へ</button>
+          <button class="ui-button" data-action="initial-setup-back" ${step === "start" ? "hidden" : ""}>前へ</button>
           <span>${step === "finish" ? execution ? "保存後、Hubへの接続とこのPCの実行設定へ進みます。" : "保存するとチャット画面を開きます。" : "入力内容は最後の画面で保存します。"}</span>
           ${step === "finish"
-            ? `<button id="initial-setup-primary" class="send wide-send" data-action="finish-initial-setup">${pending ? "保存しています…" : execution ? "AI設定を保存してPCの接続へ" : "設定を保存してmoyAIを開く"}</button>`
-            : `<button id="initial-setup-primary" class="${step === "start" ? "" : "send"}" data-action="initial-setup-next">${step === "start" ? "すべての設定を確認" : "次へ"}</button>`}
+            ? `<button id="initial-setup-primary" class="ui-button main" data-action="finish-initial-setup">${pending ? "保存しています…" : execution ? "AI設定を保存してPCの接続へ" : "設定を保存してmoyAIを開く"}</button>`
+            : `<button id="initial-setup-primary" class="ui-button ${step === "start" ? "" : "main"}" data-action="initial-setup-next">${step === "start" ? "すべての設定を確認" : "次へ"}</button>`}
         </footer>
       </section>
     </main>
@@ -475,7 +460,7 @@ function renderSettingsRecoverableError(
 ): string {
   const visible = error !== null;
   return `
-    <aside id="${identity}" class="ui-error-notice ${extraClass}" data-settings-passive="${identity}" data-settings-preserve-focused-region role="alert" aria-live="assertive" aria-atomic="true" ${visible ? "" : 'hidden aria-hidden="true"'}>
+    <aside id="${identity}" class="ui ui-error-notice ${extraClass}" data-settings-passive="${identity}" data-settings-preserve-focused-region role="alert" aria-live="assertive" aria-atomic="true" ${visible ? "" : 'hidden aria-hidden="true"'}>
       <div>
         <strong>${visible ? escapeHtml(error.title) : ""}</strong>
         <span>${visible ? escapeHtml(error.hint) : ""}</span>
@@ -489,7 +474,7 @@ function renderSettingsRecoverableError(
 function initialSetupReasonLabel(
   reason: DesktopWebState["startup"]["initial_setup_reason"],
 ): string {
-  if (reason === "config_missing") return "初回設定が未完了です";
+  if (reason === "config_missing") return "";
   if (reason === "setup_unfinished") return "前回の初回設定を再開";
   if (reason === "provider_invalid") return "AIの接続設定を修正してください";
   if (reason === "optional_tool_invalid") return "追加ツールの設定を修正してください";
@@ -523,48 +508,45 @@ function renderInitialSetupStartStep(
         <p>使い方を選んでください。後から変更・追加できます。途中で終了した場合、選んだ使い方から再開できますが、未保存の入力はやり直しになります。</p>
         ${state.startup.onboarding_intent === "hosting" ? '<p role="status">Hubの管理画面を開き、チームの設定を続けられます。設定後は「チームに参加する」から、このPCも接続できます。</p>' : ""}
       </div>
-      <dl class="initial-setup-path">
-        <dt>保存先</dt>
-        <dd title="${escapeHtml(configPath)}">${escapeHtml(configPath || "保存先を取得できませんでした")}</dd>
-      </dl>
-      <div class="initial-setup-choice-row">
-        <div>
-          <strong>チームの仕事をこのPCで実行する</strong>
-          <p>接続ファイルでHubに参加します。参加承認後、このPCの実行許可とプロジェクトの作業フォルダーを設定します。AIはHubに登録されたモデルを使います。</p>
-          <button id="initial-setup-execution" data-action="initial-setup-execution">チームの仕事をこのPCで実行する</button>
-        </div>
-        <div>
-          <strong>自分のPCで使う</strong>
-          <p>AIの接続先とモデルを選んで、チャットを始めます。作業フォルダーは後から選べます。</p>
-          <button id="initial-setup-personal" data-action="initial-setup-personal">自分のPCで使う</button>
-        </div>
-        <div>
-          <strong>チームに参加する</strong>
-          <p>管理者から受け取った接続ファイルで参加します。依頼と結果の閲覧は、このPCにAIを設定せずに利用できます。</p>
-          <button id="initial-setup-shared-work" data-action="initial-setup-team">チームに参加する</button>
-        </div>
-        <div>
-          <strong>チーム環境を用意する</strong>
-          <p>Hubの管理画面で、利用者・PC・プロジェクトを登録します。仕事の閲覧や実行の許可は、管理画面で別途設定します。</p>
-          <button data-action="initial-setup-hosting">チーム環境を用意する</button>
-        </div>
-        <div>
-          <strong>以前の設定ファイルを使う</strong>
-          <p>選んだTOMLファイルの内容を設定欄に読み込みます。最後に保存するまで、現在の設定は変わりません。</p>
-          <button data-action="import-config-toml" aria-describedby="initial-setup-import-help" aria-busy="${String(importing)}">${importing ? "読み込んでいます…" : "TOML設定を選択"}</button>
-          <small id="initial-setup-import-help" class="settings-field-help" data-settings-passive="initial-setup-import-source">${importedSourcePath
-            ? `読込元: ${escapeHtml(importedSourcePath)}。内容はまだ保存されていません。`
-            : "ファイル選択をキャンセルすると、入力内容はそのまま残ります。"}</small>
-        </div>
+      <div class="settings-rows initial-setup-choices">
+        ${initialSetupChoice("initial-setup-execution", "チームの仕事をこのPCで実行する", "接続ファイルでHubに参加します。参加承認後、このPCの実行許可とプロジェクトの作業フォルダーを設定します。AIはHubに登録されたモデルを使います。")}
+        ${initialSetupChoice("initial-setup-personal", "自分のPCで使う", "AIの接続先とモデルを選んで、チャットを始めます。作業フォルダーは後から選べます。")}
+        ${initialSetupChoice("initial-setup-team", "チームに参加する", "管理者から受け取った接続ファイルで参加します。依頼と結果の閲覧は、このPCにAIを設定せずに利用できます。", "initial-setup-shared-work")}
+        ${initialSetupChoice("initial-setup-hosting", "チーム環境を用意する", "Hubの管理画面で、利用者・PC・プロジェクトを登録します。仕事の閲覧や実行の許可は、管理画面で別途設定します。")}
       </div>
-      <details data-details-key="initial-setup-model-relay">
-        <summary>チームのAIだけを、このPCのローカル作業で使う</summary>
-        <p>このPCのチャットから、チームで共有しているAIを利用します。</p>
-        <button id="initial-setup-hub" data-action="initial-setup-hub">Hubの共通設定で始める</button>
-        <small class="settings-field-help">管理者がこのPCを承認すると、利用できるモデルを読み込みます。</small>
+      <details data-details-key="initial-setup-other-ways" ${importing || importedSourcePath ? "open" : ""}>
+        <summary>ほかの始め方</summary>
+        <div class="settings-rows initial-setup-choices">
+          <div class="settings-row">
+            <div>
+              <strong>以前の設定ファイルを使う</strong>
+              <p>選んだTOMLファイルの内容を設定欄に読み込みます。最後に保存するまで、現在の設定は変わりません。</p>
+              <p id="initial-setup-import-help" data-settings-passive="initial-setup-import-source">${importedSourcePath
+                ? `読込元: ${escapeHtml(importedSourcePath)}。内容はまだ保存されていません。`
+                : "ファイル選択をキャンセルすると、入力内容はそのまま残ります。"}</p>
+            </div>
+            <button class="ui-button" data-action="import-config-toml" aria-describedby="initial-setup-import-help" aria-busy="${String(importing)}">${importing ? "読み込んでいます…" : "TOML設定を選択"}</button>
+          </div>
+          <div class="settings-row">
+            <div>
+              <strong>チームのAIだけを、このPCのローカル作業で使う</strong>
+              <p>このPCのチャットから、チームで共有しているAIを利用します。管理者がこのPCを承認すると、利用できるモデルを読み込みます。</p>
+            </div>
+            <button id="initial-setup-hub" class="ui-button" data-action="initial-setup-hub">Hubの共通設定で始める</button>
+          </div>
+        </div>
       </details>
+      <p class="initial-setup-path">設定の保存先: <span title="${escapeHtml(configPath)}">${escapeHtml(configPath || "取得できませんでした")}</span></p>
     </section>
   `;
+}
+
+/** One way to start: what it is on the left, the button that begins it on the right. */
+function initialSetupChoice(action: string, title: string, help: string, id = action): string {
+  return `<div class="settings-row">
+          <div><strong>${title}</strong><p id="${id}-help">${help}</p></div>
+          <button id="${id}" class="ui-button" data-action="${action}" aria-label="選ぶ: ${title}" aria-describedby="${id}-help">選ぶ</button>
+        </div>`;
 }
 
 function renderInitialSetupProviderStep(state: DesktopViewState, local: Readonly<DesktopRenderLocalPresentation>): string {
@@ -574,7 +556,7 @@ function renderInitialSetupProviderStep(state: DesktopViewState, local: Readonly
         <h2 id="initial-setup-provider-heading">使うAIの接続先</h2>
         <p>AIのURLと接続方式を入力してください。不明な場合は、AIを管理する担当者に確認してください。まだ接続できなくても設定を保存できます。</p>
       </div>
-      <div class="settings-grid-two initial-setup-form-grid">
+      <div class="settings-rows">
         ${renderConfigTextField(state, "model.base_url", "接続先URL", "url", "", { initialSetup: true })}
         ${renderConfigEnumField(state, "model.provider_profile", "接続方式", PROVIDER_PROFILE_LABELS, { initialSetup: true })}
         ${renderConfigTextField(
@@ -585,7 +567,9 @@ function renderInitialSetupProviderStep(state: DesktopViewState, local: Readonly
           "APIキーそのものではなく、環境変数名（例: OPENAI_API_KEY）を入力します。認証不要なら空欄です。",
           { initialSetup: true },
         )}
-        ${local.initialSetup.guided ? '<details data-details-key="initial-setup-context-budget"><summary>入力の整理に使う設定</summary>' : ""}
+      </div>
+      ${local.initialSetup.guided ? '<details data-details-key="initial-setup-context-budget"><summary>入力の整理に使う設定</summary>' : ""}
+      <div class="settings-rows">
         ${renderConfigTextField(
           state,
           "model.context_window",
@@ -594,9 +578,9 @@ function renderInitialSetupProviderStep(state: DesktopViewState, local: Readonly
           "moyAIが会話を整理する際の上限です。AI側の設定値は変更しません。",
           { initialSetup: true },
         )}
-        ${local.initialSetup.guided ? '</details>' : ""}
       </div>
-      <div class="initial-setup-note">「次へ」では設定を入力するだけで、AIへの接続は行いません。</div>
+      ${local.initialSetup.guided ? '</details>' : ""}
+      <p class="initial-setup-note">「次へ」では設定を入力するだけで、AIへの接続は行いません。</p>
     </section>
   `;
 }
@@ -627,10 +611,14 @@ function renderInitialSetupModelStep(state: DesktopViewState, local: Readonly<De
           <h2 id="initial-setup-model-heading">使用するモデル</h2>
           <p>モデル一覧から選ぶか、モデルIDを入力してください。回答の長さや思考の設定には、AIサーバー側の設定を使います。</p>
         </div>
-        <button data-action="load-provider-models">${state.provider_loading ? "読込中…" : "モデル一覧を読み込む"}</button>
+        <button class="ui-button" data-action="load-provider-models">${state.provider_loading ? "読込中…" : "モデル一覧を読み込む"}</button>
+      </div>
+      <div class="provider-status ${state.provider_status.kind === "success" ? "ok" : state.provider_status.kind}" data-settings-live-region="initial-setup-provider-status" role="status" aria-live="polite">
+        <strong>${escapeHtml(state.provider_status.title)}</strong>
+        <p>${escapeHtml(state.provider_status.hint)}</p>
       </div>
       ${modelField ? `
-        <div class="settings-grid-two initial-setup-form-grid">
+        <div class="settings-rows">
           <div class="settings-field">
             <label for="initial-setup-model-select">モデル候補</label>
             <select id="initial-setup-model-select" class="settings-control" data-main-provider-model-control data-config-index="${modelField.index}" data-config-key="model.model" aria-describedby="${describedBy}" ${options.length > 0 ? "" : "disabled"}>
@@ -641,12 +629,12 @@ function renderInitialSetupModelStep(state: DesktopViewState, local: Readonly<De
           <div class="settings-field">
             <label for="initial-setup-model-manual">モデルID</label>
             <input id="initial-setup-model-manual" class="settings-control" data-main-provider-model-control data-config-index="${modelField.index}" data-config-key="model.model" value="${escapeHtml(currentModel)}" autocomplete="off" spellcheck="false" aria-describedby="${describedBy}" />
-            ${renderConfigFieldHelp(modelField.field, "一覧にないモデルIDも入力できます。", true)}
+            ${renderConfigFieldHelp(modelField.field, "一覧にないモデルIDも入力できます。", false, false)}
           </div>
         </div>
       ` : renderMissingConfigField("model.model")}
       ${local.initialSetup.guided ? '<details data-details-key="initial-setup-capabilities"><summary>AIの機能を確認・変更</summary>' : ""}
-      <div class="settings-toggle-grid initial-setup-capabilities">
+      <div class="settings-rows">
         ${renderConfigToggleField(state, "model.supports_tools", "ツール利用", { initialSetup: true })}
         ${renderConfigToggleField(state, "model.supports_images", "画像入力", { initialSetup: true })}
         ${renderConfigToggleField(state, "model.parallel_tool_calls", "ツールの並列呼び出し", { initialSetup: true })}
@@ -659,10 +647,6 @@ function renderInitialSetupModelStep(state: DesktopViewState, local: Readonly<De
         "initial-setup-model-advanced",
         "モデルの詳細設定",
       )}
-      <div class="provider-status ${state.provider_status.kind === "success" ? "ok" : state.provider_status.kind}" data-settings-live-region="initial-setup-provider-status" role="status" aria-live="polite">
-        <strong>${escapeHtml(state.provider_status.title)}</strong>
-        <p>${escapeHtml(state.provider_status.hint)}</p>
-      </div>
     </section>
   `;
 }
@@ -674,14 +658,14 @@ function renderInitialSetupPermissionsStep(state: DesktopViewState): string {
         <h2 id="initial-setup-permissions-heading">ツール実行の承認方法</h2>
         <p>新しいチャットで使う承認方法です。チャットを開いた後は「このチャットの設定」で個別に変更できます。</p>
       </div>
-      ${renderConfigEnumField(state, "permissions.access_mode", "承認方法", {
+      <div class="settings-rows">${renderConfigEnumField(state, "permissions.access_mode", "承認方法", {
         auto_review: "代理で承認",
         full_access: "フルアクセス",
-      }, { initialSetup: true })}
-      <div class="initial-setup-permission-guide">
-        <div><strong>代理で承認</strong><span>作業フォルダー内の編集や検算は自動で進み、必要な操作は別のAIが審査します。見送った操作は一覧で確認できます。</span></div>
-        <div><strong>フルアクセス</strong><span>操作ごとの確認を省き、このPCの現在のユーザー権限で実行します。</span></div>
-      </div>
+      }, { initialSetup: true })}</div>
+      <dl class="ui-facts">
+        <div><dt>代理で承認</dt><dd>作業フォルダー内の編集や検算は自動で進み、必要な操作は別のAIが審査します。見送った操作は一覧で確認できます。</dd></div>
+        <div><dt>フルアクセス</dt><dd>操作ごとの確認を省き、このPCの現在のユーザー権限で実行します。</dd></div>
+      </dl>
     </section>
   `;
 }
@@ -705,19 +689,10 @@ function renderInitialSetupToolsStep(
         <h2 id="initial-setup-tools-heading">追加ツール（任意）</h2>
         <p>文書変換や外部ツールが必要な場合に設定してください。後から「設定」で追加できます。</p>
       </div>
-      <div class="initial-setup-tool-band">
-        <div class="settings-section-head compact">
+      <div class="settings-subsection">
+        <div class="settings-section-head">
           <div><h3>Docling</h3><p>PDF・Wordなどの文書をAIが読める形式に変換します。</p></div>
-          <div class="settings-tool-actions">
-            ${renderConfigToggleField(state, "docling.enabled", "Doclingを有効化", { initialSetup: true })}
-            <button data-action="check-docling-readiness" aria-controls="docling-readiness-status" aria-busy="${String(local.initialSetup.auxiliaryPendingKind === "docling_readiness")}">${local.initialSetup.auxiliaryPendingKind === "docling_readiness" ? "確認中…" : "Doclingへの接続を試す"}</button>
-            <span class="settings-field-help">入力した接続先を試します。設定はまだ保存しません。</span>
-          </div>
-        </div>
-        <div class="settings-grid-two">
-          ${renderConfigTextField(state, "docling.base_url", "Doclingの接続先URL", "url", "", dependencyOptions)}
-          ${renderConfigTextField(state, "docling.timeout_ms", "待ち時間の上限（ms）", "number", "", dependencyOptions)}
-          ${renderConfigTextField(state, "docling.api_key_env", "APIキーの環境変数名", "text", "", dependencyOptions)}
+          <button class="ui-button" data-action="check-docling-readiness" aria-controls="docling-readiness-status" aria-busy="${String(local.initialSetup.auxiliaryPendingKind === "docling_readiness")}">${local.initialSetup.auxiliaryPendingKind === "docling_readiness" ? "確認中…" : "Doclingへの接続を試す"}</button>
         </div>
         ${renderDoclingReadiness(
           state,
@@ -727,15 +702,19 @@ function renderInitialSetupToolsStep(
             projectedResultVisible: local.initialSetup.doclingReadinessVisible,
           },
         )}
-      </div>
-      <div class="initial-setup-tool-band">
-        <div class="settings-section-head compact">
-          <div><h3>MCP</h3><p>ここで登録したHTTP接続のMCPサーバーを利用します。</p></div>
-          ${renderConfigToggleField(state, "mcp.enabled", "MCPを有効化", { initialSetup: true })}
+        <div class="settings-rows">
+          ${renderConfigToggleField(state, "docling.enabled", "Doclingを有効化", { initialSetup: true })}
+          ${renderConfigTextField(state, "docling.base_url", "Doclingの接続先URL", "url", "", dependencyOptions)}
+          ${renderConfigTextField(state, "docling.timeout_ms", "待ち時間の上限（ms）", "number", "", dependencyOptions)}
+          ${renderConfigTextField(state, "docling.api_key_env", "APIキーの環境変数名", "text", "", dependencyOptions)}
         </div>
+      </div>
+      <div class="settings-subsection">
+        <div><h3>MCP</h3><p>ここで登録したHTTP接続のMCPサーバーを利用します。</p></div>
+        <div class="settings-rows">${renderConfigToggleField(state, "mcp.enabled", "MCPを有効化", { initialSetup: true })}</div>
         <details data-details-key="initial-setup-mcp-advanced">
           <summary>MCPサーバーの詳細設定</summary>
-          ${renderConfigJsonField(state, "mcp.servers_json", "MCPサーバー設定（JSON）", { initialSetup: true })}
+          <div class="settings-rows">${renderConfigJsonField(state, "mcp.servers_json", "MCPサーバー設定（JSON）", { initialSetup: true })}</div>
         </details>
       </div>
       ${renderInitialSetupAdvancedSection(
@@ -793,9 +772,7 @@ function renderInitialSetupFinishStep(
             : `<ul class="initial-setup-warnings">${warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}</ul>`}
         </section>
       </div>
-      <dl class="initial-setup-path compact">
-        <dt>保存先</dt><dd>${escapeHtml(state.startup.global_config_path ?? state.startup.setup_target?.globalConfigPath ?? "")}</dd>
-      </dl>
+      <p class="initial-setup-path">設定の保存先: <span>${escapeHtml(state.startup.global_config_path ?? state.startup.setup_target?.globalConfigPath ?? "")}</span></p>
       ${renderInitialSetupAdvancedSection(
         state,
         "finish",
@@ -828,7 +805,7 @@ function renderInitialSetupAdvancedSection(
       <summary>${escapeHtml(title)} <span>${fields.length}項目</span></summary>
       <p class="settings-field-help">必要な項目だけ変更してください。入力できる値は各項目の説明を参照してください。</p>
       ${invalidHere ? `<p id="${alertId}" class="initial-setup-advanced-error" role="alert">${escapeHtml(invalidKey)}: ${escapeHtml(validation.message)}。下の該当項目を修正してください。</p>` : ""}
-      <div class="settings-grid-two initial-setup-advanced-grid">
+      <div class="settings-rows">
         ${fields.map((field) => renderInitialSetupTypedField(state, field)).join("")}
       </div>
     </details>
@@ -839,7 +816,7 @@ function renderInitialSetupTypedField(
   state: DesktopViewState,
   field: ConfigFieldProjection,
 ): string {
-  const options: ConfigFieldRenderOptions = { initialSetup: true };
+  const options: ConfigFieldRenderOptions = { initialSetup: true, technicalHelp: true };
   if (field.key === "model.system_prompt" || field.key === "side_chat.system_prompt") {
     return renderConfigMultilineField(
       state,
@@ -883,9 +860,9 @@ export function renderTitlebar(maximized = false, applicationCommandsInert = fal
     return `<button id="${menuId}-trigger" data-action="show-${menu}-menu" aria-label="${label}メニュー" aria-haspopup="${popupRole}" aria-expanded="${activeOverlay === `${menu}_menu`}" aria-controls="${menuId}">${label}</button>`;
   };
   return `
-    <header class="app-titlebar">
+    <header class="app-titlebar ui">
       <div class="titlebar-left">
-        <span class="app-brand" data-drag-region>moyAI</span>
+        <span class="app-brand" data-drag-region>${brandMark("app-brand-mark")}moyAI</span>
         <nav class="titlebar-menu" aria-label="アプリケーションメニュー"${applicationCommandsState}>
           ${menuTrigger("file", "ファイル")}
           ${menuTrigger("edit", "編集")}
@@ -941,13 +918,13 @@ function renderProjectRow(row: ProjectRow, selected: boolean, index: number, act
   const disabled = actionsDisabled ? ' disabled aria-disabled="true"' : "";
   return `
     <div class="nav-row-wrap project-row ${selected ? "selected" : ""}">
-      <button class="nav-row" data-action="project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:select"${selected ? ' aria-current="page"' : ""}${disabled}>
-        <span class="nav-title">${escapeHtml(row.label)}</span>
+      <button class="nav-row" data-action="project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:select"${selected ? ' aria-current="page"' : ""} title="${escapeHtml(displayPath(row.path))}"${disabled}>
+        ${icon("folder")}<span class="nav-title">${escapeHtml(row.label)}</span>
         <small>${escapeHtml(displayPath(row.path))}</small>
       </button>
-      <button class="row-action" data-action="project-memory" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:memory" title="プロジェクトのメモリ" aria-label="プロジェクトのメモリ"${disabled}>${icon("memory")}</button>
+      <span class="row-actions"><button class="row-action" data-action="project-memory" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:memory" title="プロジェクトのメモリ" aria-label="プロジェクトのメモリ"${disabled}>${icon("memory")}</button>
       <button class="row-action add-session" data-action="new-project-session" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:new-session" title="このプロジェクトで新しい開発チャット" aria-label="このプロジェクトで新しい開発チャット"${disabled}>${icon("plus")}</button>
-      <button class="row-action danger" data-action="delete-project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:delete" title="削除" aria-label="削除"${disabled}>${icon("x")}</button>
+      <button class="row-action danger" data-action="delete-project" data-index="${index}" data-focus-key="project:${escapeHtml(row.project_id)}:delete" title="削除" aria-label="削除"${disabled}>${icon("x")}</button></span>
     </div>
   `;
 }
@@ -984,8 +961,8 @@ function renderProjectSessionRows(state: DesktopWebState): string {
         : "idle";
       const taskActivityState = taskActivityStateForSessionRow(row, selectedActivityState);
       return renderNavRow(
-        sessionRowTitle(row, taskActivityState),
-        sessionRowSubtitle(row, "開発チャット", taskActivityState),
+        sessionRowTitle(row),
+        sessionRowSubtitle(row, taskActivityState),
         selected,
         "session",
         index,
@@ -996,6 +973,7 @@ function renderProjectSessionRows(state: DesktopWebState): string {
         taskActivityState,
         !navigationIsIdle(state),
         `session:${row.session_id}`,
+        sessionRowTooltip(row, taskActivityState),
       );
     })
     .join("");
@@ -1025,7 +1003,7 @@ function renderActiveProjectSessionPlaceholder(state: DesktopWebState): string {
     <div class="nav-row-wrap selected project-session-placeholder"${activityAttribute}>
       <div class="nav-row">
         <span class="nav-title">${renderTaskActivityIndicator(state.task_activity_state, { decorative: true })}<span>${escapeHtml(label)}</span></span>
-        <small>${activity ? `${activity.label} · ` : ""}開発チャット</small>
+        ${activity ? `<small>${activity.label}</small>` : ""}
       </div>
     </div>
   `;
@@ -1060,8 +1038,8 @@ function renderChatRows(state: DesktopWebState): string {
         : "idle";
       const taskActivityState = taskActivityStateForSessionRow(row, selectedActivityState);
       return renderNavRow(
-        sessionRowTitle(row, taskActivityState),
-        sessionRowSubtitle(row, "通常チャット", taskActivityState),
+        sessionRowTitle(row),
+        sessionRowSubtitle(row, taskActivityState),
         selected,
         "chat-session",
         index,
@@ -1072,22 +1050,24 @@ function renderChatRows(state: DesktopWebState): string {
         taskActivityState,
         !navigationIsIdle(state),
         `chat-session:${row.session_id}`,
+        sessionRowTooltip(row, taskActivityState),
       );
     })
     .join("");
 }
 
-function sessionRowTitle(row: SessionRow, taskActivityState: TaskActivityState): string {
-  if (taskActivityState === "idle") return row.label;
-  const title = row.title.trim();
-  if (!title) return row.label;
-  const shortId = row.short_id.trim();
-  return shortId ? `${title} ${shortId}` : title;
+/** row.label carries the last durable state, which no longer holds while the chat is working. */
+function sessionRowTooltip(row: SessionRow, taskActivityState: TaskActivityState): string {
+  return taskActivityState === "idle" ? row.label : `${sessionRowTitle(row)} ${row.short_id}`.trim();
+}
+
+/** The state and the id are in the tooltip, so the list shows names. */
+function sessionRowTitle(row: SessionRow): string {
+  return row.title?.trim() || row.label;
 }
 
 function sessionRowSubtitle(
   row: SessionRow,
-  fallback: string,
   taskActivityState: TaskActivityState,
 ): string {
   const activity = classifyTaskActivity(taskActivityState);
@@ -1103,7 +1083,16 @@ function sessionRowSubtitle(
   if (row.loaded_status === "system_error") {
     return row.status === "failed" ? "実行に失敗しました · 会話を開いて確認" : "状態を確認できません · 会話を開いて確認";
   }
-  return fallback;
+  return row.status === "failed" ? "失敗" : row.status === "cancelled" ? "中断" : "";
+}
+
+/** One entry for a new chat, made where the user is: the open Hub project, the selected project, or this PC. */
+function renderSidebarNewChat(state: DesktopWebState, disabled: boolean): string {
+  const project = state.hub_project_open === true ? undefined : state.project_rows[state.selected_project_index];
+  const [target, title] = project
+    ? [`data-action="new-project-session" data-index="${state.selected_project_index}"`, `「${project.label}」で新しいチャットを始めます`]
+    : ['data-action="new-chat"', state.hub_project_open === true ? "開いているHubのプロジェクトで新しいチャットを始めます" : "このPCで新しいチャットを始めます"];
+  return `<button class="ui-button sidebar-new" ${target} data-focus-key="sidebar:new-chat" title="${escapeHtml(title)}"${disabled ? " disabled" : ""}>${icon("plus")}<span>新しいチャット</span></button>`;
 }
 
 export function renderSidebar(state: DesktopWebState, shared?: import("./shared_work_state.ts").SharedWorkPresentation): string {
@@ -1111,14 +1100,9 @@ export function renderSidebar(state: DesktopWebState, shared?: import("./shared_
   const hub = shared?.conceal ? null : shared?.projection;
   const localState = state.hub_project_open ? { ...state, selected_project_index: -1, selected_session_index: -1 } : state;
   return `
-    <aside class="sidebar">
-      <div class="window-actions">
-        <button class="icon-button" data-action="show-shortcuts" title="ショートカット" aria-label="ショートカット">${icon("keyboard")}</button>
-        <button class="icon-button" data-action="refresh" title="更新" aria-label="更新">${icon("refresh")}</button>
-      </div>
-      <button class="rail-item" data-action="show-hub" title="Hubに接続してモデルを確認">
-        <span class="rail-icon">${icon("plug")}</span><span>moyAI Hub</span>
-      </button>
+    <aside class="sidebar ui">
+      ${renderSidebarNewChat(state, navigationDisabled)}
+      <div class="sidebar-scroll">
       <div class="rail-section row-heading">
         <span>プロジェクト</span>
         <button class="tiny-button icon-only" data-action="create-project-from-picker" title="このPCにローカルプロジェクトを作成" aria-label="このPCにローカルプロジェクトを作成" ${navigationDisabled ? "disabled" : ""}>${icon("folder-plus")}</button>
@@ -1139,9 +1123,35 @@ export function renderSidebar(state: DesktopWebState, shared?: import("./shared_
         <button class="tiny-button icon-only" data-action="new-chat" data-value="local" data-focus-key="quick-chat:new-session" title="このPCで新しいチャット" aria-label="このPCで新しいチャット" ${navigationDisabled ? "disabled" : ""}>${icon("plus")}</button>
       </div>
       <div class="row-list chat-list">${renderChatRows(localState)}</div>
-      <button class="settings" data-action="show-config" title="設定"><span class="rail-icon">${icon("settings")}</span><span>設定</span></button>
+      </div>
+      <div class="sidebar-foot">
+        <button class="rail-item" data-action="show-hub" title="Hubに接続してモデルを確認">
+          <span class="rail-icon">${icon("plug")}</span><span>moyAI Hub</span>${state.hub?.status === "connected" ? "<small>接続中</small>" : ""}
+        </button>
+        <button class="settings" data-action="show-config" title="設定"><span class="rail-icon">${icon("settings")}</span><span>設定</span></button>
+        <button class="icon-button" data-action="show-shortcuts" title="ショートカット" aria-label="ショートカット">${icon("keyboard")}</button>
+        <button class="icon-button" data-action="refresh" title="更新" aria-label="更新">${icon("refresh")}</button>
+      </div>
     </aside>
   `;
+}
+
+/** What one press of the model and approval buttons opens; both sit in the composer. */
+function renderRouteControls(state: DesktopViewState): { access: string; model: string } {
+  const sessionSettingsAvailable = state.session_settings?.available === true
+    && state.session_settings.target !== null;
+  const hubRoute = hubExecutionRoute(state.hub, "main");
+  const modelSettingsAction = hubRoute ? "show-config" : sessionSettingsAvailable ? "show-session-settings" : "show-provider";
+  const accessSettingsAction = sessionSettingsAvailable ? "show-session-settings" : "toggle-access";
+  const accessSettingsEnabled = sessionSettingsAvailable
+    || state.config_draft?.access_mode_mutation_enabled === true;
+  const modelLabel = (hubRoute?.modelLabel ?? state.model_label ?? "").trim();
+  const endpointLabel = hubRoute?.endpointLabel ?? state.provider_label ?? "";
+  const modelTitle = `${hubRoute ? "Hubの送信先とモデル選択を確認" : sessionSettingsAvailable ? "このチャットの接続先とモデル" : "接続先とモデル"}: ${endpointLabel}`;
+  return {
+    access: `<button class="composer-choice" data-action="${accessSettingsAction}" ${sessionSettingsAvailable ? 'data-session-settings-trigger="access"' : ""} title="${sessionSettingsAvailable ? "このチャットの承認方法" : "権限モードを切り替え（代理で承認 ⇄ フルアクセス）"}" aria-disabled="${String(!accessSettingsEnabled)}" ${accessSettingsEnabled ? "" : "disabled"}>${icon("shield")}<span>${escapeHtml(displayAccessLabel(state.access_label ?? ""))}</span></button>`,
+    model: `<button class="composer-choice model-choice" data-action="${modelSettingsAction}" ${sessionSettingsAvailable && !hubRoute ? 'data-session-settings-trigger="model"' : ""} title="${escapeHtml(modelTitle)}"><span>${escapeHtml(modelLabel || "モデルを選ぶ")}</span>${icon("chevron-down")}</button>`,
+  };
 }
 
 export function renderTopbar(
@@ -1153,42 +1163,33 @@ export function renderTopbar(
   const projectContextAction = state.selected_project_index >= 0 ? "open-workspace-folder" : "create-project-from-picker";
   const exportDisabled = !state.history_export_enabled || !navigationIsIdle(state);
   const exportTitle = exportDisabled ? "保存できる表示中の履歴がありません" : "表示中の履歴をMarkdown保存";
-  const sessionSettingsAvailable = state.session_settings?.available === true
-    && state.session_settings.target !== null;
   const hubRoute = hubExecutionRoute(state.hub, "main");
   const statusMessage = state.status_code === "user_stopped"
     ? "実行を停止しました。"
     : state.status_message;
-  const modelSettingsAction = hubRoute ? "show-config" : sessionSettingsAvailable ? "show-session-settings" : "show-provider";
-  const accessSettingsAction = sessionSettingsAvailable ? "show-session-settings" : "toggle-access";
-  const accessSettingsEnabled = sessionSettingsAvailable
-    || state.config_draft.access_mode_mutation_enabled;
+  const outputCount = state.artifact_rows?.length ?? 0;
+  const paneOpen = !local.artifactPane.collapsed;
   return `
     <header class="topbar">
       <div class="title-row">
-        <div class="title-copy">
-          <h1>${escapeHtml(state.selected_session_index < 0 ? "新しいチャット" : state.selected_session_title)}</h1>
-          <div class="status-line ${state.status_detail.trim().length > 0 ? "has-detail" : ""} ${state.status_code === "goal_control" ? "is-info" : ""}">
-            <span>${escapeHtml(statusMessage)}</span>
-            ${
-              state.status_detail.trim().length > 0
-                ? `<details data-details-key="status-detail">
-                    <summary>詳細</summary>
-                    <pre>${escapeHtml(state.status_detail)}</pre>
-                  </details>`
-                : ""
-            }
-          </div>
+        <h1>${escapeHtml(state.selected_session_index < 0 ? "新しいチャット" : state.selected_session_title)}</h1>
+        <div class="status-line ${state.status_detail.trim().length > 0 ? "has-detail" : ""} ${state.status_code === "goal_control" ? "is-info" : ""}">
+          <span>${escapeHtml(statusMessage)}</span>
+          ${
+            state.status_detail.trim().length > 0
+              ? `<details data-details-key="status-detail">
+                  <summary>詳細</summary>
+                  <pre>${escapeHtml(state.status_detail)}</pre>
+                </details>`
+              : ""
+          }
           ${state.status_code === "user_stopped" && hubRoute ? '<p class="hub-stop-explanation">Hubの実行枠は中継接続の終了時に解放されます。</p>' : ""}
         </div>
         <div class="chips">
-          <button data-action="${projectContextAction}" title="${escapeHtml(state.workspace_path)}">${escapeHtml(workspaceLabel)}</button>
-          <button data-action="${modelSettingsAction}" ${sessionSettingsAvailable && !hubRoute ? 'data-session-settings-trigger="model"' : ""} title="${escapeHtml(hubRoute ? "Hubの送信先とモデル選択を確認" : sessionSettingsAvailable ? "このチャットの接続先とモデル" : state.provider_label)}">
-            <span>${escapeHtml(hubRoute?.modelLabel ?? state.model_label)}</span><small>${escapeHtml(hubRoute?.endpointLabel ?? state.provider_label)}</small>
-          </button>
-          <button data-action="${accessSettingsAction}" ${sessionSettingsAvailable ? 'data-session-settings-trigger="access"' : ""} title="${sessionSettingsAvailable ? "このチャットの承認方法" : "権限モードを切り替え（代理で承認 ⇄ フルアクセス）"}" aria-disabled="${String(!accessSettingsEnabled)}" ${accessSettingsEnabled ? "" : "disabled"}>${escapeHtml(displayAccessLabel(state.access_label))}</button>
-          <button class="icon-button" data-action="export-transcript" title="${exportTitle}" aria-label="${exportTitle}" ${exportDisabled ? "disabled" : ""}>${icon("download")}</button>
-          <button class="icon-button responsive-output-toggle" data-action="toggle-artifact-pane" data-focus-key="artifact-pane-toggle" title="${local.artifactPane.collapsed ? "右ペインを表示" : "右ペインを閉じる"}" aria-label="${local.artifactPane.collapsed ? "右ペインを表示" : "右ペインを閉じる"}" aria-expanded="${local.artifactPane.collapsed ? "false" : "true"}">${icon("folder")}</button>
+          <button class="top-button" data-action="${projectContextAction}" title="${escapeHtml(state.workspace_path)}">${icon("folder")}<span>${escapeHtml(workspaceLabel)}</span></button>
+          <button class="top-button" data-action="export-transcript" title="${exportTitle}" aria-label="${exportTitle}" ${exportDisabled ? "disabled" : ""}>${icon("download")}</button>
+          ${renderSideChatTrigger(state)}
+          <button class="top-button output-toggle" data-action="toggle-artifact-pane" data-focus-key="artifact-pane-toggle" title="${paneOpen ? "右側の欄を閉じる" : "右側の欄を表示"}" aria-label="${paneOpen ? "右側の欄を閉じる" : "右側の欄を表示"}（出力 ${outputCount}件）" aria-expanded="${String(paneOpen)}">${icon("panel")}<span>出力${outputCount > 0 ? ` ${outputCount}` : ""}</span></button>
         </div>
       </div>
     </header>
@@ -1207,19 +1208,24 @@ export function renderRunStatusStrip(state: DesktopWebState): string {
       ${activityBadge}
       <span>${escapeHtml(step)}</span>
       <small>${escapeHtml(toolLine)}</small>
-      ${canCancel ? `<button class="run-stop-button danger" data-action="cancel-run" title="メインチャットの実行を停止" aria-label="メインチャットを停止">${icon("square")}<span>メインチャットを停止</span></button>` : ""}
+      ${canCancel ? `<button class="run-stop-button danger" data-action="cancel-run" title="メインチャットの実行を停止" aria-label="メインチャットを停止">${icon("square")}<span>停止</span></button>` : ""}
     </section>
     ${mcpActivity}
   `;
 }
 
+function renderDeferredOperation(operation: string): string {
+  const label = deferredOperationLabel(operation);
+  return label.startsWith("ファイル名　") ? renderPermissionLines(label.split("\n")) : `<pre>${escapeHtml(label)}</pre>`;
+}
+
 function renderDecisions(state: DesktopWebState, local: Readonly<DesktopRenderLocalPresentation>): string {
   const items = state.deferred_permissions ?? [];
-  const list = items.length ? `<details class="deferred" data-details-key="deferred:${escapeHtml(state.draft_target.sessionId ?? "")}">
+  const list = items.length ? `<details class="ui deferred" data-details-key="deferred:${escapeHtml(state.draft_target.sessionId ?? "")}">
     <summary>見送った操作（${items.length}件）</summary>
     ${items.map(item => `<article>
       <strong>${escapeHtml(permissionDetailLabel(item.purpose))}</strong>
-      <pre>${escapeHtml(deferredOperationLabel(item.operation))}</pre>
+      ${renderDeferredOperation(item.operation)}
       <p>${escapeHtml(deferredReasonLabel(item.reason))}</p>
       ${item.reviewable ? `<button data-action="approve-deferred" data-value="${escapeHtml(item.id)}" data-focus-key="allow:${escapeHtml(item.id)}" ${state.confirmation_visible || state.access_label !== "auto_review" ? "disabled" : ""}>この一件を許可して続ける</button>` : ""}
     </article>`).join("")}</details>` : "";
@@ -1230,20 +1236,21 @@ function renderDecisions(state: DesktopWebState, local: Readonly<DesktopRenderLo
   const id = escapeHtml(state.confirmation_id ?? "");
   const input = local.modal.permissionInput;
   const limited = request.details.some(line => line.startsWith("この操作は許可しても範囲を限定できません"));
-  return list + `<section class="permission-card" role="region" aria-labelledby="permission-title" data-permission-id="${id}">
+  return `<section class="ui permission-card" role="region" aria-labelledby="permission-title" data-permission-id="${id}">
     <h2 id="permission-title">続け方を選んでください</h2>
     ${request.agent_path ? `<p>要求元　${escapeHtml(request.agent_task_name ?? "")} ${escapeHtml(request.agent_path)}</p>` : ""}
-    <strong>${escapeHtml(permissionDetailLabel(request.summary))}</strong>
-    <pre>${escapeHtml(permissionCardLabel(request.targets, request.details))}</pre>
-    <label>作業AIへの質問・指示<textarea id="permission-comment" data-focus-key="permission:${id}:comment" placeholder="この操作を実行せずに返信します" ${disabled}>${escapeHtml(input?.comment ?? "")}</textarea></label>
+    <p>${escapeHtml(permissionDetailLabel(request.summary))}</p>
+    ${renderPermissionLines(permissionCardLines(request.targets, request.details))}
+    <label for="permission-comment">作業AIへの質問・指示</label>
+    <textarea id="permission-comment" rows="1" data-focus-key="permission:${id}:comment" placeholder="この操作を実行せずに返信します" ${disabled}>${escapeHtml(input?.comment ?? "")}</textarea>
+    ${decision?.phase === "failed" ? `<p role="alert">${escapeHtml(decision.error)}</p>` : ""}
+    ${input?.held.length ? `<div class="ui-note"><p role="status">続行後に送る発言（拒否すると入力欄に戻ります）</p><pre>${escapeHtml(input.held.join("\n"))}</pre></div>` : ""}
     <div class="decision-actions">
-      <button data-action="comment-permission" ${disabled}>返信して続ける</button>
       <button data-action="abort-permission" ${disabled}>拒否して停止</button>
+      <button data-action="comment-permission" ${disabled}>返信して続ける</button>
       ${limited ? "" : `<button data-action="approve-permission" title="承認するには返信欄を空にしてください" ${disabled}>今回だけ承認</button>`}
     </div>
-    ${decision?.phase === "failed" ? `<p role="alert">${escapeHtml(decision.error)}</p>` : ""}
-    ${input?.held.length ? `<p role="status">続行後に送る発言（拒否すると入力欄に戻ります）</p><pre>${escapeHtml(input.held.join("\n"))}</pre>` : ""}
-  </section>`;
+  </section>${list}`;
 }
 
 export function renderThreadContent(
@@ -1356,11 +1363,9 @@ function renderPendingInputText(text: string): string {
 function renderEmptyThread(state: DesktopWebState): string {
   return `
     <div class="empty-thread">
-      <span class="empty-eyebrow">moyAI Desktop <b>LYNX</b></span>
-      <h2>${state.selected_project_index >= 0 ? "このプロジェクトで何に取り組みますか？" : "何に取り組みますか？"}</h2>
-      <p>相談、調査、コードの作成。<br>下の入力欄から、やりたいことを伝えてください。</p>
-      ${state.selected_project_index >= 0 ? `<div class="empty-status"><span>${escapeHtml(selectedProjectDisplayLabel(state))}</span></div>` : ""}
-      ${state.model_label.trim().length === 0 ? '<p class="empty-setup-hint">上のモデル欄で接続先を設定できます。</p>' : ""}
+      <h2>何を進めますか？</h2>
+      ${state.selected_project_index >= 0 ? `<div class="empty-status">作業フォルダー：<span>${escapeHtml(selectedProjectDisplayLabel(state))}</span></div>` : ""}
+      ${state.model_label.trim().length === 0 ? '<p class="empty-setup-hint">入力欄の「モデルを選ぶ」で接続先を設定できます。</p>' : ""}
     </div>
   `;
 }
@@ -1385,10 +1390,10 @@ export function composerSendTitle(
 }
 
 export function renderComposer(
-  state: DesktopWebState,
+  state: DesktopViewState,
   local: Readonly<DesktopRenderLocalPresentation> = DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
 ): string {
-  const projectContextAction = state.selected_project_index >= 0 ? "open-workspace-folder" : "create-project-from-picker";
+  const route = renderRouteControls(state);
   const receiverBlocked = receiverBlocksLocalSend(local.deviceNetwork);
   const receiverUnknown = receiverBlocked && Boolean(local.deviceNetwork.receiverActivity?.unavailable);
   const hubRoute = hubExecutionRoute(state.hub, "main");
@@ -1423,20 +1428,19 @@ export function renderComposer(
       <div class="composer-actions">
         <button class="add-button icon-only" data-action="toggle-attachment-tray" title="画像添付" aria-label="画像添付" ${state.image_input_enabled ? "" : "disabled"}>${icon("plus")}</button>
         <button class="icon-only" data-action="show-command-palette" title="検索 / コマンド" aria-label="検索 / コマンド">${icon("more")}</button>
+        <button class="icon-only" data-action="enhance-prompt" title="${enhanceTitle}" aria-label="依頼を整える" ${state.enhance_enabled ? "" : "disabled"}>${icon("sparkles")}</button>
+        ${route.access}
         ${state.hub_project_open ? "" : state.formal_verification == null
           ? '<span class="verification-unavailable" role="status">形式検証モード 確認中</span>'
-          : `<button data-action="formal-verification" class="verification-switch" role="switch" aria-checked="${state.formal_verification}" aria-label="形式検証モード"
+          : `<button data-action="formal-verification" class="verification-switch" role="switch" aria-checked="${state.formal_verification}" aria-label="形式検証モード（実験機能）"
               title="${state.formal_verification ? "OFFで作業するには新しいチャットを始めます" : state.busy ? "次の依頼から形式検証モードをONにする" : "形式検証モードをONにする"}"
               ${state.navigation_loading || (state.busy && !state.draft_target.sessionId) ? "disabled" : ""}>
-              <span>形式検証モード</span><span aria-hidden="true" class="verification-track"></span><strong>${state.formal_verification ? "ON" : "OFF"}</strong>
+              <span aria-hidden="true" class="toggle-ui"></span><span>形式検証</span><span class="badge">実験</span>
             </button>`}
-        <button class="composer-text-action" data-action="enhance-prompt" title="${enhanceTitle}" aria-labelledby="enhance-prompt-label" ${state.enhance_enabled ? "" : "disabled"}>${icon("sparkles")}<span id="enhance-prompt-label">依頼を整える</span></button>
-        <button class="send composer-text-action" data-action="send" title="${sendTitle}" aria-label="${sendTitle}" ${state.can_submit && !receiverBlocked ? "" : "disabled"}><span>送信</span>${icon("send")}</button>
-      </div>
-      <div class="composer-meta">
-          <button data-action="${projectContextAction}" title="${escapeHtml(state.workspace_path)}">${state.selected_project_index >= 0 ? "プロジェクトで作業" : "プロジェクトを選択"}</button>
+        <span class="composer-gap"></span>
         ${renderTokenMeter(state, local.tokenMeterOpen)}
-        ${renderSessionUsage(state)}
+        ${route.model}
+        <button class="send" data-action="send" title="${sendTitle}" aria-label="${sendTitle}" ${state.can_submit && !receiverBlocked ? "" : "disabled"}>${icon("arrow-up")}<span class="sr-only">送信</span></button>
       </div>
       ${local.tokenMeterOpen ? renderTokenDetails(state) : ""}
       ${hubRoute?.blockedReason ? `<p class="composer-route-notice" role="status">${escapeHtml(hubRoute.blockedReason)} <button data-action="show-hub">Hub設定を開く</button></p>` : ""}
@@ -1446,15 +1450,17 @@ export function renderComposer(
 }
 
 function renderTokenMeter(state: DesktopWebState, open: boolean): string {
-  const label = state.token_meter_label.trim();
+  const label = state.token_meter_label?.trim() ?? "";
   if (!label) return "";
   const level = state.token_meter_level.trim() || "unknown";
+  const meter = state.token_meter_details;
+  const percent = meter ? Math.min(100, Math.round(100 * meter.used / Math.max(1, meter.limit))) : null;
   return `
     <button type="button" class="token-meter ${escapeHtml(level)}" data-action="toggle-token-meter"
       title="${escapeHtml(state.token_meter_title)}" aria-label="コンテキストの使用量（概算） ${escapeHtml(label)}"
       aria-expanded="${Boolean(open)}" ${open ? 'aria-controls="token-breakdown"' : ""}>
-      <span class="token-meter-dot"></span>
-      <span>${escapeHtml(label)}</span>
+      ${percent === null ? "" : `<span class="token-meter-ring" aria-hidden="true" style="--used: ${percent}%"></span>`}
+      <span>${percent === null ? "—" : `${percent}%`}</span>
     </button>
   `;
 }
@@ -1463,7 +1469,7 @@ function renderTokenDetails(state: DesktopWebState): string {
   const meter = state.token_meter_details;
   const heading = "コンテキストの使用量（概算）";
   if (!meter) {
-    return `<section id="token-breakdown" aria-label="${heading}">${escapeHtml(state.token_meter_title)}</section>`;
+    return `<section id="token-breakdown" aria-label="${heading}">${escapeHtml(state.token_meter_title)}${renderSessionUsage(state)}</section>`;
   }
   const format = (n: number) => n.toLocaleString("ja-JP");
   const percent = Math.round(100 * meter.used / Math.max(1, meter.limit));
@@ -1488,6 +1494,7 @@ function renderTokenDetails(state: DesktopWebState): string {
       <footer><span>${meter.advertised === null ? "直近の入力上限を表示" : `コンテキストの上限 ${format(meter.advertised)}`}</span>
         <span>${next}</span></footer>
       <small>文字数から見積もり、区別できない分は「その他」に含めています。空き容量は余裕枠を除いた入力上限までの残りです。</small>
+      ${renderSessionUsage(state)}
     </section>
   `;
 }
@@ -1571,21 +1578,15 @@ export function renderArtifactPane(
   state: DesktopWebState,
   local: Readonly<DesktopRenderLocalPresentation> = DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
 ): string {
-  if (local.artifactPane.collapsed) {
-    return `
-      <aside class="artifact-pane collapsed">
-        <button class="pin" data-action="toggle-artifact-pane" title="出力を表示" aria-label="出力を表示">${icon("folder")}</button>
-      </aside>
-    `;
-  }
+  // The button in the title row opens it; that row also shows how many files there are.
+  if (local.artifactPane.collapsed) return '<aside class="artifact-pane collapsed" hidden></aside>';
   if (local.artifactPane.mode === "side_chat") {
     return renderSideChatPane(state, local);
   }
   if (local.artifactPane.mode === "file") {
     const filePane = renderFileViewPane(
       local.artifactPane,
-      `${renderSideChatTrigger(state)}
-        <button class="pin" data-action="toggle-artifact-pane" title="右ペインを閉じる" aria-label="右ペインを閉じる">${icon("x")}</button>`,
+      `<button class="pin" data-action="toggle-artifact-pane" title="右ペインを閉じる" aria-label="右ペインを閉じる">${icon("x")}</button>`,
       sideChatTabAvailable(state),
     );
     if (filePane) return filePane;
@@ -1596,7 +1597,7 @@ export function renderArtifactPane(
     );
     const visual = selectedAgent ? stableAgentVisual(selectedAgent.agent_path) : null;
     return `
-      <aside id="sub-agent-inspector" class="artifact-pane agent-inspector-pane" data-pane-mode="sub-agents" aria-label="サブエージェント履歴">
+      <aside id="sub-agent-inspector" class="ui artifact-pane agent-inspector-pane" data-pane-mode="sub-agents" aria-label="サブエージェント履歴">
         <div class="pane-title agent-pane-title">
           ${selectedAgent ? `<button class="agent-pane-back" data-action="show-agent-list"
             data-focus-key="agent-pane-back" aria-label="サブエージェント一覧に戻る">‹ <span>一覧</span></button>` : ""}
@@ -1604,7 +1605,6 @@ export function renderArtifactPane(
             ? `<span class="agent-pane-identity agent-tone-${visual.tone}"><span class="agent-symbol" aria-hidden="true">${visual.glyph}</span><strong>${escapeHtml(agentDisplayName(selectedAgent))}</strong></span>`
             : "<strong>サブエージェント</strong>"}
           <div class="pane-actions">
-            ${renderSideChatTrigger(state)}
             <button class="pin" data-action="toggle-artifact-pane" title="サブエージェントペインを閉じる" aria-label="サブエージェントペインを閉じる">${icon("x")}</button>
           </div>
         </div>
@@ -1628,13 +1628,12 @@ export function renderArtifactPane(
   const hasActivity = state.busy && (state.progress_text.trim().length > 0 || state.tool_status_text.trim().length > 0);
   const activityHistoryRoute = renderActivityHistoryRoute(state);
   return `
-    <aside class="artifact-pane" data-pane-mode="output" aria-labelledby="output-pane-heading">
+    <aside class="ui artifact-pane" data-pane-mode="output" aria-labelledby="output-pane-heading">
       <div class="pane-title">
         <h2 id="output-pane-heading">出力</h2>
         <div class="pane-actions">
-          ${renderSideChatTrigger(state)}
-          <button class="pin" data-action="toggle-artifact-pane" title="出力ペインを閉じる" aria-label="出力ペインを閉じる">${icon("x")}</button>
           <button class="pin" data-action="open-artifact-folder"${artifactFolderDisabledAttrs} aria-label="アーティファクトのフォルダーを開く">${icon("folder")}</button>
+          <button class="pin" data-action="toggle-artifact-pane" title="出力ペインを閉じる" aria-label="出力ペインを閉じる">${icon("x")}</button>
         </div>
       </div>
       ${renderPaneTabs(local.artifactPane, "output", { sideChatAvailable: sideChatTabAvailable(state) })}
@@ -1656,7 +1655,7 @@ export function renderArtifactPane(
                         <li>
                           <button class="artifact-row ${index === state.selected_artifact_index ? "selected" : ""}"
                             data-action="artifact" data-index="${index}" data-focus-key="artifact:${escapeHtml(row.path)}"${index === state.selected_artifact_index ? ' aria-current="true"' : ""} title="${escapeHtml(row.path)}" aria-label="${escapeHtml(`${row.label}: ${row.path}`)}" ${artifactNavigationBlocked ? 'disabled aria-disabled="true"' : ""}>
-                            <span class="file-icon" aria-hidden="true">▣</span>
+                            <span class="file-icon" aria-hidden="true">${icon("file")}</span>
                             <span class="artifact-row-copy"><b>${escapeHtml(row.label)}</b><small>${escapeHtml(row.path)}</small></span>
                           </button>
                         </li>`
@@ -1670,7 +1669,7 @@ export function renderArtifactPane(
             ? `<section class="preview output-preview-section" aria-labelledby="output-preview-heading">
                 <div class="preview-tabs">
                   <h3 id="output-preview-heading">プレビュー</h3>
-                  <button data-action="open-artifact-folder" ${artifactFolderDisabled ? "disabled aria-disabled=\"true\"" : ""}>開く</button>
+                  <button class="compact-button" data-action="open-artifact-folder" ${artifactFolderDisabled ? "disabled aria-disabled=\"true\"" : ""}>開く</button>
                 </div>
                 <pre>${escapeHtml(state.artifact_preview_text)}</pre>
               </section>`
@@ -1724,16 +1723,15 @@ function renderSessionUsage(state: DesktopWebState): string {
   if (label.length === 0) return "";
   const usageState = state.session_usage_state?.trim() || "missing";
   return `
-    <span class="session-usage ${escapeHtml(usageState)}" title="${escapeHtml(state.session_usage_title ?? "")}" aria-label="${escapeHtml(state.session_usage_title ?? label)}">
-      <span class="session-usage-mark" aria-hidden="true">Σ</span>
+    <p class="session-usage ${escapeHtml(usageState)}" title="${escapeHtml(state.session_usage_title ?? "")}" aria-label="${escapeHtml(state.session_usage_title ?? label)}">
       <span>${escapeHtml(label)}</span>
-    </span>
+    </p>
   `;
 }
 
 /** Side Chat needs a selected chat; the tab and the open button share this rule. */
 function sideChatTabAvailable(state: DesktopWebState): boolean {
-  return state.draft_target.sessionId !== null;
+  return Boolean(state.draft_target?.sessionId);
 }
 
 function renderSideChatTrigger(state: DesktopWebState): string {
@@ -1741,7 +1739,7 @@ function renderSideChatTrigger(state: DesktopWebState): string {
   const unavailable = hasOwner
     ? ""
     : ' disabled aria-disabled="true" title="チャットを選択してから開いてください"';
-  return `<button class="compact-button side-chat-trigger" data-action="show-side-chat-pane"${unavailable}>サイドチャット</button>`;
+  return `<button class="top-button side-chat-trigger" data-action="show-side-chat-pane"${unavailable}>${icon("chat")}<span>サイドチャット</span></button>`;
 }
 
 function renderSideChatPane(
@@ -1759,7 +1757,7 @@ function renderSideChatPane(
     : hubRoute?.phaseLabel ?? (phase && phase !== side.status ? `${statusLabel} · ${phase}` : statusLabel);
   if (!side.configured) {
     return `
-      <aside class="artifact-pane side-chat-pane" data-pane-mode="side-chat" aria-labelledby="side-chat-heading" aria-busy="${side.deleting}">
+      <aside class="ui artifact-pane side-chat-pane" data-pane-mode="side-chat" aria-labelledby="side-chat-heading" aria-busy="${side.deleting}">
         <div class="pane-title side-chat-pane-title">
           <h2 id="side-chat-heading">サイドチャット</h2>
           <button class="pin" data-action="toggle-artifact-pane" title="サイドチャットを隠す" aria-label="サイドチャットを隠す">${icon("x")}</button>
@@ -1771,7 +1769,7 @@ function renderSideChatPane(
           ${hubRoute ? '<p>Hubを使う場合も、サイドチャット用の指示と会話容量を「設定」で指定してください。AIモデルはHub画面で選びます。</p>' : ""}
           ${side.deleting ? renderSideChatDeletePending() : ""}
           ${renderSideChatFeedback(side)}
-          <button class="wide-send" data-action="show-config" ${!local.sideChat.operationsOpen || local.sideChat.mutationPending || side.deleting ? "disabled" : ""}>設定を開く</button>
+          <button class="ui-button" data-action="show-config" ${!local.sideChat.operationsOpen || local.sideChat.mutationPending || side.deleting ? "disabled" : ""}>設定を開く</button>
         </div>
       </aside>
     `;
@@ -1795,12 +1793,12 @@ function renderSideChatPane(
     && !side.deleting
     && !local.sideChat.mutationPending;
   return `
-    <aside class="artifact-pane side-chat-pane" data-pane-mode="side-chat" aria-labelledby="side-chat-heading" data-side-chat-owner="${escapeHtml(ownerSessionId ?? "")}" aria-busy="${side.deleting}">
+    <aside class="ui artifact-pane side-chat-pane" data-pane-mode="side-chat" aria-labelledby="side-chat-heading" data-side-chat-owner="${escapeHtml(ownerSessionId ?? "")}" aria-busy="${side.deleting}">
       <div class="pane-title side-chat-pane-title">
         <h2 id="side-chat-heading">サイドチャット</h2>
         <div class="pane-actions">
           <button class="pin danger-pin" data-action="request-delete-side-chat" data-focus-key="side-chat-delete-trigger" title="サイドチャットを削除" aria-label="サイドチャットを削除" aria-haspopup="dialog" aria-controls="side-chat-delete-dialog" aria-expanded="${local.sideChat.deleteConfirmation !== null}" ${canDelete ? "" : "disabled"}>${icon("trash")}</button>
-          <button class="pin" data-action="toggle-artifact-pane" title="サイドチャットを隠す" aria-label="サイドチャットを隠す">${icon("folder")}</button>
+          <button class="pin" data-action="toggle-artifact-pane" title="サイドチャットを隠す" aria-label="サイドチャットを隠す">${icon("x")}</button>
         </div>
       </div>
       ${renderPaneTabs(local.artifactPane, "side_chat", { sideChatAvailable: sideChatTabAvailable(state) })}
@@ -1826,7 +1824,7 @@ function renderSideChatPane(
         <div class="side-chat-composer-actions">
           <small>${side.deleting ? "削除の完了を待っています" : "Ctrl+Enterで送信"}</small>
           ${side.status === "running" && !side.deleting ? `<button class="run-stop-button danger" data-action="cancel-side-chat" ${canCancel ? "" : "disabled"}>${icon("square")}<span>Sideを停止</span></button>` : ""}
-          <button class="send" data-action="send-side-chat" title="サイドチャットへ送信" aria-label="サイドチャットへ送信" ${canSend ? "" : "disabled"}>${icon("send")}</button>
+          <button class="send" data-action="send-side-chat" title="サイドチャットへ送信" aria-label="サイドチャットへ送信" ${canSend ? "" : "disabled"}>${icon("arrow-up")}</button>
         </div>
       </div>
     </aside>
@@ -1884,7 +1882,7 @@ export function renderSideChatDeleteConfirmation(
   const controlsDisabled = pending || !local.sideChat.operationsOpen;
   return `
     <div class="modal-backdrop" data-local-modal="side-chat-delete">
-      <section id="side-chat-delete-dialog" class="modal confirmation side-chat-delete-confirmation" data-modal role="alertdialog" aria-modal="true" aria-labelledby="side-chat-delete-title" aria-describedby="side-chat-delete-detail" tabindex="-1" ${pending ? 'aria-busy="true"' : ""}>
+      <section id="side-chat-delete-dialog" class="modal ui confirmation side-chat-delete-confirmation" data-modal role="alertdialog" aria-modal="true" aria-labelledby="side-chat-delete-title" aria-describedby="side-chat-delete-detail" tabindex="-1" ${pending ? 'aria-busy="true"' : ""}>
         <div class="modal-header">
           <h2 id="side-chat-delete-title">サイドチャットを削除しますか？</h2>
         </div>
@@ -1972,15 +1970,14 @@ function renderAboutOverlay(state: DesktopViewState): string {
   const about = state.about;
   return `
     <div class="modal-backdrop" data-action="close-overlay">
-      <section class="modal side about-modal" data-modal role="dialog" aria-modal="true" aria-labelledby="about-dialog-title" aria-describedby="about-dialog-description" tabindex="-1">
+      <section class="modal ui about-modal" data-modal role="dialog" aria-modal="true" aria-labelledby="about-dialog-title" aria-describedby="about-dialog-description" tabindex="-1">
         <div class="modal-header">
           <h2 id="about-dialog-title">${escapeHtml(about.product_name)}について</h2>
-          <button class="icon-button" data-action="close-overlay" title="閉じる" aria-label="閉じる">${icon("x")}</button>
+          <button class="ui-button icon" data-action="close-overlay" title="閉じる" aria-label="閉じる">${icon("x")}</button>
         </div>
-        <div class="about-content" id="about-dialog-description">
-          <img class="about-logo" src="${splashLogoUrl}" alt="" aria-hidden="true" />
-          <strong class="about-product">${escapeHtml(about.product_name)}</strong>
-          <dl class="about-metadata">
+        <div id="about-dialog-description">
+          <div class="about-brand">${brandMark("about-mark")}<strong>${escapeHtml(about.product_name)}</strong></div>
+          <dl class="ui-facts">
             <div><dt>バージョン</dt><dd>${escapeHtml(about.version)}</dd></div>
             <div><dt>コードネーム</dt><dd>${escapeHtml(about.codename)}</dd></div>
             <div><dt>ライセンス</dt><dd>${escapeHtml(about.license_identifier)}</dd></div>
@@ -1988,7 +1985,7 @@ function renderAboutOverlay(state: DesktopViewState): string {
           <p class="about-copyright">${escapeHtml(about.copyright_notice)}</p>
         </div>
         <div class="modal-actions">
-          <button data-action="close-overlay" autofocus>OK</button>
+          <button class="ui-button main" data-action="close-overlay" autofocus>OK</button>
         </div>
       </section>
     </div>
@@ -2007,12 +2004,12 @@ function renderSessionSettingsOverlay(
   if (!projection.available || target === null || draft === null) {
     return `
       <div class="modal-backdrop" ${closeConfirmationPending ? 'inert aria-hidden="true"' : ""}>
-        <section class="modal settings-modal session-settings-modal" data-modal="session-settings" data-surface="session-settings" role="dialog" aria-modal="true" aria-labelledby="session-settings-dialog-title" tabindex="-1">
+        <section class="modal settings-modal ui session-settings-modal" data-modal="session-settings" data-surface="session-settings" role="dialog" aria-modal="true" aria-labelledby="session-settings-dialog-title" tabindex="-1">
           <div class="settings-header">
             <div>
               <h2 id="session-settings-dialog-title">チャットの設定</h2>
             </div>
-            <button class="icon-button" data-action="close-overlay" title="閉じる" aria-label="閉じる">${icon("x")}</button>
+            <button class="ui-button icon" data-action="close-overlay" title="閉じる" aria-label="閉じる">${icon("x")}</button>
           </div>
           ${renderSettingsRecoverableError(
             local.recoverableError,
@@ -2047,7 +2044,7 @@ function renderSessionSettingsOverlay(
       : "warning";
   return `
     <div class="modal-backdrop" ${closeConfirmationPending ? 'inert aria-hidden="true"' : ""}>
-      <section class="modal settings-modal session-settings-modal" data-modal="session-settings" data-surface="session-settings" data-root-session-id="${escapeHtml(target.rootSessionId)}" role="dialog" aria-modal="true" aria-labelledby="session-settings-dialog-title" aria-describedby="session-settings-scope-help session-settings-status" aria-busy="${String(pending)}" tabindex="-1">
+      <section class="modal settings-modal ui session-settings-modal" data-modal="session-settings" data-surface="session-settings" data-root-session-id="${escapeHtml(target.rootSessionId)}" role="dialog" aria-modal="true" aria-labelledby="session-settings-dialog-title" aria-describedby="session-settings-scope-help session-settings-status" aria-busy="${String(pending)}" tabindex="-1">
         <div class="settings-header session-settings-header">
           <div>
             <div class="session-settings-title-line">
@@ -2058,7 +2055,7 @@ function renderSessionSettingsOverlay(
           </div>
           <div class="settings-header-actions">
             <span class="dirty-badge session-settings-dirty ${local.sessionSettings.dirty ? "visible" : ""}" data-settings-passive="session-settings-dirty-badge">未適用</span>
-            <button class="icon-button" data-action="close-overlay" title="閉じる" aria-label="閉じる" aria-haspopup="${local.sessionSettings.dirty ? "alertdialog" : "false"}">${icon("x")}</button>
+            <button class="ui-button icon" data-action="close-overlay" title="閉じる" aria-label="閉じる" aria-haspopup="${local.sessionSettings.dirty ? "alertdialog" : "false"}">${icon("x")}</button>
           </div>
         </div>
         ${renderSettingsRecoverableError(
@@ -2076,7 +2073,7 @@ function renderSessionSettingsOverlay(
               <span class="session-settings-lock" data-settings-passive="session-provider-lock" ${projection.provider_mutation_enabled ? "hidden" : ""}>実行中は固定</span>
             </div>
             ${managed ? `<p>Hubのモデルを使用します。</p><button data-action="open-preferences-from-session-settings">AIの接続を開く</button>` : ""}
-            <div class="settings-grid-two">
+            <div class="settings-rows">
               <div class="settings-field" ${managed ? "hidden" : ""}>
                 <label for="session-settings-base-url">接続先URL</label>
                 <input id="session-settings-base-url" class="session-settings-control" data-session-setting="base-url" type="url" value="${escapeHtml(draft.baseUrl)}" autocomplete="off" spellcheck="false" aria-describedby="session-settings-base-url-help session-settings-status" ${fieldInvalid("baseUrl") ? 'aria-invalid="true"' : ""} ${providerDisabled ? "disabled" : ""} />
@@ -2113,14 +2110,14 @@ function renderSessionSettingsOverlay(
                 <p>このチャットとサブエージェントの操作を、誰が承認するかを選びます。実行中に変更した場合は、次に承認が必要になる操作から適用します。すでに表示中の承認依頼や開始済みの操作には適用しません。</p>
               </div>
             </div>
-            <div class="settings-field session-settings-access-field">
+            <div class="settings-rows"><div class="settings-field">
               <label for="session-settings-access-mode">承認方法</label>
               <select id="session-settings-access-mode" class="session-settings-control" data-session-setting="access-mode" aria-describedby="session-settings-access-help session-settings-status" ${fieldInvalid("accessMode") ? 'aria-invalid="true"' : ""} ${accessDisabled ? "disabled" : ""}>
                 <option value="auto_review" ${draft.accessMode === "auto_review" ? "selected" : ""}>代理で承認</option>
                 <option value="full_access" ${draft.accessMode === "full_access" ? "selected" : ""}>フルアクセス</option>
               </select>
               <small id="session-settings-access-help" class="settings-field-help">共通設定の既定値は変更しません。</small>
-            </div>
+            </div></div>
           </section>
         </div>
         <div class="session-settings-footer">
@@ -2129,7 +2126,7 @@ function renderSessionSettingsOverlay(
             <button data-action="open-preferences-from-session-settings">共通設定を開く</button>
             <span class="session-settings-primary-actions">
               <button data-action="discard-session-settings" ${local.sessionSettings.dirty ? "" : "hidden"}>変更を破棄</button>
-              <button class="send wide-send" data-action="apply-session-settings">${pending ? "適用しています…" : "このチャットに適用"}</button>
+              <button class="main" data-action="apply-session-settings">${pending ? "適用しています…" : "このチャットに適用"}</button>
             </span>
           </div>
         </div>
@@ -2147,41 +2144,41 @@ function renderProviderOverlay(
   const setupRequired = startupSetupRequired(state);
   return `
     <div class="modal-backdrop">
-      <section class="modal wide ${setupRequired ? "setup-modal" : ""}" data-modal role="dialog" aria-modal="true" aria-labelledby="provider-dialog-title" tabindex="-1">
+      <section class="modal wide ui provider-modal" data-modal role="dialog" aria-modal="true" aria-labelledby="provider-dialog-title" tabindex="-1">
         <div class="modal-header">
           <h2 id="provider-dialog-title">${setupRequired ? "初期設定" : "AIの接続設定"}</h2>
-          ${setupRequired ? "" : `<button class="icon-button" data-action="close-overlay" title="閉じる" aria-label="閉じる">${icon("x")}</button>`}
+          ${setupRequired ? "" : `<button class="ui-button icon" data-action="close-overlay" title="閉じる" aria-label="閉じる">${icon("x")}</button>`}
         </div>
         ${setupRequired ? renderInitialSetupStatus(state, local) : ""}
-        <label class="field-label" for="provider-url">接続先URL</label>
-        <input id="provider-url" value="${escapeHtml(state.provider_base_url)}" aria-describedby="provider-url-help provider-status" aria-invalid="${!providerFeedback.baseUrl.ok}" />
-        <small id="provider-url-help" class="provider-url-help">http:// または https:// で始まる接続先を入力してください。ユーザー名・パスワード、?以降の条件、#以降の位置指定は含められません。</small>
-        <label class="field-label" for="provider-profile">接続方式</label>
-        <select id="provider-profile" aria-describedby="provider-profile-help">
-          ${Object.entries(PROVIDER_PROFILE_LABELS).map(([value, label]) => `<option value="${escapeHtml(value)}" ${state.provider_profile === value ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
-        </select>
-        <small id="provider-profile-help" class="provider-url-help">AIサーバーに合う接続方式を選んでください。oMLXにはOpenAI-compatible (Chat Completions)を選びます。</small>
-        <label class="field-label" for="provider-api-key-env">APIキーの環境変数名（任意）</label>
-        <input id="provider-api-key-env" value="${escapeHtml(state.provider_api_key_env)}" placeholder="OPENAI_API_KEY" autocomplete="off" spellcheck="false" aria-describedby="provider-api-key-env-help" />
-        <small id="provider-api-key-env-help" class="provider-url-help">APIキーそのものではなく、起動環境に設定した環境変数名を入力します。認証不要なら空欄です。</small>
-        <div class="provider-limit-grid">
-          <div>
+        <div class="settings-rows">
+          <div class="settings-field">
+            <label class="field-label" for="provider-url">接続先URL</label>
+            <input id="provider-url" value="${escapeHtml(state.provider_base_url)}" aria-describedby="provider-url-help provider-status" aria-invalid="${!providerFeedback.baseUrl.ok}" />
+            <small id="provider-url-help" class="settings-field-help">http:// または https:// で始まる接続先を入力してください。ユーザー名・パスワード、?以降の条件、#以降の位置指定は含められません。</small>
+          </div>
+          <div class="settings-field">
+            <label class="field-label" for="provider-profile">接続方式</label>
+            <select id="provider-profile" aria-describedby="provider-profile-help">
+              ${Object.entries(PROVIDER_PROFILE_LABELS).map(([value, label]) => `<option value="${escapeHtml(value)}" ${state.provider_profile === value ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
+            </select>
+            <small id="provider-profile-help" class="settings-field-help">AIサーバーに合う接続方式を選んでください。oMLXにはOpenAI-compatible (Chat Completions)を選びます。</small>
+          </div>
+          <div class="settings-field">
+            <label class="field-label" for="provider-api-key-env">APIキーの環境変数名（任意）</label>
+            <input id="provider-api-key-env" value="${escapeHtml(state.provider_api_key_env)}" placeholder="OPENAI_API_KEY" autocomplete="off" spellcheck="false" aria-describedby="provider-api-key-env-help" />
+            <small id="provider-api-key-env-help" class="settings-field-help">APIキーそのものではなく、起動環境に設定した環境変数名を入力します。認証不要なら空欄です。</small>
+          </div>
+          <div class="settings-field">
             <label class="field-label" for="provider-context-window">moyAIの入力整理上限</label>
-            <input id="provider-context-window" inputmode="numeric" placeholder="ホストに合わせる" value="${escapeHtml(state.provider_context_window)}" />
-            <small class="provider-url-help">moyAIが会話を整理する際の上限です。AI側の設定値は変更しません。</small>
+            <input id="provider-context-window" inputmode="numeric" placeholder="ホストに合わせる" value="${escapeHtml(state.provider_context_window)}" aria-describedby="provider-context-window-help" />
+            <small id="provider-context-window-help" class="settings-field-help">moyAIが会話を整理する際の上限です。AI側の設定値は変更しません。</small>
           </div>
         </div>
-        <div class="split-actions">
-          <button data-action="load-provider-models" ${providerCapabilities(state).canLoadProviderModels ? "" : "disabled"}>${state.provider_loading ? "読込中" : "モデル読込"}</button>
-          ${setupRequired
-            ? `<span class="setup-completion-actions" role="group" aria-label="初期設定の完了方法" aria-describedby="initial-setup-action-help">
-                <button class="setup-secondary-action" data-action="apply-provider-session" ${state.provider_apply_enabled ? "" : "disabled"}>設定ファイルに保存せず適用</button>
-                <button class="setup-primary-action" data-action="save-provider-global" ${state.provider_apply_enabled ? "" : "disabled"}>設定を保存して開始</button>
-                <button class="setup-secondary-action" data-action="import-config-toml" ${state.config_draft.external_owner_mutation_open ? "" : "disabled"}>TOML設定を読み込む</button>
-              </span>`
-            : `<button data-action="apply-provider-session" ${state.provider_apply_enabled ? "" : "disabled"}>設定ファイルに保存せず適用</button>
-               <button data-action="save-provider-global" ${state.provider_apply_enabled ? "" : "disabled"}>設定ファイルに保存</button>`}
+        <div class="provider-models-head">
+          <h3>モデル</h3>
+          <button class="ui-button" data-action="load-provider-models" ${providerCapabilities(state).canLoadProviderModels ? "" : "disabled"}>${state.provider_loading ? "読込中" : "モデル読込"}</button>
         </div>
+        ${renderProviderStatus(providerFeedback.status, "provider-status")}
         <div class="select-list">
           ${state.provider_models
             .map(
@@ -2203,7 +2200,16 @@ function renderProviderOverlay(
               .join("")}
           </div>
         </details>
-        ${renderProviderStatus(providerFeedback.status, "provider-status")}
+        <div class="modal-actions provider-actions">
+          ${setupRequired
+            ? `<span class="setup-completion-actions" role="group" aria-label="初期設定の完了方法" aria-describedby="initial-setup-action-help">
+                <button class="ui-button" data-action="import-config-toml" ${state.config_draft.external_owner_mutation_open ? "" : "disabled"}>TOML設定を読み込む</button>
+                <button class="ui-button" data-action="apply-provider-session" ${state.provider_apply_enabled ? "" : "disabled"}>設定ファイルに保存せず適用</button>
+                <button class="ui-button main" data-action="save-provider-global" ${state.provider_apply_enabled ? "" : "disabled"}>設定を保存して開始</button>
+              </span>`
+            : `<button class="ui-button" data-action="apply-provider-session" ${state.provider_apply_enabled ? "" : "disabled"}>保存せず適用</button>
+               <button class="ui-button main" data-action="save-provider-global" ${state.provider_apply_enabled ? "" : "disabled"}>保存</button>`}
+        </div>
       </section>
     </div>
   `;
@@ -2260,7 +2266,7 @@ function renderSideChatSettings(
         <p>サイドチャットは、開いた時点のモデルとプロンプトを保持します。新しい設定を適用するには、上の適用または保存を押した後、サイドチャットを削除して開き直します。削除すると、その会話の履歴と下書きも失われます。</p>
       </details>
       ${managed ? renderManagedAiConnection(local.hub, "side_chat", local.deviceNetwork) : ""}
-      <div class="settings-grid-two">
+      <div class="settings-rows">
         ${managed ? "" : `
         ${renderConfigEnumField(state, "side_chat.provider_profile", "接続方式", PROVIDER_PROFILE_LABELS, { controlId: "side-chat-provider-profile" })}
         ${renderConfigTextField(state, "side_chat.base_url", "接続先URL", "url", "メインチャットと独立して設定できます。", { controlId: "side-chat-base-url" })}
@@ -2316,7 +2322,7 @@ function renderApproveSettings(
       <p class="hub-help" data-settings-passive="approve-config-inheritance">${state.approve_model_configured
         ? "Approve専用の接続設定を使います。Mainのモデル変更はApproveに反映されません。"
         : "Approveは未設定のため、実行時のMainのモデルを使います。以下はMainの設定です。Approveの項目を変更・保存すると、専用の接続設定になります。"}</p>
-      <div class="settings-grid-two">
+      <div class="settings-rows">
         ${renderConfigTextField(state, "approve.base_url", "接続先URL", "url", "Mainと独立して設定できます。", { controlId: "approve-base-url" })}
         ${renderConfigTextField(state, "approve.model", "モデルID", "text", "接続先で利用できるモデルIDを入力してください。", { controlId: "approve-model" })}
         ${renderConfigEnumField(state, "approve.provider_profile", "接続方式", PROVIDER_PROFILE_LABELS, { controlId: "approve-provider-profile" })}
@@ -2353,13 +2359,14 @@ function renderConfigOverlay(
     : `${configValidation.invalidKey}: ${configValidation.message}`;
   return `
     <div class="modal-backdrop" ${settingsClosePending ? "inert aria-hidden=\"true\"" : ""}>
-      <section class="modal settings-modal ${setupRequired ? "setup-modal" : ""}" data-modal role="dialog" aria-modal="true" aria-labelledby="config-dialog-title" aria-busy="${String(local.configMutationPending)}" tabindex="-1">
+      <section class="modal settings-modal ui" data-modal role="dialog" aria-modal="true" aria-labelledby="config-dialog-title" aria-busy="${String(local.configMutationPending)}" tabindex="-1">
         <div class="settings-header">
           <div>
             <h2 id="config-dialog-title">${escapeHtml(title)}</h2>
-            <p>${setupRequired ? "起動に必要な設定を確認します。" : "共通の設定ファイルに保存するか、保存せずに適用できます。新しく作るチャットには、使用する接続先・モデルなどが保存されます。"}</p>
+            <p>${setupRequired ? "起動に必要な設定を確認します。" : "新しく作るチャットに使います。「保存」は共通の設定ファイルに残し、「保存せず適用」はファイルを変えません。"}</p>
           </div>
           <div class="settings-header-actions">
+            <label class="ui-check"><input type="checkbox" role="switch" id="settings-show-technical" data-settings-dom-value />技術詳細を表示</label>
             <span class="dirty-badge ${state.config_draft.dirty ? "visible" : ""}">変更あり</span>
             <button data-action="discard-config-draft" ${state.config_draft.dirty ? "" : "hidden"} ${state.config_draft.discard_enabled ? "" : "disabled"}>変更を破棄</button>
             ${setupRequired
@@ -2368,9 +2375,8 @@ function renderConfigOverlay(
                   <button class="setup-primary-action" data-action="save-global-config" ${configCommitAttributes}>設定を保存して開始</button>
                   <button class="setup-secondary-action" data-action="import-config-toml" ${state.config_draft.external_owner_mutation_open ? "" : "disabled"}>TOML設定を読み込む</button>
                 </span>`
-              : `<button data-action="apply-session-config" ${configCommitAttributes}>設定ファイルに保存せず適用</button>
-                 <button data-action="save-global-config" ${configCommitAttributes}>設定ファイルに保存</button>
-                 <button class="icon-button" data-action="close-overlay" title="閉じる" aria-label="閉じる">${icon("x")}</button>`}
+              : `<button data-action="apply-session-config" ${configCommitAttributes}>保存せず適用</button>
+                 <button class="main" data-action="save-global-config" ${configCommitAttributes}>保存</button>`}
           </div>
         </div>
         <div class="settings-status-stack">
@@ -2379,8 +2385,9 @@ function renderConfigOverlay(
         </div>
         <div class="settings-layout">
           <nav class="settings-nav" aria-label="設定カテゴリ">
+            ${setupRequired ? "" : `<button class="settings-back" data-action="close-overlay">${icon("chevron-left")}会話に戻る</button>`}
             <span class="settings-nav-group" role="heading" aria-level="3">共通設定</span>
-            <a href="#settings-provider">Main（メイン）</a>
+            <a href="#settings-provider" aria-current="true">Main（メイン）</a>
             <a class="settings-nav-subitem" href="#settings-model">入力の上限・モデル機能</a>
             <a href="#settings-side-chat">Sub（サイドチャット）</a>
             <a href="#settings-approve">Approve（承認）</a>
@@ -2407,12 +2414,10 @@ function renderConfigOverlay(
                 ${managed ? "" : `<button data-action="load-provider-models" aria-controls="main-provider-model main-provider-model-catalog-status" title="入力中の接続先からモデル一覧を取得" ${state.config_draft.edit_enabled && !state.provider_loading ? "" : "disabled"}>モデル読込</button>`}
               </div>
               ${managed ? renderManagedAiConnection(local.hub, "main", local.deviceNetwork) : `
-              <div class="settings-grid-two">
+              ${renderProviderStatus(mainProviderCatalogStatus(state), "main-provider-model-catalog-status")}
+              <div class="settings-rows">
                 ${renderConfigTextField(state, "model.base_url", "接続先URL", "url", "このURLと接続方式に対応するモデルを使います。")}
                 ${renderMainProviderModelField(state)}
-              </div>
-              ${renderProviderStatus(mainProviderCatalogStatus(state), "main-provider-model-catalog-status")}
-              <div class="settings-grid-two">
                 ${renderConfigEnumField(state, "model.provider_profile", "接続方式", PROVIDER_PROFILE_LABELS)}
                 ${renderConfigTextField(
                   state,
@@ -2422,7 +2427,7 @@ function renderConfigOverlay(
                   "キーの値ではなく、起動前に設定した環境変数名を入力します（例: OPENAI_API_KEY）。認証不要なら空欄です。",
                 )}
               </div>`}
-              <div class="settings-grid-two">
+              <div class="settings-rows">
                 ${renderConfigMultilineField(
                   state,
                   "model.system_prompt",
@@ -2434,7 +2439,7 @@ function renderConfigOverlay(
               <div id="settings-model" class="settings-subsection" aria-labelledby="settings-model-title" aria-describedby="settings-model-help">
                 <h4 id="settings-model-title">入力の上限・モデル機能</h4>
                 <p id="settings-model-help">入力の整理と利用する機能を設定します。回答の長さや思考設定はモデルのホスト側で管理します。</p>
-                <div class="settings-grid-two">
+                <div class="settings-rows">
                   ${renderConfigTextField(
                     state,
                     "model.context_window",
@@ -2449,8 +2454,6 @@ function renderConfigOverlay(
                     "number",
                     "応答開始までと、受信中に進捗が止まった場合の待ち時間です。応答が続いている間の総時間は制限せず、モデル側の設定も変えません。",
                   )}
-                </div>
-                <div class="settings-toggle-grid">
                   ${renderConfigToggleField(state, "model.supports_tools", "ツール利用")}
                   ${renderConfigToggleField(state, "model.supports_images", "画像入力")}
                   ${renderConfigToggleField(state, "model.parallel_tool_calls", "ツールの並列呼び出し")}
@@ -2460,34 +2463,32 @@ function renderConfigOverlay(
             ${renderSideChatSettings(state, local)}
             ${renderApproveSettings(state, local)}
             <section id="settings-memory" class="settings-section" aria-labelledby="settings-memory-title">
-              <div class="settings-section-head"><div><h3 id="settings-memory-title">メモリ</h3>
+              <div><h3 id="settings-memory-title">メモリ</h3>
                 <p>同じプロジェクトの新しいチャットに、これまでの決定や訂正を引き継ぎます。</p></div>
-                <button type="button" data-action="memory-settings">メモリの設定</button>
-              </div>
+              <div class="settings-rows"><div class="settings-row"><strong>プロジェクトのメモリ</strong>
+                <button type="button" data-action="memory-settings">メモリの設定</button></div></div>
             </section>
             <section id="settings-permissions" class="settings-section" aria-labelledby="settings-permissions-title" aria-describedby="settings-permissions-help">
               <div>
                 <h3 id="settings-permissions-title">権限</h3>
                 <p id="settings-permissions-help">ツール実行時の承認方法を設定します。</p>
               </div>
-              ${renderConfigEnumField(state, "permissions.access_mode", "承認の方法", {
+              <div class="settings-rows">${renderConfigEnumField(state, "permissions.access_mode", "承認の方法", {
                 auto_review: "代理で承認",
                 full_access: "フルアクセス",
-              })}
+              })}</div>
             </section>
             <section id="settings-agents" class="settings-section" aria-labelledby="settings-agents-title" aria-describedby="settings-agents-help">
-              <div class="settings-section-head">
-                <div>
-                  <h3 id="settings-agents-title">エージェント</h3>
-                  <p id="settings-agents-help">サブエージェントと同じ作業場所を共有します。変更は次の実行から有効です。</p>
-                </div>
-                ${renderConfigToggleField(state, "multi_agent.enabled", "サブエージェントを使う")}
+              <div>
+                <h3 id="settings-agents-title">エージェント</h3>
+                <p id="settings-agents-help">サブエージェントと同じ作業場所を共有します。変更は次の実行から有効です。</p>
               </div>
+              <div class="settings-rows">
+              ${renderConfigToggleField(state, "multi_agent.enabled", "サブエージェントを使う")}
               ${renderConfigEnumField(state, "multi_agent.mode", "起動モード", {
                 explicit_request_only: "明示依頼時のみ",
                 proactive: "必要に応じて自動",
               })}
-              <div class="settings-grid-two">
                 ${renderConfigTextField(state, "multi_agent.max_concurrent_agents", "同時エージェント数（メインを含む）", "number")}
                 ${renderConfigTextField(state, "multi_agent.max_concurrent_model_requests", "モデルへの同時要求数", "number")}
               </div>
@@ -2499,13 +2500,11 @@ function renderConfigOverlay(
                 <p id="settings-tools-help">コマンド実行、文書変換、外部ツールの接続を設定します。</p>
               </div>
               <div class="settings-subsection">
-                <div class="settings-section-head compact">
-                  <div>
-                    <h4>コマンド実行</h4>
-                    <p>Windowsでコマンドを実行するときの補助ウィンドウの表示を設定します。</p>
-                  </div>
-                  ${renderConfigToggleField(state, "shell.hide_windows", "補助ウィンドウを隠す")}
+                <div>
+                  <h4>コマンド実行</h4>
+                  <p>Windowsでコマンドを実行するときの補助ウィンドウの表示を設定します。</p>
                 </div>
+                <div class="settings-rows">${renderConfigToggleField(state, "shell.hide_windows", "補助ウィンドウを隠す")}</div>
               </div>
               <div class="settings-subsection">
                 <div class="settings-section-head compact">
@@ -2513,14 +2512,13 @@ function renderConfigOverlay(
                     <h4>Docling</h4>
                     <p>PDF・Wordなどの文書を変換します。無効にすると、エージェントはこのツールを使用しません。</p>
                   </div>
-                  <div class="settings-tool-actions">
-                    ${renderConfigToggleField(state, "docling.enabled", "Docling を有効化")}
-                    <button data-action="check-docling-readiness" aria-controls="docling-readiness-status" aria-busy="${String(local.doclingReadinessRequestPending)}" ${local.doclingReadinessRequestPending ? "disabled" : ""}>Doclingへの接続を試す</button>
-                  </div>
+                  <button data-action="check-docling-readiness" aria-controls="docling-readiness-status" aria-busy="${String(local.doclingReadinessRequestPending)}" ${local.doclingReadinessRequestPending ? "disabled" : ""}>Doclingへの接続を試す</button>
                 </div>
+                ${renderDoclingReadiness(state, local.doclingReadinessRequestPending)}
+                <div class="settings-rows">${renderConfigToggleField(state, "docling.enabled", "Docling を有効化")}</div>
                 <p id="docling-disabled-help" class="settings-disabled-help" role="status" aria-live="polite" ${doclingEnabled ? "hidden" : ""}>Doclingがオフのため、接続設定は変更できません。「Docling を有効化」をオンにすると編集できます。</p>
                 <div class="settings-docling-dependent" data-docling-dependent aria-disabled="${String(!doclingEnabled)}">
-                  <div class="settings-grid-two">
+                  <div class="settings-rows">
                     ${renderConfigTextField(state, "docling.base_url", "Doclingの接続先URL", "url", "", doclingDependencyOptions)}
                     ${renderConfigTextField(state, "docling.timeout_ms", "待ち時間の上限（ms）", "number", "", doclingDependencyOptions)}
                     ${renderConfigTextField(state, "docling.api_key_env", "APIキーの環境変数名", "text", "", doclingDependencyOptions)}
@@ -2530,17 +2528,16 @@ function renderConfigOverlay(
                     ${renderConfigJsonField(state, "docling.headers_json", "接続ヘッダー（JSON）", doclingDependencyOptions)}
                   </details>
                 </div>
-                ${renderDoclingReadiness(state, local.doclingReadinessRequestPending)}
               </div>
               <div class="settings-subsection">
-                <div class="settings-section-head compact">
-                  <div>
-                    <h4>MCP</h4>
-                    <p>ここで登録したHTTP接続のMCPサーバーを使います。</p>
-                  </div>
-                  ${renderConfigToggleField(state, "mcp.enabled", "有効")}
+                <div>
+                  <h4>MCP</h4>
+                  <p>ここで登録したHTTP接続のMCPサーバーを使います。</p>
                 </div>
-                ${renderConfigJsonField(state, "mcp.servers_json", "MCPサーバー設定（JSON）")}
+                <div class="settings-rows">
+                  ${renderConfigToggleField(state, "mcp.enabled", "MCPサーバーを使う")}
+                  ${renderConfigJsonField(state, "mcp.servers_json", "MCPサーバー設定（JSON）")}
+                </div>
                 <p>moyAI同士の連携はHubのプロジェクトで管理します。以前の個別接続による記録は<button data-action="show-mcp-history">過去の連携履歴</button>から確認できます。</p>
               </div>
             </section>
@@ -2549,7 +2546,7 @@ function renderConfigOverlay(
                 <h3 id="settings-files-title">ファイル</h3>
                 <p id="settings-files-help">作業場所の調査範囲と、ファイルの読み取り上限を設定します。</p>
               </div>
-              <div class="settings-grid-two">
+              <div class="settings-rows">
                 ${renderConfigTextField(state, "inspection.default_max_depth", "フォルダーを調べる深さ", "number")}
                 ${renderConfigTextField(state, "inspection.default_max_entries_per_dir", "フォルダーごとの項目数", "number")}
                 ${renderConfigTextField(state, "inspection.max_extensions_reported", "報告する拡張子の種類数", "number")}
@@ -2557,8 +2554,8 @@ function renderConfigOverlay(
                 ${renderConfigTextField(state, "file_guard.large_file_warning_bytes", "大きなファイルの警告基準（バイト）", "number")}
                 ${renderConfigTextField(state, "file_guard.blocked_read_extensions", "読み取りを制限する拡張子")}
                 ${renderConfigTextField(state, "file_guard.structured_document_extensions", "文書として変換する拡張子")}
+                ${renderConfigToggleField(state, "inspection.include_hidden_by_default", "隠しファイルも調査する")}
               </div>
-              ${renderConfigToggleField(state, "inspection.include_hidden_by_default", "隠しファイルも調査する")}
             </section>
             <section id="settings-advanced" class="settings-section" aria-labelledby="settings-advanced-title" aria-describedby="settings-advanced-help">
               <div>
@@ -2592,14 +2589,16 @@ function renderConfigOverlay(
                 <h3 id="settings-desktop-title">画面設定</h3>
                 <p>このPCの画面表示を設定します。共通の設定ファイルとは別に保存されます。</p>
               </div>
+              <div class="settings-rows">
               <div class="settings-field">
                 <label for="opacity-input">ウィンドウ透過率</label>
                 <input id="opacity-input" class="desktop-preference-control" type="range" min="50" max="100" value="${state.window_opacity_percent}" aria-valuetext="${state.window_opacity_percent}%" />
                 <small class="settings-field-help">再起動しても維持されます。設定ファイルの読み込みでは変更されません。</small>
               </div>
               <div class="settings-field">
-                <button type="button" class="next-prompt-switch" data-action="toggle-next-prompt" role="switch" aria-checked="${state.next_prompt_enabled}" aria-label="次の依頼の候補を出す" aria-describedby="next-prompt-help"><span aria-hidden="true" class="verification-track"></span><span>次の依頼の候補を出す</span><strong>${state.next_prompt_enabled ? "オン" : "オフ"}</strong></button>
+                <button type="button" class="ui-switch-row" data-action="toggle-next-prompt" role="switch" aria-checked="${state.next_prompt_enabled}" aria-label="次の依頼の候補を出す" aria-describedby="next-prompt-help"><span>次の依頼の候補を出す</span><strong>${state.next_prompt_enabled ? "オン" : "オフ"}</strong><span class="toggle-ui" aria-hidden="true"></span></button>
                 <small class="settings-field-help" id="next-prompt-help">仕事が終わったあと、次の依頼の候補を入力欄にグレーで出します。Tabで入力欄に入り、送信するまで実行しません。候補を作るために直近の会話をそのチャットのAIへもう一度送るため、接続先によっては利用料がかかります。</small>
+              </div>
               </div>
             </section>
           </div>
@@ -2671,15 +2670,17 @@ function configFieldHelpText(field: ConfigFieldProjection, explicitHelp = "", in
     explicitHelp.trim(),
     ...(includeTechnical ? [`設定キー: ${field.key}。`, `形式: ${typeLabel}。`] : []),
   ].filter((part) => part.length > 0);
-  if (field.min_value !== null && field.max_value !== null) {
-    parts.push(`範囲: ${field.min_value}以上${field.max_value}以下。`);
+  // A limit beyond exact integers is the storage type's, not one a person can reach.
+  const maxValue = field.max_value !== null && field.max_value <= Number.MAX_SAFE_INTEGER ? field.max_value : null;
+  if (field.min_value !== null && maxValue !== null) {
+    parts.push(`範囲: ${field.min_value}以上${maxValue}以下。`);
   } else if (field.min_value !== null) {
     parts.push(`範囲: ${field.min_value}以上。`);
-  } else if (field.max_value !== null) {
-    parts.push(`範囲: ${field.max_value}以下。`);
+  } else if (maxValue !== null) {
+    parts.push(`範囲: ${maxValue}以下。`);
   }
   if (includeTechnical && field.options.length > 0) parts.push(`選択肢: ${field.options.join(" / ")}。`);
-  if (field.required && field.value_type !== "boolean") parts.push("必須入力です。");
+  if (includeTechnical && field.required && field.value_type !== "boolean") parts.push("必須入力です。");
   if (includeTechnical && field.env_override) parts.push(`環境変数: ${field.env_override}。`);
   if (field.sensitive) {
     parts.push(field.configured
@@ -2689,16 +2690,13 @@ function configFieldHelpText(field: ConfigFieldProjection, explicitHelp = "", in
   return parts.join(" ");
 }
 
-function renderConfigFieldHelp(field: ConfigFieldProjection, explicitHelp = "", inlineTechnical = false): string {
+function renderConfigFieldHelp(field: ConfigFieldProjection, explicitHelp = "", inlineTechnical = false, technicalLine = !inlineTechnical): string {
   const helpId = configFieldHelpId(field.key);
   const help = configFieldHelpText(field, explicitHelp, inlineTechnical);
   const guidance = `<small id="${helpId}" class="settings-field-help"${help ? "" : " hidden"}>${escapeHtml(help)}</small>`;
-  if (inlineTechnical) return guidance;
+  if (!technicalLine) return guidance;
   return `${guidance}
-    <details class="settings-field-technical" data-details-key="${helpId}-technical">
-      <summary id="${helpId}-technical-toggle" aria-label="${escapeHtml(field.key)} の技術詳細">技術詳細</summary>
-      <p>${escapeHtml(configFieldHelpText(field))}</p>
-    </details>`;
+    <p class="settings-field-technical">${escapeHtml(configFieldHelpText(field))}</p>`;
 }
 
 function sensitiveConfigInputAttributes(field: ConfigFieldProjection): string {
@@ -2728,6 +2726,8 @@ interface ConfigFieldRenderOptions {
   disabled?: boolean;
   descriptionIds?: readonly string[];
   initialSetup?: boolean;
+  /** Name the setting key and format, for fields shown by their key. */
+  technicalHelp?: boolean;
   controlId?: string;
 }
 
@@ -2745,11 +2745,11 @@ function renderConfigTextField(
   const controlId = options.controlId ?? configFieldControlId(found.field.key);
   return `
     <div class="settings-field">
-      <label for="${controlId}">${escapeHtml(label)}${options.initialSetup ? renderEnvBadge(found.field) : ""}</label>
+      <label for="${controlId}">${escapeHtml(label)}${options.technicalHelp ? renderEnvBadge(found.field) : ""}</label>
       <input id="${controlId}" class="settings-control" data-config-index="${found.index}" data-config-key="${escapeHtml(key)}" type="${type === "number" ? "text" : type}"${inputMode}${found.field.window_hint ? ' placeholder="ホストに合わせる"' : ""}${sensitiveConfigInputAttributes(found.field)} value="${escapeHtml(found.field.value)}" aria-describedby="${configFieldDescriptionIds(found.field, [...(options.descriptionIds ?? [])], !options.initialSetup)}"${configFieldValidationAttribute(state, found.field)} ${state.config_draft.edit_enabled && !options.disabled ? "" : "disabled"} />
       ${renderSensitiveConfigStatus(found.field)}
       ${found.field.window_hint ? `<small class="settings-field-help" data-settings-passive="window-${escapeHtml(key)}">${escapeHtml(state.config_draft.dirty || options.initialSetup ? "空欄にするとホストに合わせます。" : found.field.window_hint)}</small>` : ""}
-      ${renderConfigFieldHelp(found.field, help, options.initialSetup)}
+      ${renderConfigFieldHelp(found.field, help, options.technicalHelp, !options.initialSetup)}
     </div>
   `;
 }
@@ -2899,10 +2899,10 @@ function renderConfigJsonField(
   const controlId = configFieldControlId(found.field.key);
   return `
     <div class="settings-field wide">
-      <label for="${controlId}">${escapeHtml(label)}${options.initialSetup ? renderEnvBadge(found.field) : ""}</label>
+      <label for="${controlId}">${escapeHtml(label)}${options.technicalHelp ? renderEnvBadge(found.field) : ""}</label>
       <textarea id="${controlId}" class="settings-control settings-json" data-config-index="${found.index}" data-config-key="${escapeHtml(key)}"${sensitiveConfigInputAttributes(found.field)} aria-describedby="${configFieldDescriptionIds(found.field, [...(options.descriptionIds ?? [])], !options.initialSetup)}"${configFieldValidationAttribute(state, found.field)} ${state.config_draft.edit_enabled && !options.disabled ? "" : "disabled"}>${escapeHtml(found.field.value)}</textarea>
       ${renderSensitiveConfigStatus(found.field)}
-      ${renderConfigFieldHelp(found.field, "", options.initialSetup)}
+      ${renderConfigFieldHelp(found.field, "", options.technicalHelp, !options.initialSetup)}
     </div>
   `;
 }
@@ -2919,10 +2919,10 @@ function renderConfigMultilineField(
   const controlId = options.controlId ?? configFieldControlId(found.field.key);
   return `
     <div class="settings-field wide">
-      <label for="${controlId}">${escapeHtml(label)}${options.initialSetup ? renderEnvBadge(found.field) : ""}</label>
+      <label for="${controlId}">${escapeHtml(label)}${options.technicalHelp ? renderEnvBadge(found.field) : ""}</label>
       <textarea id="${controlId}" class="settings-control settings-system-prompt" data-config-index="${found.index}" data-config-key="${escapeHtml(key)}"${sensitiveConfigInputAttributes(found.field)} aria-describedby="${configFieldDescriptionIds(found.field, [...(options.descriptionIds ?? [])], !options.initialSetup)}"${configFieldValidationAttribute(state, found.field)} ${state.config_draft.edit_enabled && !options.disabled ? "" : "disabled"}>${escapeHtml(found.field.value)}</textarea>
       ${renderSensitiveConfigStatus(found.field)}
-      ${renderConfigFieldHelp(found.field, help, options.initialSetup)}
+      ${renderConfigFieldHelp(found.field, help, options.technicalHelp, !options.initialSetup)}
     </div>
   `;
 }
@@ -2942,9 +2942,9 @@ function renderConfigToggleField(
       <label class="settings-toggle" for="${controlId}" data-config-key="${escapeHtml(key)}">
         <input id="${controlId}" class="settings-control" data-config-index="${found.index}" data-config-key="${escapeHtml(key)}" type="checkbox" ${checked} aria-describedby="${configFieldDescriptionIds(found.field, [...(options.descriptionIds ?? [])], !options.initialSetup)}"${configFieldValidationAttribute(state, found.field)} ${state.config_draft.edit_enabled && !options.disabled ? "" : "disabled"} />
         <span class="toggle-ui"></span>
-        <span>${escapeHtml(label)}${options.initialSetup ? renderEnvBadge(found.field) : ""}</span>
+        <span>${escapeHtml(label)}${options.technicalHelp ? renderEnvBadge(found.field) : ""}</span>
       </label>
-      ${renderConfigFieldHelp(found.field, "", options.initialSetup)}
+      ${renderConfigFieldHelp(found.field, "", options.technicalHelp, !options.initialSetup)}
     </div>
   `;
 }
@@ -2962,11 +2962,11 @@ function renderConfigEnumField(
   const controlId = renderOptions.controlId ?? configFieldControlId(found.field.key);
   return `
     <div class="settings-field wide">
-      <label for="${controlId}">${escapeHtml(label)}${renderOptions.initialSetup ? renderEnvBadge(found.field) : ""}</label>
+      <label for="${controlId}">${escapeHtml(label)}${renderOptions.technicalHelp ? renderEnvBadge(found.field) : ""}</label>
       <select id="${controlId}" class="settings-control" data-config-index="${found.index}" data-config-key="${escapeHtml(key)}" aria-describedby="${configFieldDescriptionIds(found.field, [...(renderOptions.descriptionIds ?? [])], !renderOptions.initialSetup)}"${configFieldValidationAttribute(state, found.field)} ${state.config_draft.edit_enabled && !renderOptions.disabled ? "" : "disabled"}>
         ${options.map((value) => `<option value="${escapeHtml(value)}" ${found.field.value === value ? "selected" : ""}>${escapeHtml(optionLabels[value] ?? value)}</option>`).join("")}
       </select>
-      ${renderConfigFieldHelp(found.field, "", renderOptions.initialSetup)}
+      ${renderConfigFieldHelp(found.field, "", renderOptions.technicalHelp, !renderOptions.initialSetup)}
     </div>
   `;
 }
@@ -2999,16 +2999,16 @@ function startupSetupRequired(state: DesktopWebState): boolean {
 function renderWorkspaceOverlay(state: DesktopWebState): string {
   return `
     <div class="modal-backdrop" data-action="close-overlay">
-      <section class="modal wide" data-modal role="dialog" aria-modal="true" aria-labelledby="workspace-dialog-title" tabindex="-1">
+      <section class="modal wide ui" data-modal role="dialog" aria-modal="true" aria-labelledby="workspace-dialog-title" tabindex="-1">
         <h2 id="workspace-dialog-title">作業フォルダー</h2>
         <label class="field-label" for="workspace-input">パス</label>
         <input id="workspace-input" value="${escapeHtml(state.workspace_input)}" />
         <pre id="workspace-feedback" class="feedback" role="status">${escapeHtml(state.status_message)}</pre>
         <div class="split-actions">
-          <button data-action="switch-workspace">切り替え</button>
-          <button data-action="browse-workspace">参照</button>
-          <button data-action="open-typed-path">入力パスを開く</button>
-          <button data-action="open-workspace-folder">現在の場所を開く</button>
+          <button class="ui-button main" data-action="switch-workspace">切り替え</button>
+          <button class="ui-button" data-action="browse-workspace">参照</button>
+          <button class="ui-button" data-action="open-typed-path">入力パスを開く</button>
+          <button class="ui-button" data-action="open-workspace-folder">現在の場所を開く</button>
         </div>
       </section>
     </div>
@@ -3018,7 +3018,7 @@ function renderWorkspaceOverlay(state: DesktopWebState): string {
 function renderPromptReviewOverlay(state: DesktopWebState): string {
   return `
     <div class="modal-backdrop" data-action="close-overlay">
-      <section class="modal wide" data-modal role="dialog" aria-modal="true" aria-labelledby="prompt-review-dialog-title" tabindex="-1">
+      <section class="modal wide ui" data-modal role="dialog" aria-modal="true" aria-labelledby="prompt-review-dialog-title" tabindex="-1">
         <h2 id="prompt-review-dialog-title">依頼文を整える</h2>
         <div class="review-grid">
           <pre>${escapeHtml(state.review_raw_text)}</pre>
@@ -3027,9 +3027,9 @@ function renderPromptReviewOverlay(state: DesktopWebState): string {
         </div>
         <pre class="feedback">${escapeHtml(state.review_status_text)}</pre>
         <div class="modal-actions">
-          <button data-action="cancel-review">キャンセル</button>
-          <button data-action="send-review-raw" ${state.send_raw_enabled ? "" : "disabled"}>原文で送信</button>
-          <button class="send wide-send" data-action="send-review-enhanced" ${state.send_enhanced_enabled ? "" : "disabled"}>推敲文で送信</button>
+          <button class="ui-button" data-action="cancel-review">キャンセル</button>
+          <button class="ui-button" data-action="send-review-raw" ${state.send_raw_enabled ? "" : "disabled"}>原文で送信</button>
+          <button class="ui-button main" data-action="send-review-enhanced" ${state.send_enhanced_enabled ? "" : "disabled"}>推敲文で送信</button>
         </div>
       </section>
     </div>
@@ -3054,7 +3054,7 @@ function renderCommandPalette(
   }
   return `
     <div class="modal-backdrop" data-action="close-overlay">
-      <section class="modal command" data-modal role="dialog" aria-modal="true" aria-labelledby="command-palette-dialog-title" tabindex="-1">
+      <section class="modal command ui choices" data-modal role="dialog" aria-modal="true" aria-labelledby="command-palette-dialog-title" tabindex="-1">
         <h2 id="command-palette-dialog-title">コマンドパレット</h2>
         <label class="sr-only" for="local-search">操作、チャット、コマンドを検索</label>
         <input id="local-search" value="${escapeHtml(state.local_search_text)}" placeholder="操作、チャット、/コマンドを検索" />
@@ -3085,8 +3085,8 @@ function renderCommandPalette(
 }
 
 function renderShortcuts(): string {
-  const rows: Array<[string, string]> = [["close-overlay", "Esc  閉じる"]];
-  rows.push(...shortcutActions().map((action) => [action.id, `${action.shortcut ?? ""}  ${action.label}`] as [string, string]));
+  const rows: Array<[string, string, string]> = [["close-overlay", "閉じる", "Esc"]];
+  rows.push(...shortcutActions().map((action) => [action.id, action.label, action.shortcut ?? ""] as [string, string, string]));
   return renderMenuOverlay("ショートカット", rows);
 }
 
@@ -3097,7 +3097,7 @@ function renderMenuPopover(menu: ActionMenu, items: ActionDefinition[], extra = 
   const menuItemRole = popupRole === "menu" ? ' role="menuitem"' : "";
   return `
     <div class="menu-scrim" data-action="close-overlay">
-      <section id="${menuId}" class="titlebar-popover ${menu}" data-modal data-titlebar-menu="${menu}" role="${popupRole}" aria-label="${label}メニュー" aria-labelledby="${menuId}-trigger">
+      <section id="${menuId}" class="titlebar-popover ui ${menu}" data-modal data-titlebar-menu="${menu}" role="${popupRole}" aria-label="${label}メニュー" aria-labelledby="${menuId}-trigger">
         ${items
           .map(
             (action, index) => `
@@ -3113,13 +3113,13 @@ function renderMenuPopover(menu: ActionMenu, items: ActionDefinition[], extra = 
   `;
 }
 
-function renderMenuOverlay(title: string, items: Array<[string, string]>): string {
+function renderMenuOverlay(title: string, items: Array<[string, string, string]>): string {
   return `
     <div class="modal-backdrop" data-action="close-overlay">
-      <section class="modal side" data-modal role="dialog" aria-modal="true" aria-labelledby="shortcuts-dialog-title" tabindex="-1">
+      <section class="modal side ui choices" data-modal role="dialog" aria-modal="true" aria-labelledby="shortcuts-dialog-title" tabindex="-1">
         <h2 id="shortcuts-dialog-title">${escapeHtml(title)}</h2>
         <div class="select-list">
-        ${items.map(([action, label]) => `<button data-action="${action}"${action === "new-chat" ? ' data-focus-key="shortcut-action:new-chat"' : ""}>${escapeHtml(label)}</button>`).join("")}
+        ${items.map(([action, label, shortcut]) => `<button data-action="${action}"${action === "new-chat" ? ' data-focus-key="shortcut-action:new-chat"' : ""}><span>${escapeHtml(label)}</span><small>${escapeHtml(shortcut)}</small></button>`).join("")}
         </div>
       </section>
     </div>
@@ -3131,7 +3131,7 @@ function renderRecoverableError(
 ): string {
   if (!error) return "";
   return `
-    <aside class="ui-error-notice" role="status" aria-live="polite">
+    <aside class="ui ui-error-notice" role="status" aria-live="polite">
       <div>
         <strong>${escapeHtml(error.title)}</strong>
         <span>${escapeHtml(error.hint)}</span>
@@ -3154,8 +3154,8 @@ function renderNavRow(
   taskActivityState: TaskActivityState = "idle",
   mutationDisabled = false,
   focusKey = `${kind}:${index}`,
+  tooltip = label,
 ): string {
-  const actionClass = `${rejoinAction ? "has-rejoin" : ""} ${secondaryAction ? "has-archive" : ""} ${rollbackAction ? "has-rollback" : ""}`.trim();
   const rejoinLabel = actionLabel(rejoinAction, "実行中のチャットを開く");
   const secondaryLabel = actionLabel(
     secondaryAction,
@@ -3173,11 +3173,12 @@ function renderNavRow(
     ? ""
     : ` data-task-activity-row="${taskActivityState}"`;
   return `
-    <div class="nav-row-wrap ${actionClass} ${selected ? "selected" : ""}"${activityAttribute}>
-      <button class="nav-row" data-action="${kind}" data-index="${index}" data-focus-key="${escapeHtml(focusKey)}:select"${selected ? ' aria-current="page"' : ""}${disabled}>
+    <div class="nav-row-wrap ${selected ? "selected" : ""}"${activityAttribute}>
+      <button class="nav-row" data-action="${kind}" data-index="${index}" data-focus-key="${escapeHtml(focusKey)}:select"${selected ? ' aria-current="page"' : ""} title="${escapeHtml(tooltip)}"${disabled}>
         <span class="nav-title">${renderTaskActivityIndicator(taskActivityState, { small: !selected, decorative: true })}<span>${escapeHtml(label)}</span></span>
-        <small>${escapeHtml(detail)}</small>
+        ${detail ? `<small>${escapeHtml(detail)}</small>` : ""}
       </button>
+      <span class="row-actions">
       ${
         rejoinAction
           ? `<button class="row-action row-rejoin" data-action="${rejoinAction}" data-index="${index}" data-focus-key="${escapeHtml(focusKey)}:${escapeHtml(rejoinAction)}" title="${escapeHtml(rejoinLabel)}" aria-label="${escapeHtml(rejoinLabel)}"${disabled}>${icon("refresh")}</button>`
@@ -3194,6 +3195,7 @@ function renderNavRow(
           : ""
       }
       ${deleteAction ? `<button class="row-delete" data-action="${deleteAction}" data-index="${index}" data-focus-key="${escapeHtml(focusKey)}:${escapeHtml(deleteAction)}" title="${escapeHtml(deleteLabel)}" aria-label="${escapeHtml(deleteLabel)}"${disabled}>${icon("x")}</button>` : ""}
+      </span>
     </div>
   `;
 }

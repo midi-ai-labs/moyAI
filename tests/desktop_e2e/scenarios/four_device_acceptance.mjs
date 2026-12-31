@@ -4,7 +4,7 @@ import path from "node:path";
 import { createCompanionContext } from "../core/run_context.mjs";
 import { prepareDesktopFixtureEnvironment } from "../core/desktop_isolation.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
-import { normalizeHubBrowserOptions, startHubBrowserResource } from "../drivers/hub_browser_resource.mjs";
+import { normalizeHubBrowserOptions, startHubBrowserResource, openHubRegister, openHubView } from "../drivers/hub_browser_resource.mjs";
 import { startSharedWorkflowProvider } from "../drivers/shared_work_runner_fixture.mjs";
 import { startContextComparisonProxy } from "../drivers/context_comparison_proxy.mjs";
 import { createManagedExecutionRunner } from "../drivers/managed_execution_runner.mjs";
@@ -173,7 +173,7 @@ export function createFourDeviceAcceptanceScenario(options = {}) {
         await page.locator('nav a[href="#device-network"]').click();
         const enrolled = await enrollDesktopFromHubBrowser({ resource: { ...state.resource, screenshot: name => state.resource.screenshot(`${pc.name}-${name}`) }, context: pc.context, runtime: pc.runtime, cdp: pc.driver, input: pc.input, sink: pc.sink, nativeState: pc, entry: pc.control ? "shared-work" : "hub" });
         pc.identity = { process_id: pc.runtime.desktop_process_id, network: enrolled.network, key_sha256: enrolled.keySha256, certificate_sha256: enrolled.certificateSha256 };
-        await page.locator("#network-clients-refresh").click();
+        await openHubView(page, "clients"); await page.locator("#network-clients-refresh").click();
         const row = page.locator(`[data-id="device:${pc.identity.network.device_id}"]`);
         await row.locator("details[data-device-identity] > summary").click(); await row.getByRole("button", { name: /を管理$/ }).click();
         await page.locator("#network-device-label").fill(pc.label); await page.locator("#network-device-save").click(); await page.locator("#network-device-dialog").waitFor({ state: "hidden" });
@@ -235,7 +235,7 @@ export function createFourDeviceAcceptanceScenario(options = {}) {
       try {
         await attach(a, { context, runtime, driver, sink });
         await page.locator('nav a[href="#models"]').click();
-        await page.locator("#endpoint").fill(state.provider?.baseUrl ?? live.providerBaseUrl);
+        await openHubRegister(page); await page.locator("#endpoint").fill(state.provider?.baseUrl ?? live.providerBaseUrl);
         await page.locator("#profile").selectOption("openai_compatible_chat");
         if (settings.upstreamCredentialFile && !settings.contextComparison) {
           const credential = JSON.parse(await readFile(settings.upstreamCredentialFile, "utf8"));

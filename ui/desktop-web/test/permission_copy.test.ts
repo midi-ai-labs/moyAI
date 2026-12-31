@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deferredApprovalLabel, deferredOperationLabel, deferredReasonLabel, permissionCardLabel, permissionDetailLabel, permissionRiskLabel } from "../src/permission_copy.ts";
-import { renderConfirmation } from "../src/render_overlays.ts";
+import { deferredApprovalLabel, deferredOperationLabel, deferredReasonLabel, permissionCardLines, permissionDetailLabel, permissionRiskLabel } from "../src/permission_copy.ts";
+import { renderConfirmation, renderPermissionLines } from "../src/render_overlays.ts";
 import type { DesktopWebState } from "../src/types.ts";
 
 test("a deferred copy names the file once and preserves a renamed destination", () => {
@@ -19,8 +19,8 @@ test("a deferred copy names the file once and preserves a renamed destination", 
 test("a card summarizes the matching export once without dropping the reason", () => {
   const paths = ["C:/作業/表.xlsx", "D:/提出/表.xlsx"];
   const details = ["write でコピー（新規作成） copy_from = C:/作業/表.xlsx 、path = D:/提出/表.xlsx 、386380 バイト", "同じ操作を3回見送りました。"];
-  assert.equal(permissionCardLabel(paths, details), "ファイル名　表.xlsx\n保存先　D:/提出/\n新規作成　386380 バイト\n同じ操作を3回見送りました。");
-  assert.ok(permissionCardLabel([paths[0], "other"], details).includes("other"));
+  assert.equal(permissionCardLines(paths, details).join("\n"), "ファイル名　表.xlsx\n保存先　D:/提出/\n新規作成　386380 バイト\n同じ操作を3回見送りました。");
+  assert.ok(permissionCardLines([paths[0], "other"], details).includes("対象: other"));
 });
 
 test("only the complete one-use approval message is summarized", () => {
@@ -65,10 +65,23 @@ test("translated approval preserves exact command, Guardian explanation and orig
 
 test("shell decisions show the command above paths on both surfaces", () => {
   const details = ["Workdir: work", "Command: python report.py", "Canonical executable: python.exe"];
-  for (const text of [permissionCardLabel(["work"], details), deferredOperationLabel(["shell work", ...details].join("\n"))]) {
+  for (const text of [permissionCardLines(["work"], details).join("\n"), deferredOperationLabel(["shell work", ...details].join("\n"))]) {
     assert.equal(text.split("\n")[0], "実行コマンド: python report.py");
     assert.equal(text.split("python report.py").length, 2);
     assert.match(text, /work/);
     assert.match(text, /python.exe/);
   }
+});
+
+test("a card shows every line it receives, verbatim and escaped", () => {
+  const command = "Set-Content '<a>.txt'\n  second line。";
+  const lines = [`実行コマンド: ${command}`, "対象: C:/work", "ファイル名　表.xlsx", "上書き　12 バイト", "Risk: unknown <x>", "同じ操作を3回見送りました。"];
+  const html = renderPermissionLines(lines);
+  const text = html.replace(/<[^>]*>/g, "").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&#039;", "'");
+  for (const part of [command, "C:/work", "表.xlsx", "上書き　12 バイト", "Risk: unknown <x>", "同じ操作を3回見送りました。"]) assert.ok(text.includes(part), part);
+  assert.doesNotMatch(html, /<a>|<x>/);
+  const folded = renderPermissionLines([`実行コマンド: ${command}`, "対象: C:\\work", "対象: D:/other", "実行するフォルダー: C:/work", "実行ファイル: C:/tool.exe"]);
+  const [shown, hidden] = folded.split("<details");
+  for (const part of ["実行コマンド", "D:/other", "実行するフォルダー"]) assert.ok(shown.includes(part), part);
+  for (const part of ["C:\\work", "C:/tool.exe"]) assert.ok(hidden.includes(part), part);
 });

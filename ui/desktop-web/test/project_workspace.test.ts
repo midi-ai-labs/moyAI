@@ -16,7 +16,7 @@ test("a Hub project starts from the ordinary message field and leaves initial PC
   assert.equal(local.title, "");
   assert.equal(sharedWorkActionEnabled(local, "submit", ""), true);
   const html = renderSharedWork(local);
-  assert.match(html, /class="conversation shared-conversation"/);
+  assert.match(html, /class="ui conversation shared-conversation"/);
   assert.match(html, /class="thread shared-thread"/);
   assert.match(html, /class="composer shared-composer"/);
   assert.doesNotMatch(html, /id="shared-environment"|最初に使うPC|shared-title|hub-new-chat-options/);

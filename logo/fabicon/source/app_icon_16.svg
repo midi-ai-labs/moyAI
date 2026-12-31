@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <title>moyAI</title>
+  <rect width="16" height="16" rx="3" fill="#1a1a1a"/>
+  <path fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" d="M6.75 5.6A1.9 1.9 0 0 0 5 4.75H3.75a2 2 0 0 0-2 2v2.5a2 2 0 0 0 2 2H5a1.9 1.9 0 0 0 1.75-.85M9.25 5.6A1.9 1.9 0 0 1 11 4.75h1.25a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2H11a1.9 1.9 0 0 1-1.75-.85"/>
+  <path fill="#fff" d="M5 7h6v2H5z"/>
+</svg>

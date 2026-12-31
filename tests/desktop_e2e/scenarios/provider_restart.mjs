@@ -18,8 +18,12 @@ const OWNER = "scenario:provider.restart";
 export const PROVIDER_RESTART_PROMPT = "return only main-ok";
 export const RESTORED_STATE_STABILITY_MS = 500;
 const SHOW_PROVIDER = Object.freeze({
-  selector: 'header.topbar button[data-action="show-provider"]',
+  selector: 'section.composer button[data-action="show-provider"]',
   identity: { tag: "BUTTON", action: "show-provider" },
+});
+const TOKEN_METER = Object.freeze({
+  selector: 'section.composer button[data-action="toggle-token-meter"]',
+  identity: { tag: "BUTTON", action: "toggle-token-meter" },
 });
 const LOAD_MODELS = Object.freeze({
   selector: '[role="dialog"][aria-labelledby="config-dialog-title"] #settings-provider button[data-action="load-provider-models"]',
@@ -273,6 +277,7 @@ export async function observeProviderTurnSurface(cdp) {
         run_target: composerRunTarget,
       },
       session_usage: {
+        panel_open: document.querySelector('#token-breakdown') !== null,
         count: document.querySelectorAll('section.composer .session-usage').length,
         visible: visible(usage),
         text: usage ? (usage.querySelector('span:not([aria-hidden="true"])')?.innerText ?? '').trim() : null,
@@ -315,8 +320,10 @@ export function providerRenderedTerminalFailures(surface) {
   compare("composer.visible", true, surface?.composer?.visible);
   compare("composer.run_target", projection?.run_target, surface?.composer?.run_target);
   const label = projection?.session_usage_label?.trim() ?? "";
-  compare("session_usage.count", label ? 1 : 0, surface?.session_usage?.count);
-  if (label) {
+  // The usage is shown only while the context panel is open.
+  const shown = Boolean(label) && surface?.session_usage?.panel_open !== false;
+  compare("session_usage.count", shown ? 1 : 0, surface?.session_usage?.count);
+  if (shown) {
     compare("session_usage.visible", true, surface?.session_usage?.visible);
     compare("session_usage.text", label, surface?.session_usage?.text);
     compare("session_usage.title", projection?.session_usage_title ?? "", surface?.session_usage?.title);
@@ -655,6 +662,18 @@ export function createProviderRestartScenario() {
         const beforeProjection = completed.value.surface.projection;
         const beforeIdentity = selectedNavigationIdentity(beforeProjection);
         const beforeHistory = relevantProviderHistory(beforeProjection);
+        // The usage itself is checked once here, with the context panel open.
+        await trustedClick(input, TOKEN_METER);
+        const usage = await waitForAcquiredProductStage({
+          label: "session usage inside the open context panel",
+          timeoutMs: 10_000,
+          sample: async () => ({ surface: await observeProviderTurnSurface(firstCdp) }),
+          decide: ({ surface }) => (surface.session_usage.panel_open && providerRenderedTerminalFailures(surface).length === 0 ? "pass" : "pending"),
+          code: "session-usage-panel-mismatch",
+          message: "the context panel did not show the session usage",
+        });
+        await captureScenarioScreenshot({ cdp: firstCdp, sink, name: "provider-turn-usage", owner: OWNER });
+        await trustedClick(input, TOKEN_METER);
         const completedScreenshot = await captureScenarioScreenshot({ cdp: firstCdp, sink, name: "provider-turn-completed", owner: OWNER });
         await sink.record("scripted-provider-turn", {
           input_kind: "browser_trusted",
@@ -664,6 +683,7 @@ export function createProviderRestartScenario() {
           identity: beforeIdentity,
           history: beforeHistory,
           dom: completed.value.surface,
+          usage: usage.value.surface.session_usage,
           screenshot: completedScreenshot,
         }, { phase: "executing", owner: OWNER });
 

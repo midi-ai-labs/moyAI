@@ -237,26 +237,22 @@ test("palette command candidates match the query and retain their original mutat
 // Rendered motion, shapes, wrapping, focus rings and the narrow layout are
 // measured in the real window by the visual.layout-contract GUI scenario.
 // Contrast stays here because it follows from the colour tokens alone.
-test("quiet text meets normal-text contrast against the window background", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const quiet = css.match(/--quiet:\s*(#[0-9a-f]{6})/i)?.[1];
-  const background = css.match(/--bg:\s*(#[0-9a-f]{6})/i)?.[1];
-  assert.ok(quiet);
-  assert.ok(background);
-  assert.ok(contrastRatio(quiet, background) >= 4.5);
-});
-
-test("initial setup primary action meets normal-text contrast", () => {
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-  const rule = css.match(
-    /\.settings-header-actions button\.setup-primary-action,\s*\.split-actions button\.setup-primary-action\s*\{([^}]*)\}/,
-  )?.[1];
-  assert.ok(rule);
-  const background = rule.match(/background:\s*(#[0-9a-f]{6})/i)?.[1];
-  const foreground = rule.match(/(?:^|\n)\s*color:\s*(#[0-9a-f]{6})/i)?.[1];
-  assert.ok(background);
-  assert.ok(foreground);
-  assert.ok(contrastRatio(foreground, background) >= 4.5);
+test("text and primary actions meet normal-text contrast in light and dark", () => {
+  const css = readFileSync(new URL("../src/ui.css", import.meta.url), "utf8");
+  const [light, dark] = css.split("@media (prefers-color-scheme: dark)");
+  for (const scheme of [light, dark]) {
+    const colour = (name: string) => {
+      const value = scheme?.match(new RegExp(`--ui-${name}:\\s*(#[0-9a-f]{6})`, "i"))?.[1];
+      assert.ok(value, name);
+      return value;
+    };
+    for (const text of ["text", "muted", "danger"]) {
+      for (const surface of ["bg", "card", "soft"]) {
+        assert.ok(contrastRatio(colour(text), colour(surface)) >= 4.5, `${text} on ${surface}`);
+      }
+    }
+    assert.ok(contrastRatio(colour("on-main"), colour("main")) >= 4.5);
+  }
 });
 
 function contrastRatio(foreground: string, background: string): number {

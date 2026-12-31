@@ -55,9 +55,11 @@ export async function prepareDesktopFixture({
   } else {
     await writeFile(context.paths.config_file, configText, { flag: "wx" });
   }
+  // Suggesting the next request asks the AI once more after each run, so the exact
+  // request ledgers here would depend on timing. Scenarios run with it off.
   await writeFile(
     context.paths.prefs_file,
-    `last_workspace = ${JSON.stringify(context.paths.workspace)}\nwindow_opacity_percent = 100\ndeleted_project_roots = []\n`,
+    `last_workspace = ${JSON.stringify(context.paths.workspace)}\nnext_prompt_enabled = false\nwindow_opacity_percent = 100\ndeleted_project_roots = []\n`,
     { flag: "wx" },
   );
   await sink.record("fixture-prepared", {

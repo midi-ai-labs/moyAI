@@ -3135,7 +3135,7 @@ impl DesktopController {
             return false;
         }
         self.state
-            .set_status_message(format!("initial setup completed; {message}"));
+            .set_status_message(format!("初期設定を完了しました。{message}"));
         true
     }
 
