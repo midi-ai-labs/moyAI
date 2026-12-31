@@ -572,37 +572,47 @@ fn walk(
     }
     if let Some((fresh_owner, host, capability, caller)) = handoff {
         if fresh_owned {
-            // Inherited host/root-capability ACLs already preserve ordinary 0777
-            // objects. They need no owner change; WRITE_OWNER is deliberately absent
-            // from root capabilities. Protected owner-only 0700 objects do need it.
-            let host_access = impersonated(caller, || {
+            let access = READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES;
+            let mut repair = |writable: OwnedHandle| {
+                checked_walk_object(writable.raw(), path, root)?;
+                if opened_object_identity(pin.raw())? != opened_object_identity(writable.raw())?
+                    || !owned_by(writable.raw(), fresh_owner)?
+                {
+                    return Err(SandboxExecutionError::Initialization(format!(
+                        "sandbox handoff object identity changed at `{path}`"
+                    )));
+                }
+                handoff_security(writable.raw(), path, host, capability, profile, budget)
+            };
+            let handled = impersonated(caller, || {
                 // The identity pin intentionally denies delete sharing. Probe
                 // host read/write rights without requesting DELETE on that pin.
-                let handle = open_walk_object(path, AclChange::AllowWrite.mask() & !DELETE)?;
+                let Ok(handle) = open_walk_object(path, AclChange::AllowWrite.mask() & !DELETE)
+                else {
+                    return Ok(false);
+                };
                 checked_walk_object(handle.raw(), path, root)?;
                 if opened_object_identity(handle.raw())? != opened_object_identity(pin.raw())? {
                     return Err(SandboxExecutionError::Initialization(
                         "host access probe identity changed".into(),
                     ));
                 }
-                Ok(())
-            });
-            if host_access.is_ok() && has_capability_write(pin.raw(), capability)? {
-                return Ok(());
+                if has_capability_write(pin.raw(), capability)? {
+                    return Ok(true);
+                }
+                // A move or the last link from TEMP can retain its ACL. The
+                // caller can have WRITE_OWNER even though the TEMP capability cannot.
+                let Ok(writable) = open_walk_object(path, access) else {
+                    return Ok(false);
+                };
+                repair(writable)?;
+                Ok(true)
+            })?;
+            if !handled {
+                // Keep the restricted owner path for private objects (e.g. 0700).
+                // Never retry a failed validation or a partial ACL change.
+                repair(open_walk_object(path, access)?)?;
             }
-            let writable = open_walk_object(
-                path,
-                READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES,
-            )?;
-            checked_walk_object(writable.raw(), path, root)?;
-            if opened_object_identity(pin.raw())? != opened_object_identity(writable.raw())?
-                || !owned_by(writable.raw(), fresh_owner)?
-            {
-                return Err(SandboxExecutionError::Initialization(format!(
-                    "sandbox handoff object identity changed at `{path}`"
-                )));
-            }
-            handoff_security(writable.raw(), path, host, capability, profile, budget)?;
         }
     }
     Ok(())

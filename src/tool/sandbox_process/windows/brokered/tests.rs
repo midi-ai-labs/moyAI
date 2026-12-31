@@ -322,6 +322,242 @@ fn dacl_bytes(path: &camino::Utf8Path) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(acl.cast::<u8>(), (*acl).AclSize as usize).to_vec() }
 }
 
+fn restricted_writer(caller: HANDLE, capability: &LocalSid) -> OwnedHandle {
+    use windows_sys::Win32::Security::{
+        CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, WRITE_RESTRICTED,
+    };
+    let restriction = SID_AND_ATTRIBUTES {
+        Sid: capability.raw(),
+        Attributes: 0,
+    };
+    let mut token = null_mut();
+    assert_ne!(
+        unsafe {
+            CreateRestrictedToken(
+                caller,
+                DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+                0,
+                null(),
+                0,
+                null(),
+                1,
+                &restriction,
+                &mut token,
+            )
+        },
+        0
+    );
+    OwnedHandle::new(token, "restricted test writer").unwrap()
+}
+
+#[test]
+fn handoff_repairs_temp_permissions_under_the_caller() {
+    // Exercise the service code without installing it. The fixture owner stands
+    // in for the fresh SID; the two write restrictions are real Windows tokens.
+    let (_fixture, root, profile) = fixture();
+    let caller = open_effective_cleanup_token().unwrap();
+    let sid = crate::sandbox_broker::token::user_sid(caller.raw()).unwrap();
+    let owner = LocalSid::from_string(&sid).unwrap();
+    let temp = profile.effect_temp_base.as_ref().unwrap();
+    let workspace = profile
+        .writable_roots
+        .iter()
+        .find(|s| s.requested == root)
+        .unwrap();
+    let cache = LocalSid::from_string(&capability_sid_for_root(temp)).unwrap();
+    let capability = LocalSid::from_string(&capability_sid_for_root(workspace)).unwrap();
+    let cleanup = restricted_writer(caller.raw(), &cache);
+    let next = restricted_writer(caller.raw(), &capability);
+    let pin = open_verified_acl_path(temp).unwrap();
+    replace_effect_temp_acl(pin.raw(), &temp.requested, cache.raw()).unwrap();
+    let _root_pin = open_verified_identity_path(workspace).unwrap();
+    let source = temp.requested.join("package");
+    let moved = root.join("package");
+    let single = root.join("single.txt");
+    let linked = root.join("linked.txt");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("data.txt"), "moved").unwrap();
+    std::fs::write(temp.requested.join("single.txt"), "single").unwrap();
+    std::fs::rename(temp.requested.join("single.txt"), &single).unwrap();
+    std::fs::write(temp.requested.join("cache"), "linked").unwrap();
+    std::fs::rename(&source, &moved).unwrap();
+    std::fs::hard_link(temp.requested.join("cache"), &linked).unwrap();
+    std::fs::remove_file(temp.requested.join("cache")).unwrap();
+    let files = [moved.join("data.txt"), single.clone(), linked.clone()];
+    impersonated(next.raw(), || {
+        for file in &files {
+            assert!(open_walk_object(file, FILE_GENERIC_WRITE).is_err());
+        }
+        Ok(())
+    })
+    .unwrap();
+    impersonated(cleanup.raw(), || {
+        let mut budget = WalkBudget {
+            objects: 0,
+            deadline: Instant::now() + HANDOFF_TIMEOUT,
+        };
+        let mut hand_back = |path: &camino::Utf8Path, token| {
+            walk(
+                path,
+                &workspace.canonical,
+                &profile,
+                &mut budget,
+                0,
+                Some((owner.raw(), owner.raw(), capability.raw(), token)),
+            )
+        };
+        // A caller with only data access must not borrow the process's ACL rights.
+        let before = dacl_bytes(&single);
+        assert!(hand_back(&single, cleanup.raw()).is_err());
+        assert_eq!(dacl_bytes(&single), before);
+        for path in [&moved, &single, &linked] {
+            assert!(open_walk_object(path, WRITE_OWNER).is_err());
+            hand_back(path, caller.raw())?;
+            assert!(open_walk_object(path, WRITE_OWNER).is_err());
+        }
+        Ok(())
+    })
+    .unwrap();
+    for file in &files {
+        std::fs::write(file, "host").unwrap();
+    }
+    impersonated(next.raw(), || {
+        for file in &files {
+            std::fs::write(file, "next").unwrap();
+        }
+        std::fs::write(moved.join("new.txt"), "created").unwrap();
+        Ok(())
+    })
+    .unwrap();
+    for file in &files {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "next");
+    }
+}
+
+#[test]
+fn handoff_keeps_outside_links_protected_paths_and_other_owners_unchanged() {
+    let (fixture, root, _) = fixture();
+    let outside = Utf8PathBuf::from_path_buf(fixture.path().join("outside.txt")).unwrap();
+    let protected = root.join("AGENTS.md");
+    let unrelated = root.join("other.txt");
+    let paths = [&outside, &protected, &unrelated];
+    for path in paths {
+        std::fs::write(path, "unchanged").unwrap();
+    }
+    let before = paths.map(|p| dacl_bytes(p));
+    let workspace =
+        WorkspaceDiscovery::discover_fixed_root(&root, &ResolvedConfig::default()).unwrap();
+    let profile = WorkspaceWriteSandboxProfile::compile(&workspace, std::iter::empty()).unwrap();
+    assert!(
+        profile
+            .read_only_roots
+            .iter()
+            .any(|s| s.requested == protected)
+    );
+    let snapshot = profile
+        .writable_roots
+        .iter()
+        .find(|s| s.requested == root)
+        .unwrap();
+    let _pin = open_verified_identity_path(snapshot).unwrap();
+    let caller = open_effective_cleanup_token().unwrap();
+    let sid = crate::sandbox_broker::token::user_sid(caller.raw()).unwrap();
+    let host = LocalSid::from_string(&sid).unwrap();
+    let other = LocalSid::from_string(&sandbox_process_private_sid()).unwrap();
+    let capability = LocalSid::from_string(&capability_sid_for_root(snapshot)).unwrap();
+    let check = |path: &camino::Utf8Path, owner: &LocalSid| {
+        walk(
+            path,
+            &snapshot.canonical,
+            &profile,
+            &mut WalkBudget {
+                objects: 0,
+                deadline: Instant::now() + HANDOFF_TIMEOUT,
+            },
+            0,
+            Some((owner.raw(), host.raw(), capability.raw(), caller.raw())),
+        )
+    };
+    let error = check(&outside, &host).unwrap_err();
+    assert!(
+        error.to_string().contains("escaped its admitted root"),
+        "{error}"
+    );
+    let alias = root.join("alias.txt");
+    std::fs::hard_link(&outside, &alias).unwrap();
+    let error = check(&alias, &host).unwrap_err();
+    assert!(error.to_string().contains("hard-linked"), "{error}");
+    check(&protected, &host).unwrap();
+    check(&unrelated, &other).unwrap();
+    for (path, acl) in paths.into_iter().zip(before) {
+        assert_eq!(dacl_bytes(path), acl);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "unchanged");
+    }
+}
+
+#[test]
+fn files_and_directories_moved_from_temp_remain_writable_after_handoff() {
+    let (_fixture, root, profile) = fixture();
+    let base = profile.effect_temp_base.clone().unwrap().requested;
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$file = Join-Path $env:TEMP 'single.txt'
+$directory = Join-Path $env:TEMP 'package'
+[IO.Directory]::CreateDirectory($directory) | Out-Null
+[IO.File]::WriteAllText($file, 'initial')
+[IO.File]::WriteAllText((Join-Path $directory 'data.txt'), 'initial')
+Move-Item -LiteralPath $file -Destination .
+Move-Item -LiteralPath $directory -Destination .
+"#;
+    let output = run(profile.clone(), &root, script.into());
+    assert_eq!(
+        output.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr.bytes)
+    );
+    assert!(output.process_tree_reaped);
+    assert!(
+        output.cleanup_errors.is_empty(),
+        "{:?}",
+        output.cleanup_errors
+    );
+    assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+    let files = [root.join("single.txt"), root.join("package/data.txt")];
+    for file in &files {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "initial");
+        std::fs::write(file, "host").unwrap();
+    }
+    std::fs::write(root.join("package/host.txt"), "host").unwrap();
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+foreach ($path in 'single.txt', 'package/data.txt', 'package/host.txt') {
+    if ([IO.File]::ReadAllText($path) -ne 'host') { throw $path }
+    [IO.File]::WriteAllText($path, 'next')
+}
+[IO.File]::WriteAllText('package/new.txt', 'next')
+"#;
+    let output = run(profile, &root, script.into());
+    assert_eq!(
+        output.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr.bytes)
+    );
+    assert!(output.process_tree_reaped);
+    assert!(
+        output.cleanup_errors.is_empty(),
+        "{:?}",
+        output.cleanup_errors
+    );
+    for file in files
+        .into_iter()
+        .chain([root.join("package/host.txt"), root.join("package/new.txt")])
+    {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "next");
+    }
+}
+
 #[test]
 fn handoff_rejects_fresh_owner_hardlink_without_changing_shared_object() {
     let (_fixture, root, profile) = fixture();
