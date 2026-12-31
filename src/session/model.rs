@@ -1355,6 +1355,26 @@ impl DurableRuntimeFeedback {
         *self == Self::verification_follow_up()
     }
 
+    pub(crate) fn completion_review() -> Self {
+        Self::new(
+            DurableFeedbackSeverity::Info,
+            DurableFeedbackCategory::Runtime,
+            "元の依頼と資料に照らして成果物を見直しています。",
+        )
+    }
+
+    pub(crate) fn is_answer_follow_up(&self) -> bool {
+        self.is_verification_follow_up() || *self == Self::completion_review()
+    }
+
+    pub(crate) fn review_incomplete() -> Self {
+        Self::new(
+            DurableFeedbackSeverity::Warning,
+            DurableFeedbackCategory::Runtime,
+            "提出前の見直しを完了できなかったため、見直し前の報告を残しました。その後の変更は未確認です。",
+        )
+    }
+
     pub(crate) fn compaction_unavailable() -> Self {
         Self::new(
             DurableFeedbackSeverity::Warning,

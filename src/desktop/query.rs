@@ -575,7 +575,7 @@ pub(super) fn transcript_rows_from_turn_items_with_context_and_elapsed_and_roots
                 ));
             }
             crate::protocol::TurnItemPayload::DurableFeedback { feedback }
-                if feedback.is_verification_follow_up() =>
+                if feedback.is_answer_follow_up() =>
             {
                 if let Some(index) = current.assistant_bodies.len().checked_sub(1) {
                     current.completed_answer_indices.push(index);
@@ -742,7 +742,13 @@ fn flush_turn_transcript_group(
         let mut row = desktop_transcript_row(
             row_kind,
             String::new(),
-            stored_turn_work_summary_title(row_kind, elapsed_ms),
+            if row_kind == DesktopTranscriptRowKind::WorkSummaryRunning
+                && !group.completed_answer_indices.is_empty()
+            {
+                REVIEW_TITLE.to_string()
+            } else {
+                stored_turn_work_summary_title(row_kind, elapsed_ms)
+            },
             turn_work_summary_body(group, &file_changes, row_kind),
             Vec::new(),
         );
@@ -1151,12 +1157,17 @@ fn transcript_rows(state: &AppState) -> Vec<DesktopTranscriptRow> {
     transcript_rows_with_context(state, None, &[])
 }
 
+pub(super) const REVIEW_TITLE: &str = "元の依頼に照らして見直しています";
+
 fn transcript_rows_with_context(
     state: &AppState,
     session: Option<&SessionRecord>,
     file_changes: &[DesktopFileChangeRow],
 ) -> Vec<DesktopTranscriptRow> {
-    let follow_up = crate::session::DurableRuntimeFeedback::verification_follow_up();
+    let markers = [
+        crate::session::DurableRuntimeFeedback::verification_follow_up(),
+        crate::session::DurableRuntimeFeedback::completion_review(),
+    ];
     let mut completed_answers = std::collections::HashSet::new();
     let base_rows = if state.transcript_entries.is_empty() {
         vec![desktop_transcript_row(
@@ -1172,8 +1183,9 @@ fn transcript_rows_with_context(
         for (index, entry) in state.transcript_entries.iter().enumerate() {
             let row_kind = transcript_row_kind_from_entry(entry.kind);
             if row_kind == DesktopTranscriptRowKind::System
-                && entry.body == follow_up.public_message
-                && entry.title == follow_up.public_title()
+                && markers.iter().any(|marker| {
+                    entry.body == marker.public_message && entry.title == marker.public_title()
+                })
             {
                 if let Some(answer) = base_rows
                     .iter()
@@ -1206,7 +1218,19 @@ fn transcript_rows_with_context(
         || session
             .map(|session| session_status_is_terminal(session.status))
             .unwrap_or(false);
-    let work_summary = work_summary_row(state, file_changes);
+    let mut work_summary = work_summary_row(state, file_changes);
+    if let Some(summary) = &mut work_summary
+        && summary.row_kind == DesktopTranscriptRowKind::WorkSummaryRunning
+        && !completed_answers.is_empty()
+        && base_rows
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, row)| row.row_kind != DesktopTranscriptRowKind::User)
+            .any(|(i, _)| completed_answers.contains(&i))
+    {
+        summary.title = REVIEW_TITLE.to_string();
+    }
     let mut rows = fold_intermediate_assistant_rows(
         base_rows,
         &completed_answers,
@@ -4390,11 +4414,19 @@ mod tests {
 
     #[test]
     fn formal_verification_follow_up_keeps_the_report_and_the_short_reply() {
-        let session = session_record(ProjectId::new(), "verified report");
+        assert_review_transcript(crate::session::DurableRuntimeFeedback::verification_follow_up());
+    }
+
+    #[test]
+    fn completion_review_keeps_the_report_and_the_short_reply() {
+        assert_review_transcript(crate::session::DurableRuntimeFeedback::completion_review());
+    }
+
+    fn assert_review_transcript(marker: crate::session::DurableRuntimeFeedback) {
+        let mut session = session_record(ProjectId::new(), "verified report");
         let turn_id = crate::protocol::TurnId::new();
         let feedback = |feedback| TurnItemPayload::DurableFeedback { feedback };
         let say = |text: &str| TurnItemPayload::AgentMessage { text: text.into() };
-        let marker = crate::session::DurableRuntimeFeedback::verification_follow_up();
         let note = marker.public_message.clone();
         let items = [
             TurnItemPayload::UserMessage {
@@ -4428,6 +4460,22 @@ mod tests {
         };
         let expected = ["報告：在庫の下限が抜けています。", "報告のとおりです。"];
 
+        let mut state = AppState::default();
+        state.run_status = RunStatus::Running;
+        session.status = SessionStatus::Running;
+        state.transcript_entries =
+            crate::tui::state::transcript_entries_from_turn_items(&items[..4]);
+        for rows in [
+            transcript_rows_from_turn_items_with_context(&session, &items[..4]),
+            transcript_rows(&state),
+        ] {
+            assert!(rows.iter().any(|row| row.title == REVIEW_TITLE));
+            assert_eq!(
+                answers(&rows).iter().filter(|a| *a == expected[0]).count(),
+                1
+            );
+        }
+        session.status = SessionStatus::Completed;
         let stored = transcript_rows_from_turn_items_with_context(&session, &items);
         assert_eq!(answers(&stored), expected);
         let summary = stored
@@ -4438,11 +4486,15 @@ mod tests {
         assert!(!summary.body.contains("在庫の下限"));
         assert!(!stored.iter().any(|row| row.body == note));
 
-        let mut state = AppState::default();
         state.run_status = RunStatus::Completed;
         state.last_summary = Some(completed_run_summary_fixture(session.id, 0, 0));
         state.transcript_entries = crate::tui::state::transcript_entries_from_turn_items(&items);
         assert_eq!(answers(&transcript_rows(&state)), expected);
+        assert!(
+            !transcript_rows(&state)
+                .iter()
+                .any(|row| row.title == REVIEW_TITLE)
+        );
     }
 
     #[test]

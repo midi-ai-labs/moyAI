@@ -1,6 +1,7 @@
 //! Thin agent loop boundary shared by CLI, TUI, and Desktop surfaces.
 
 mod compaction;
+mod completion_review;
 pub mod context_manager;
 pub(crate) mod goal_steering;
 pub(crate) mod memory;
@@ -477,6 +478,14 @@ impl AgentLoop {
         }
     }
 
+    fn is_main_conversation(&self, request: &AgentRunRequest) -> bool {
+        self.shared_run.is_none()
+            && !request
+                .agent_context
+                .as_ref()
+                .is_some_and(crate::app::AgentRunContext::is_sub_agent)
+    }
+
     pub(crate) async fn run_inner(
         &self,
         mut request: AgentRunRequest,
@@ -508,7 +517,11 @@ impl AgentLoop {
             .unwrap_or_default();
         let started_at = Instant::now();
         let mut verification = verification::Run::for_turn(self, &request);
-        let mut verification_follow_up = false;
+        let mut follow_up: Option<completion_review::FollowUp> = None;
+        let mut review_start = (self.is_main_conversation(&request)
+            && request.turn.goal().is_none()
+            && request.initial_user_history_item_id.is_some())
+        .then(|| work_progress::Position::at(&request));
         let mut tally = TurnTally::from_progress(progress);
         let goal_snapshot = request.turn.goal().cloned();
         let active_goal_id_for_turn = goal_snapshot
@@ -530,7 +543,7 @@ impl AgentLoop {
         let path_programs = std::sync::OnceLock::new();
 
         let outcome: Result<shared::AgentRunOutcome, AgentError> = async {
-            'model_round: loop {
+            let interrupted_review = 'model_round: loop {
                 if request.run_control.is_cancelled() {
                     if let Some(run) = &mut verification {
                         run.incomplete(self, &request, sink);
@@ -557,6 +570,7 @@ impl AgentLoop {
                     compaction_unavailable_at_revision = None;
                 }
                 if !context_refresh.delta.steer_item_ids.is_empty() {
+                    follow_up = None;
                     mailbox_delivery_phase = MailboxDeliveryPhase::CurrentTurnAll;
                     continue;
                 }
@@ -621,6 +635,9 @@ impl AgentLoop {
 
                 let mut prepared_request =
                     self.chat_request(&request, &step, &messages, &tool_plan, goal_snapshot.as_ref())?;
+                if let Some(next) = &follow_up {
+                    next.prepare(&mut prepared_request.chat_request);
+                }
                 if let Some(run) = &verification {
                     run.prepare(&mut prepared_request.chat_request);
                 }
@@ -689,6 +706,9 @@ impl AgentLoop {
                     prepared_request = self.chat_request(
                         &request, &step, &messages, &tool_plan, goal_snapshot.as_ref(),
                     )?;
+                    if let Some(next) = &follow_up {
+                        next.prepare(&mut prepared_request.chat_request);
+                    }
                     if let Some(run) = &verification {
                         run.prepare(&mut prepared_request.chat_request);
                     }
@@ -744,7 +764,12 @@ impl AgentLoop {
                             {
                                 tally.latest_usage = Some(usage.clone());
                             }
-                            if compaction_context_status.token_limit_reached {
+                            // A failed model call for compaction can also interrupt an
+                            // optional review. Drain steers and check the actual request
+                            // size below. Storage, ownership and other errors stay fatal.
+                            if compaction_context_status.token_limit_reached
+                                && (follow_up.is_none() || !matches!(error, AgentError::Llm(_)))
+                            {
                                 return Err(error);
                             }
                             compaction_unavailable_at_revision =
@@ -780,6 +805,7 @@ impl AgentLoop {
                     // once. Input accepted after it waits for the next sample.
                     can_drain_pending_input = false;
                     if delivered_steers > 0 || delivered_mail > 0 {
+                        follow_up = None;
                         must_sample_without_compaction = true;
                         continue;
                     }
@@ -814,6 +840,9 @@ impl AgentLoop {
                     }
                 }
                 if context_status.token_limit_reached {
+                    if let Some(next) = follow_up.take() {
+                        break 'model_round next;
+                    }
                     return Err(context_limit_error(&context_status));
                 }
                 sink.emit(RunEvent::WorldStateUpdated {
@@ -885,26 +914,25 @@ impl AgentLoop {
                                     .await?;
                             }
                         }
-                        // Only the optional sample immediately after a committed answer can
-                        // fall back. A new steer, a tool round or a stop takes precedence.
-                        if verification_follow_up
-                            && mailbox_delivery_phase == MailboxDeliveryPhase::NextTurn
+                        // A review may already have reopened files. Its tool calls are
+                        // not a replacement for the last committed answer.
+                        if let Some(next) = follow_up.take()
                             && !request.run_control.is_cancelled()
-                            && let Some(run) = &mut verification
-                            && !repo.has_pending_turn_steers_for_admitted_turn(
-                                request.session.session.id, request.admission_id(), request.turn_id(),
-                            )?
                         {
-                            run.incomplete(self, &request, sink);
-                            return self.commit_success_terminal(
-                                &request, &tally, started_at, active_goal_id_for_turn.as_deref(),
-                                false, sink,
-                            ).await;
+                            if repo.has_pending_turn_steers_for_admitted_turn(
+                                request.session.session.id, request.admission_id(), request.turn_id(),
+                            )? {
+                                can_drain_pending_input = true;
+                                continue 'model_round;
+                            }
+                            break 'model_round next;
                         }
                         return Err(error.into());
                     }
                 };
-                verification_follow_up = false;
+                if follow_up.as_ref().is_some_and(|next| next.review.is_none()) {
+                    follow_up = None;
+                }
                 tally.latest_usage = response.usage.clone();
                 if let Some(goal) = &goal_snapshot {
                     self.store
@@ -1039,6 +1067,7 @@ impl AgentLoop {
                     .collect::<Vec<_>>();
 
                 if prepared_tool_calls.is_empty() {
+                    follow_up = None;
                     if pending_turn_steer_after_response {
                         mailbox_delivery_phase = MailboxDeliveryPhase::CurrentTurnAll;
                         can_drain_pending_input = true;
@@ -1066,13 +1095,42 @@ impl AgentLoop {
                     {
                         continue;
                     }
-                    if let Some(run) = &mut verification {
-                        verification_follow_up = Box::pin(run.finish(
+                    let counterexample = if let Some(run) = &mut verification {
+                        Box::pin(run.check_answer(
                             self, &request, &mut tally, sink, &collector.text, model_response_id,
-                        )).await?;
-                        if verification_follow_up || request.run_control.is_cancelled() {
-                            continue 'model_round;
+                        )).await?
+                    } else {
+                        false
+                    };
+                    if request.run_control.is_cancelled() {
+                        continue 'model_round;
+                    }
+                    let waiting = verification.as_ref().is_some_and(|run| run.awaiting_answer());
+                    let review = if !waiting && !collector.text.trim().is_empty()
+                        && let Some(start) = review_start
+                    {
+                        completion_review::input(start, &self.store, &request, &tally)?
+                    } else {
+                        None
+                    };
+                    if counterexample || review.is_some() {
+                        if review.is_some() {
+                            review_start = None;
                         }
+                        sink.emit(RunEvent::RecoverableRuntimeFeedback {
+                            session_id: request.session.session.id,
+                            feedback: if counterexample {
+                                crate::session::DurableRuntimeFeedback::verification_follow_up()
+                            } else {
+                                crate::session::DurableRuntimeFeedback::completion_review()
+                            },
+                        })?;
+                        follow_up = Some(completion_review::FollowUp { answer: model_response_id, review });
+                        can_drain_pending_input = true;
+                        continue 'model_round;
+                    }
+                    if let Some(run) = &mut verification {
+                        run.publish(self, &request, sink)?;
                     }
                     let mut settled=self
                         .commit_success_terminal(
@@ -1080,7 +1138,7 @@ impl AgentLoop {
                             &tally,
                             started_at,
                             active_goal_id_for_turn.as_deref(),
-                            mailbox_delivery_phase == MailboxDeliveryPhase::CurrentTurnAll,
+                            model_response_id,
                             sink,
                         )
                         .await?;
@@ -1204,7 +1262,22 @@ impl AgentLoop {
                 }
                 can_drain_pending_input = true;
                 model_needs_follow_up = true;
+            };
+
+            ensure_admission_active(&self.store, &request).await?;
+            if let Some(run) = &mut verification {
+                run.incomplete(self, &request, sink);
             }
+            if interrupted_review.review.is_some() && !request.run_control.is_cancelled() {
+                sink.emit(RunEvent::RecoverableRuntimeFeedback {
+                    session_id: request.session.session.id,
+                    feedback: crate::session::DurableRuntimeFeedback::review_incomplete(),
+                })?;
+            }
+            self.commit_success_terminal(
+                &request, &tally, started_at, active_goal_id_for_turn.as_deref(),
+                interrupted_review.answer, sink,
+            ).await
         }
         .await;
 

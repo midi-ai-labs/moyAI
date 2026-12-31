@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::json;
 
+mod completion_review;
+
 fn reply(text: &str) -> ScriptedResponse {
     ScriptedResponse {
         events: vec![LlmEvent::TextDelta(text.to_owned())],
@@ -583,6 +585,8 @@ async fn changed_artifact_closes_old_evidence_and_is_checked_again() {
         call("b","apply_patch",json!({"patch_text":"*** Begin Patch\n*** Update File: screen.py\n@@\n-    return member\n+    return not (not member or suspended)\n*** End Patch"})),
         reply("修正しました。"),scope(json!([DOC,FILE]),json!([])),batch(json!([revised]))
     ]).await;
+    assert_eq!(follow_ups(&run), 1);
+    assert!(completion_review::review_input(&run.requests[5]).is_some());
     let data = &ledger(&run)[0];
     assert_eq!(
         data["evaluations"][0]["result"]["status"], "proved",

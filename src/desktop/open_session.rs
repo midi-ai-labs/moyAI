@@ -233,6 +233,22 @@ impl OpenSessionView {
                 .find(|row| is_work_summary_kind(row.row_kind))
         {
             row.stable_history_identity = Some(turn_work_summary_stable_identity(turn_id));
+            // The live renderer may still have only the first answer. The
+            // committed marker belongs to this segment, never to a later steer.
+            if row.row_kind == super::models::DesktopTranscriptRowKind::WorkSummaryRunning
+                && self
+                    .stored_detail
+                    .transcript_rows
+                    .iter()
+                    .rev()
+                    .any(|saved| {
+                        saved.row_kind == row.row_kind
+                            && saved.stable_history_identity == row.stable_history_identity
+                            && saved.title == super::query::REVIEW_TITLE
+                    })
+            {
+                row.title = super::query::REVIEW_TITLE.into();
+            }
         }
         if matches!(app_state.run_status, RunStatus::Running) {
             detail.transcript_rows = merge_canonical_prefix_with_live_suffix(
@@ -1135,6 +1151,51 @@ mod tests {
             .position(|row| row.body == "second request")
             .expect("live user");
         assert!(first_final < second_user);
+    }
+
+    #[test]
+    fn a_committed_review_is_visible_before_the_live_event_reaches_the_renderer() {
+        let mut session = session();
+        session.status = SessionStatus::Running;
+        session.completed_at_ms = None;
+        let turn = TurnId::new();
+        let items = vec![
+            turn_item(
+                session.id,
+                turn,
+                1,
+                TurnItemPayload::UserMessage {
+                    text: "依頼".into(),
+                },
+            ),
+            turn_item(
+                session.id,
+                turn,
+                2,
+                TurnItemPayload::AgentMessage {
+                    text: "報告".into(),
+                },
+            ),
+            turn_item(
+                session.id,
+                turn,
+                3,
+                TurnItemPayload::DurableFeedback {
+                    feedback: crate::session::DurableRuntimeFeedback::completion_review(),
+                },
+            ),
+        ];
+        let mut live = AppState::default();
+        live.load_turn_items_with_active_turn(&session, &items[..2], Some(turn), None);
+        let mut read = canonical_read(&session, 0, items.len(), items.len(), items);
+        read.active_turn_id = Some(turn);
+        let detail = OpenSessionView::from_loaded(&read).live_detail(&live, None);
+        assert!(
+            detail
+                .transcript_rows
+                .iter()
+                .any(|row| row.title == super::super::query::REVIEW_TITLE)
+        );
     }
 
     #[test]

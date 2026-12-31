@@ -12,13 +12,14 @@ impl AgentLoop {
         tally: &TurnTally,
         started_at: Instant,
         active_goal_id_for_turn: Option<&str>,
-        accepts_current_turn_mail: bool,
+        final_response_id: ModelResponseId,
         sink: &mut dyn RunEventSink,
     ) -> Result<shared::AgentRunOutcome, AgentError> {
         let repo = self.store.session_repo();
         let terminal = DurableTurnTerminal {
             outcome: crate::protocol::TurnTerminalOutcome::Completed,
-            final_response_id: tally.last_model_response_id,
+            // Optional review tool calls may be newer than the answer we keep.
+            final_response_id: Some(final_response_id),
             tool_call_count: tally.tool_call_count,
             failed_tool_count: tally.failed_tool_count,
             change_count: tally.change_count,
@@ -50,7 +51,7 @@ impl AgentLoop {
                 &event,
                 request.turn_id(),
                 sink.reserve_protocol_sequence_no(),
-                accepts_current_turn_mail,
+                false, // A visible final answer leaves later mail for the next turn.
                 None,
             )
             .await

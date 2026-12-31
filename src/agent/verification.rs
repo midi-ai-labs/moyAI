@@ -106,13 +106,8 @@ fn record(
 
 impl Run {
     pub(super) fn for_turn(agent: &AgentLoop, req: &AgentRunRequest) -> Option<Box<Self>> {
-        (req.session.session.formal_verification
-            && agent.shared_run.is_none()
-            && !req
-                .agent_context
-                .as_ref()
-                .is_some_and(crate::app::AgentRunContext::is_sub_agent))
-        .then(Box::default)
+        (req.session.session.formal_verification && agent.is_main_conversation(req))
+            .then(Box::default)
     }
 
     pub(super) fn tool(&self) -> Arc<tool::FormalCheck> {
@@ -1258,7 +1253,9 @@ impl Run {
         Ok(())
     }
 
-    pub(super) async fn finish(
+    /// Check before deciding whether to request another answer. Publish the
+    /// ledger only once the common review and any counterexample are settled.
+    pub(super) async fn check_answer(
         &mut self,
         agent: &AgentLoop,
         req: &AgentRunRequest,
@@ -1322,17 +1319,19 @@ impl Run {
                 self.answered.extend(found);
                 self.events.push(json!({"kind":"feedback","report":report}));
                 self.returned += 1;
-                sink.emit(RunEvent::RecoverableRuntimeFeedback {
-                    session_id: req.session.session.id,
-                    feedback: DurableRuntimeFeedback::verification_follow_up(),
-                })?;
                 return Ok(true);
             }
         }
-        self.refresh(w);
-        if req.run_control.is_cancelled() {
-            return Ok(false);
-        }
+        Ok(false)
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        agent: &AgentLoop,
+        req: &AgentRunRequest,
+        sink: &mut dyn RunEventSink,
+    ) -> Result<(), AgentError> {
+        self.refresh(&req.session.workspace);
         let report = if self.awaiting_answer() {
             if self.evaluations.iter().any(Evaluation::grounded) {
                 format!("返答待ち。{}", self.report())
@@ -1351,7 +1350,7 @@ impl Run {
         )?;
         self.saved = true;
         if self.awaiting_answer() || self.withdrawn() || self.skipped() {
-            return Ok(false);
+            return Ok(());
         }
         let warning = !self.sufficient()
             || !self.problems.is_empty()
@@ -1372,7 +1371,6 @@ impl Run {
             sink,
             format!("形式検証の結果\n{report}{earlier}"),
             warning,
-        )?;
-        Ok(false)
+        )
     }
 }

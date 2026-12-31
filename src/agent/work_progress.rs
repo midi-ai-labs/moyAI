@@ -239,30 +239,58 @@ pub(super) fn snapshot(
 ) -> Result<String, AgentError> {
     let workspace = &request.session.workspace;
     let mut progress = Progress::default();
-    // Stop at the same boundary as the source selection, even if another
-    // steer arrives while the provider is producing its answer.
-    let mut remaining = request.context.canonical_count();
-    let mut cursor = None;
-    while remaining > 0 && !request.run_control.is_cancelled() {
-        let page = store
-            .protocol_event_store()
-            .history_item_cursor_page_for_session(
-                request.session.session.id,
-                cursor,
-                remaining.min(crate::protocol::MAX_PROTOCOL_PAGE_LIMIT),
-            )?;
-        if page.items.is_empty() || page.next_cursor == cursor {
-            return Err(AgentError::Message(
-                "Could not read the selected history for work progress".into(),
-            ));
-        }
-        remaining -= page.items.len();
-        cursor = page.next_cursor;
-        for item in page.items {
-            progress.observe(&item.payload, &workspace.root, &workspace.cwd);
+    Position::default().visit_since(store, request, |item| {
+        progress.observe(&item.payload, &workspace.root, &workspace.cwd);
+    })?;
+    Ok(progress.render())
+}
+
+/// Canonical history stays append-only even when the active context shrinks.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Position {
+    cursor: Option<i64>,
+    count: usize,
+}
+
+impl Position {
+    pub(super) fn at(request: &AgentRunRequest) -> Self {
+        Self {
+            cursor: request.context.append_cursor(),
+            count: request.context.canonical_count(),
         }
     }
-    Ok(progress.render())
+
+    pub(super) fn visit_since(
+        self,
+        store: &StoreBundle,
+        request: &AgentRunRequest,
+        mut visit: impl FnMut(&crate::protocol::HistoryItem),
+    ) -> Result<(), AgentError> {
+        // Stop at the same boundary as the source selection, even if another
+        // steer arrives while the provider is producing its answer.
+        let mut remaining = request.context.canonical_count().saturating_sub(self.count);
+        let mut cursor = self.cursor;
+        while remaining > 0 && !request.run_control.is_cancelled() {
+            let page = store
+                .protocol_event_store()
+                .history_item_cursor_page_for_session(
+                    request.session.session.id,
+                    cursor,
+                    remaining.min(crate::protocol::MAX_PROTOCOL_PAGE_LIMIT),
+                )?;
+            if page.items.is_empty() || page.next_cursor == cursor {
+                return Err(AgentError::Message(
+                    "Could not read the selected history for work progress".into(),
+                ));
+            }
+            remaining -= page.items.len();
+            cursor = page.next_cursor;
+            for item in page.items {
+                visit(&item);
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn remove_previous(summary: &mut String) {
