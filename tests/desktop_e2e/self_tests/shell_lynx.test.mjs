@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createShellLynxScenario, lynxDraftFailures, lynxEditorAcquisitionReady, lynxLayoutFailures, lynxReplacementKeyEvents, lynxRunningComposerReady, lynxSettingsDraftReady } from "../scenarios/shell_lynx.mjs";
+import { createShellLynxScenario, LYNX_LONG_PROMPT, lynxSectionReady, lynxDraftFailures, lynxFocusSettling, lynxEditorAcquisitionReady, lynxLayoutFailures, lynxReplacementKeyEvents, lynxRunningComposerReady, lynxSettingsDraftReady } from "../scenarios/shell_lynx.mjs";
 import { assertTrustedProbeSequence } from "../drivers/webview_input.mjs";
+
+test("only a same-node BODY focus transition may be resampled after paint", () => {
+  const surface = { active_element: { tag: "BODY" }, prompt: { same_node: true, active: false, disabled: false } };
+  const focus = ["prompt-focus-changed"];
+  assert.ok(lynxFocusSettling(surface, focus));
+  for (const error of ["prompt-value-changed", "prompt-selection-changed", "running-composer-owner-changed"]) {
+    assert.equal(lynxFocusSettling(surface, [...focus, error]), false);
+  }
+  assert.equal(lynxFocusSettling({ ...surface, active_element: { tag: "BUTTON" } }, focus), false);
+  assert.equal(lynxFocusSettling({ ...surface, prompt: { ...surface.prompt, same_node: false } }, focus), false);
+});
 
 test("LYNX replacement accounts for release of every trusted key, including Backspace", () => {
   const identity = { tag: "TEXTAREA", id: "prompt" };
@@ -126,6 +137,24 @@ test("LYNX destructive keys require the connected focused editor and exact rende
   assert.equal(lynxEditorAcquisitionReady(settings, "settings"), true);
   settings.settings.field_active = false;
   assert.equal(lynxEditorAcquisitionReady(settings, "settings"), false);
+});
+
+test("Settings navigation needs the selected link, a readable destination, correct focus and unchanged drafts", () => {
+  const link = { href: "#settings-memory", label: "メモリ" };
+  const section = { title: link.label, focus: "link", visible: true };
+  const settings = { categories: [link.href], section, dirty: false, close_guard: false };
+  const frame = { projection: { overlay: "config" }, errors: 0, prompt: { value: LYNX_LONG_PROMPT }, settings };
+  assert.ok(lynxSectionReady(frame, link));
+  assert.equal(lynxSectionReady({ ...frame, prompt: { value: "" } }, link), false);
+  for (const change of [{ categories: [] }, { categories: [link.href, "#settings-files"] }, { dirty: true }, { close_guard: true },
+    { section: null }, { section: { ...section, visible: false } }, { section: { ...section, title: "権限" } },
+    { section: { ...section, focus: "other" } }]) {
+    assert.equal(lynxSectionReady({ ...frame, settings: { ...settings, ...change } }, link), false);
+  }
+  const windowLink = { href: "#settings-desktop", label: "ウィンドウ" };
+  const windowView = { ...settings, categories: [windowLink.href], section: { ...section, title: "画面設定", focus: "section" } };
+  assert.ok(lynxSectionReady({ ...frame, settings: windowView }, windowLink));
+  assert.equal(lynxSectionReady({ ...frame, settings: { ...windowView, section: { ...windowView.section, focus: "link" } } }, windowLink), false);
 });
 
 test("LYNX settings requires the dirty visible focused editor and no close guard", () => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deferredApprovalLabel, deferredOperationLabel, deferredReasonLabel, permissionCardLines, permissionDetailLabel, permissionRiskLabel } from "../src/permission_copy.ts";
 import { renderConfirmation, renderPermissionLines } from "../src/render_overlays.ts";
-import type { DesktopWebState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 test("a deferred copy names the file once and preserves a renamed destination", () => {
   const src = "C:\\work\\表、春.xlsx";
@@ -47,10 +47,10 @@ test("translated approval preserves exact command, Guardian explanation and orig
   const reason = "外部接続先の確認が必要です。";
   assert.equal(permissionDetailLabel(`Command: ${command}`), `実行コマンド: ${command}`);
   assert.equal(permissionDetailLabel("Canonical executable candidate (identity pinned): C:\\tools\\uv.exe"), "実行ファイル（確認済み）: C:\\tools\\uv.exe");
-  const state = { confirmation_id: "review-a", confirmation: {
+  const state = desktopState({ confirmation_visible: true, confirmation_id: "review-a", confirmation: {
     summary: "Run shell command: preview", details: [`Command: ${command}`, "Workdir: C:\\work", `代理承認からの確認: ${reason}`],
     targets: ["C:\\work"], risks: ["network", "destructive_delete"], outside_workspace: false,
-  } } as unknown as DesktopWebState;
+  } });
   const html = renderConfirmation(state);
   assert.match(html, /ネットワーク通信を含む可能性/);
   assert.match(html, /削除を含む可能性/);

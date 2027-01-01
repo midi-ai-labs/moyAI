@@ -1,3 +1,4 @@
+import { waitForObservation } from "../core/deadline.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
 import { WebviewInput } from "../drivers/webview_input.mjs";
 import { captureScenarioScreenshot } from "./observations.mjs";
@@ -84,6 +85,98 @@ async function layout(cdp) {
   })()`);
 }
 
+async function waitForDrawer(cdp, collapsed) {
+  const label = collapsed ? "drawer closed" : "drawer visible";
+  try {
+    return (await waitForObservation({
+      label, timeoutMs: 5000, pollMs: 60, sample: () => layout(cdp), retrySampleErrors: false,
+      accept: value => value.collapsed === collapsed && value.composer?.width > 0
+        && (collapsed ? !value.pane || value.pane.width === 0 : value.pane?.width > 0),
+    })).value;
+  } catch (error) {
+    if (error.code !== "observation-timeout") throw error;
+    throw fail(collapsed ? "drawer-not-closed" : "drawer-not-open", error.evidence);
+  }
+}
+
+const draft = "選択中の下書き";
+
+export function draftPreserved(sample) {
+  return sample.same_node === true && sample.focused === true && sample.text === draft
+    && sample.start === draft.length - 1 && sample.end === draft.length;
+}
+
+export function paletteFailures(sample, scheme) {
+  const failures = [];
+  if (!sample.matches) failures.push("scheme-not-applied");
+  if (!draftPreserved(sample)) failures.push("draft-or-selection-lost");
+  for (const name of ["prompt", "send", "settings", "output"]) {
+    const pair = sample.pairs[name];
+    if (!pair || !pair.every(Number.isFinite) || pair.length !== 2) {
+      failures.push(name + "-not-painted");
+      continue;
+    }
+    const [text, surface] = pair;
+    if ((Math.max(text, surface) + 0.05) / (Math.min(text, surface) + 0.05) < 4.5)
+      failures.push(name + "-contrast");
+    const darkText = name === "send" ? scheme === "dark" : scheme === "light";
+    if ((text < surface) !== darkText) failures.push(name + "-scheme");
+  }
+  return failures;
+}
+
+async function checkSchemes(input, cdp, sink) {
+  const target = { selector: "section.composer #prompt", identity: { tag: "TEXTAREA", id: "prompt" } };
+  await input.click(target);
+  await input.insertText(target, draft);
+  await input.keyDown("Shift");
+  try { await input.pressKey("ArrowLeft"); } finally { await input.keyUp("Shift"); }
+  // Keep the original reference on our own temporary probe, outside the app.
+  const before = await cdp.evaluate(`(() => {
+    const prompt = document.querySelector("#prompt");
+    document.getElementById(${JSON.stringify(PROBE_ID)}).editor = prompt;
+    return { same_node: !!prompt, focused: document.activeElement === prompt, text: prompt?.value,
+      start: prompt?.selectionStart, end: prompt?.selectionEnd };
+  })()`);
+  if (!draftPreserved(before)) throw fail("draft-selection-not-established", { before });
+  for (const scheme of ["light", "dark"]) {
+    await cdp.call("Emulation.setEmulatedMedia", { features: [
+      { name: "prefers-color-scheme", value: scheme }, { name: "forced-colors", value: "none" },
+    ] });
+    const sample = await cdp.evaluate(`(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+      function luminance(css) {
+        canvas.clearRect(0, 0, 1, 1);
+        canvas.fillStyle = css;
+        canvas.fillRect(0, 0, 1, 1);
+        const [r,g,b,a] = canvas.getImageData(0, 0, 1, 1).data;
+        if (a !== 255) return null;
+        const linear = n => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+        return 0.2126 * linear(r / 255) + 0.7152 * linear(g / 255) + 0.0722 * linear(b / 255);
+      }
+      function pair(selector) {
+        const node = document.querySelector(selector);
+        if (!node?.getClientRects().length || node.disabled) return null;
+        let back = node;
+        while (back && getComputedStyle(back).backgroundColor === "rgba(0, 0, 0, 0)") back = back.parentElement;
+        return back ? [luminance(getComputedStyle(node).color), luminance(getComputedStyle(back).backgroundColor)] : null;
+      }
+      const prompt = document.querySelector("#prompt");
+      return { matches: matchMedia("(prefers-color-scheme: ${scheme})").matches,
+        same_node: prompt === document.getElementById(${JSON.stringify(PROBE_ID)}).editor,
+        active_tag: document.activeElement?.tagName, active_id: document.activeElement?.id,
+        text: prompt?.value, start: prompt?.selectionStart, end: prompt?.selectionEnd, focused: document.activeElement === prompt,
+        pairs: { prompt: pair("#prompt"), send: pair('section.composer [data-action="send"]'),
+          settings: pair('aside.sidebar [data-action="show-config"]'), output: pair(".topbar .output-toggle") } };
+    })()`);
+    await sink.record("visual-" + scheme, sample, { phase: "executing", owner: OWNER });
+    await captureScenarioScreenshot({ cdp, sink, name: "visual-" + scheme, owner: OWNER });
+    const failures = paletteFailures(sample, scheme);
+    if (failures.length) throw fail(failures[0], { failures, scheme, sample });
+  }
+}
+
 export function motionFailures(normal, reduced) {
   const failures = [];
   if (normal.motion.selected_running === "none") failures.push("running-indicator-does-not-move");
@@ -160,6 +253,7 @@ export function createVisualLayoutContractScenario() {
       await acquireInteractiveShell({ context, driver: cdp, sink }, { evidenceOwner: OWNER, screenshotStem: "visual-shell-ready" });
       const record = (name, value) => sink.record(name, value, { phase: "executing", owner: OWNER });
       try {
+        await cdp.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
         const normal = await measure(cdp);
         await cdp.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
         const reduced = await measure(cdp);
@@ -183,10 +277,14 @@ export function createVisualLayoutContractScenario() {
         let opened;
         try {
           if (narrow.collapsed) await input.click(TOGGLE);
-          await new Promise(resolve => setTimeout(resolve, 300));
-          opened = await layout(cdp);
+          opened = await waitForDrawer(cdp, false);
           await captureScenarioScreenshot({ cdp, sink, name: "visual-narrow-drawer", owner: OWNER });
-          if (narrow.collapsed) await input.click(TOGGLE);
+          if (narrow.collapsed) {
+            await input.click(TOGGLE);
+            const closed = await waitForDrawer(cdp, true);
+            await record("visual-drawer-closed", closed);
+          }
+          await checkSchemes(input, cdp, sink);
         } finally {
           await input.cleanup();
         }

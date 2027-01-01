@@ -28,7 +28,7 @@ function surface() {
       { key: "approve.model", value: "guardian" },
       { key: "approve.provider_profile", value: "openai_responses" },
       { key: "approve.api_key_env", value: "OLD_APPROVE_KEY" },
-      { key: "permissions.access_mode", value: "default" },
+      { key: "permissions.access_mode", value: "auto_review" },
     ],
   } };
 }

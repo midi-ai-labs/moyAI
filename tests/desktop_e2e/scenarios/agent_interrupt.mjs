@@ -1,3 +1,4 @@
+import { requireScriptedModes } from "../drivers/manual_live_session.mjs";
 import { executeAgentHistoryPage } from "./agent_history_page.mjs";
 import { waitForObservation } from "../core/deadline.mjs";
 import {
@@ -397,7 +398,7 @@ supports_images = false
 parallel_tool_calls = false
 
 [permissions]
-access_mode = "full_access"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = true
@@ -717,6 +718,7 @@ export function createAgentInterruptScenario(options = {}) {
             && surface?.prompt?.enabled === true
             && surface?.send_enabled === true,
         });
+        await requireScriptedModes(cdp);
         const send = await trustedClick(input, SEND);
         await sink.record("trusted-agent-run-submit-acquired", {
           input_kind: "browser_trusted",

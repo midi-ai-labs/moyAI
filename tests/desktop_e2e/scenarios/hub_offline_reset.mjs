@@ -37,7 +37,7 @@ export function createHubOfflineResetScenario(options = {}) {
       await writeFile(path.join(networkDirectory,"device.json"),JSON.stringify({
         schema_version:1,revision:"1",hub_id:null,device_id:null,label:"",certificate_pem:null,certificate_sha256:null,expires_at_ms:null,
         selected_peers:[{device_id:"old-device-a",profile_id:"old-profile-a"},{device_id:"old-device-b",profile_id:"old-profile-b"}],
-        receiver:{profile_id:"01ARZ3NDEKTSV4RRFFQ69G5FAV",target:{kind:"temp"},access_mode:"default",model_mode:"hub",confirmed:false,enabled:false},
+        receiver:{profile_id:"01ARZ3NDEKTSV4RRFFQ69G5FAV",target:{kind:"temp"},access_mode:"auto_review",model_mode:"hub",confirmed:false,enabled:false},
       }),{flag:"wx"});
       await args.sink.record("legacy-target-fixture",{count:2,scope:"Prelaunch saved selections only; no registration, permission or running job is seeded."},{phase:args.phase,owner:OWNER});
       state.resource = await startHubBrowserResource({...args,options:settings});
@@ -57,7 +57,11 @@ export function createHubOfflineResetScenario(options = {}) {
         await wait("Saved unavailable targets remain available for cleanup",()=>invokeDesktopCommand(cdp,"device_network_projection"),p=>p.peers.filter(peer=>peer.selected).length===2);
         await trustedClick(input,cdp,{selector:'#device-network-details > summary',identity:{tag:"DETAILS",detailsKey:"device-network-details"}},sink);
         await trustedClick(input,cdp,{selector:'details[data-details-key="device-network-saved-peers"] > summary',identity:{tag:"DETAILS",detailsKey:"device-network-saved-peers"}},sink);
-        const legacyCheck=byId("device-network-delete-peer-0","INPUT");
+        const legacyTarget = JSON.stringify(["old-device-a", "old-profile-a"]);
+        const legacyId = await cdp.evaluate(`Array.from(document.querySelectorAll('input[data-network-field="delete_peer"]'))
+          .find(control => control.value === ${JSON.stringify(legacyTarget)})?.id`);
+        if (!legacyId) throw fail("The saved target has no confirmation control");
+        const legacyCheck = byId(legacyId, "INPUT");
         await trustedClick(input,cdp,legacyCheck,sink);
         await trustedClick(input,cdp,legacyCheck,sink);
         if ((await invokeDesktopCommand(cdp,"device_network_projection")).peers.filter(peer=>peer.selected).length!==2) throw fail("Cancelling saved-target deletion changed selections");

@@ -243,7 +243,7 @@ test("same-owner polls retain native disclosure and selection while changed owne
     const detail = { dataset: { detailsKey: key }, open: isOpen };
     const element = { dataset: { sharedRecordOwner: owner }, querySelectorAll: () => [detail],
       ownerDocument: { activeElement: null, getSelection: () => selected ? { isCollapsed: false, rangeCount: 1, containsNode: () => true } : null },
-      contains: () => false, isEqualNode: (other: typeof element) => detail.open === other.querySelectorAll()[0].open };
+      contains: () => false, isEqualNode: (other: { querySelectorAll(): Array<typeof detail> }) => detail.open === other.querySelectorAll()[0].open };
     return { detail, element: element as unknown as HTMLElement };
   };
   const current = region("person/project/job/page", "item-a", true);

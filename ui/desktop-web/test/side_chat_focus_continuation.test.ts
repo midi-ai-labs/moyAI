@@ -12,12 +12,13 @@ import {
   type SideChatFocusMutation,
 } from "../src/side_chat_focus_continuation.ts";
 import type { DesktopViewState, SideChatProjection } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 function sideState(
   overrides: Partial<SideChatProjection> = {},
   ownerSessionId: string | null = "session-a",
 ): DesktopViewState {
-  return {
+  return desktopState({
     confirmation_visible: false,
     navigation_loading: false,
     overlay: "none",
@@ -34,6 +35,7 @@ function sideState(
       model: "gemma-test",
       system_prompt: "",
       base_url: "http://127.0.0.1:1234/v1",
+      provider_profile: "openai_compatible",
       status: "idle",
       phase: "idle",
       last_error: "",
@@ -49,7 +51,7 @@ function sideState(
       can_cancel: false,
       ...overrides,
     },
-  } as DesktopViewState;
+  }, ownerSessionId ?? undefined);
 }
 
 function mutation(

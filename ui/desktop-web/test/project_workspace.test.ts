@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptSharedWork, sharedConversationRows, sharedWorkActionEnabled, sharedWorkPresentation } from "../src/shared_work_state.ts";
+import { acceptSharedWork, sharedConversationRows, sharedWorkActionEnabled } from "../src/shared_work_state.ts";
 import { renderSharedWork } from "../src/shared_work_render.ts";
 import { renderSidebar } from "../src/render.ts";
 import { modalIsOpen } from "../src/modal_state.ts";
 import { openHubProject, refreshSharedWork, sharedWorkAction } from "../src/shared_work_actions.ts";
-import type { ActionContext } from "../src/actions.ts";
-import type { DesktopWebState } from "../src/types.ts";
-import { sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
+import { dispatchShared, sharedContext, sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
 
 test("a Hub project starts from the ordinary message field and leaves initial PC placement to Hub", () => {
   const local = sharedUiFixture();
@@ -106,12 +105,12 @@ test("automatic initial placement sends no stale PC choice", async () => {
   local.prompt = "WinB で試験してください";
   let sent: unknown;
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
     assert.equal(name, "shared_work_command"); sent = args;
     return { ...local.projection, revision: "2" };
   } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
     await sharedWorkAction(context, "submit");
     assert.equal((sent as {request: Record<string, unknown>}).request.environment_id, undefined);
     assert.equal((sent as {request: Record<string, unknown>}).request.prompt, "WinB で試験してください");
@@ -129,13 +128,13 @@ test("a retained app stays visible in the same conversation and its stop targets
   assert.equal(sharedWorkActionEnabled(local, "stop-service", "service-a"), true);
   let sent: unknown;
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
     assert.equal(name, "shared_work_command"); sent = args;
     return { ...local.projection, revision: "2" };
   } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
-    await sharedWorkAction(context, "stop_service", "service-a");
+    await dispatchShared(context, "stop-service", "service-a");
     assert.deepEqual(sent, { expectedGeneration: "1", request: { kind: "stop_service", project_id: "project-a", service_id: "service-a" } });
     local.projection!.detail!.retained_services![0].can_stop = false;
     assert.doesNotMatch(renderSharedWork(local), /data-action="shared-stop-service"/);
@@ -145,7 +144,7 @@ test("a retained app stays visible in the same conversation and its stop targets
 test("Hub projects and chats occupy the normal sidebar and logout removes them", () => {
   const local = sharedUiFixture();
   local.projection!.conversations[0].title = "<private-conversation>";
-  const state = { overlay: "none", hub_project_open: true, navigation_admission_open: true, project_rows: [], chat_session_rows: [] } as unknown as DesktopWebState;
+  const state = desktopState({ overlay: "none", hub_project_open: true, navigation_admission_open: true, project_rows: [], chat_session_rows: [] });
   const html = renderSidebar(state, local);
   assert.match(html, /data-action="open-hub-project" data-value="project-a"/);
   assert.match(html, /data-action="shared-select-conversation" data-value="job-a"/);
@@ -166,7 +165,7 @@ test("sidebar follows persisted conversation names and selection even when the j
     conversationId: conversation.id, title: conversation.title, jobId: conversation.latest_job_id, selected: true,
     deletePending: false, canRename: false, canDelete: false,
   }]);
-  const state = { overlay: "none", hub_project_open: true, navigation_admission_open: true, project_rows: [], chat_session_rows: [] } as unknown as DesktopWebState;
+  const state = desktopState({ overlay: "none", hub_project_open: true, navigation_admission_open: true, project_rows: [], chat_session_rows: [] });
   const html = renderSidebar(state, local);
   assert.match(html, /data-action="shared-select-conversation" data-value="conversation" class="active"/);
   assert.match(html, /名前を変更した会話/);
@@ -180,9 +179,10 @@ test("sidebar follows persisted conversation names and selection even when the j
 test("background refresh populates projects without opening a separate mode", async () => {
   const local = sharedUiFixture(), calls: string[] = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string) => { calls.push(name); return sharedProjection({ revision: "2" }); } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: false }), rerender() {} } as unknown as ActionContext;
+    context.getViewState()!.hub_project_open = false;
     await refreshSharedWork(context);
     assert.deepEqual(calls, ["shared_work_projection", "shared_work_command"]);
     assert.equal(local.projection?.projects[0].id, "project-a");
@@ -191,12 +191,12 @@ test("background refresh populates projects without opening a separate mode", as
 test("a sidebar project selection uses the projected project ID and new chat clears the exact shared selection", async () => {
   const local = sharedUiFixture(), calls: unknown[] = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: unknown) => { calls.push(args); return sharedProjection({ revision: String(calls.length + 1) }); } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), mutate: async () => {}, rerender() {} } as unknown as ActionContext;
     await openHubProject(context, "not-a-project"); assert.equal(calls.length, 0);
     await openHubProject(context, "project-a");
-    await sharedWorkAction(context, "new_conversation");
+    await dispatchShared(context, "new-conversation");
     assert.deepEqual(calls, [
       { expectedGeneration: "1", request: { kind: "project", project_id: "project-a" } },
       { expectedGeneration: "1", request: { kind: "new_conversation", project_id: "project-a" } },
@@ -209,10 +209,10 @@ test("new chat clears an unsent draft even when no previous job was selected", a
   local.projection!.selected_job_id = null; local.projection!.detail = null;
   local.prompt = "以前の下書き"; local.title = "以前の名前"; local.draft.startBefore = "2030-01-01T12:00";
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async () => ({ ...local.projection, revision: "2" }) } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
-    await sharedWorkAction(context, "new_conversation");
+    await dispatchShared(context, "new-conversation");
     assert.equal(local.prompt, ""); assert.equal(local.title, ""); assert.equal(local.draft.startBefore, "");
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });

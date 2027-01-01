@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { dispatchAction } from "../src/actions.ts";
+import { actionContext, type MutationCall } from "./action_context_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 import {
   beginSessionSettingsMutation,
   clearSessionSettings,
   createSessionSettingsState,
-  discardSessionSettingsDraft,
   finishSessionSettingsMutation,
   reconcileSessionSettings,
   sameSessionSettingsTarget,
@@ -241,13 +243,29 @@ test("mutation settlement is fenced by active token, exact target, and draft rev
   }), false, "a settled token is stale");
 });
 
-test("accepted failures preserve the draft, and discard/clear cannot leak it", () => {
-  const state = createSessionSettingsState();
+function sessionEditor() {
+  const view = desktopState({ overlay: "session_settings", workspace_path: TARGET.workspacePath, session_settings: {
+    available: true, target: TARGET, base_url: VALUES.baseUrl, api_key_env: VALUES.apiKeyEnv, model: VALUES.model,
+    provider_profile: VALUES.providerProfile, access_mode: VALUES.accessMode, context_window: VALUES.contextWindow,
+    context_window_inherited: false, provider_mutation_enabled: true, access_mutation_enabled: true, unavailable_reason: "",
+  } }, TARGET.rootSessionId);
+  const calls: MutationCall[] = [];
+  const context = actionContext(view, calls);
+  const click = (id: string) => dispatchAction(id, context, { index: -1, value: "" });
+  return { view, calls, context, state: context.uiState.sessionSettings, click };
+}
+
+test("accepted failures preserve the draft, and discard/clear cannot leak it", async () => {
+  const { state, calls, click } = sessionEditor();
   reconcileSessionSettings(state, TARGET, VALUES);
   updateSessionSettingsDraft(state, TARGET, "accessMode", "full_access");
   const request = beginSessionSettingsMutation(state, TARGET);
   assert.ok(request);
-  assert.equal(discardSessionSettingsDraft(state, TARGET), false, "discard waits for the active owner");
+  await click("discard-session-settings");
+  await click("open-preferences-from-session-settings");
+  assert.equal(state.dirty, true);
+  assert.equal(state.draft?.accessMode, "full_access");
+  assert.equal(calls.length, 0);
   assert.equal(finishSessionSettingsMutation(state, request, {
     succeeded: false,
     target: { ...TARGET },
@@ -255,13 +273,54 @@ test("accepted failures preserve the draft, and discard/clear cannot leak it", (
   }), true);
   assert.equal(state.draft?.accessMode, "full_access");
   assert.equal(state.dirty, true);
-  assert.equal(discardSessionSettingsDraft(state, TARGET), true);
+  await click("open-preferences-from-session-settings");
+  assert.equal(calls.length, 0);
+  await click("discard-session-settings");
   assert.deepEqual(state.draft, VALUES);
   assert.equal(state.dirty, false);
 
+  await click("open-preferences-from-session-settings");
+  assert.deepEqual(calls, [{ name: "show_config_editor", args: undefined }]);
   clearSessionSettings(state);
   assert.equal(state.owner, null);
   assert.equal(state.baseline, null);
   assert.equal(state.draft, null);
   assert.equal(state.validation, null);
+});
+
+test("closing dirty settings rechecks the chat and waits for successful closure before clearing the draft", async () => {
+  const { state, context, view, calls, click } = sessionEditor();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const sent: string[] = [];
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
+    invoke: async (name: string) => {
+      sent.push(name);
+      return sent.length === 1 ? view : { ...view, overlay: "none" };
+    },
+  } } });
+  try {
+    reconcileSessionSettings(state, TARGET, VALUES);
+    updateSessionSettingsDraft(state, TARGET, "model", "unsaved");
+    await click("close-overlay");
+    assert.equal(calls.length, 0);
+    assert.deepEqual(context.uiState.pendingLocalConfirmation, { kind: "session_settings_close", expectedTarget: TARGET });
+    view.session_settings.target = { ...TARGET, rootSessionId: "root-b" };
+    await click("confirm-session-settings-discard-close");
+    assert.equal(sent.length, 0);
+    assert.equal(state.draft?.model, "unsaved");
+    view.session_settings.target = TARGET;
+    await click("confirm-session-settings-discard-close");
+    assert.equal(state.draft?.model, "unsaved");
+    assert.match(context.uiState.localConfirmationDecisionError ?? "", /閉じられません/);
+    const retry = click("confirm-session-settings-discard-close");
+    await click("confirm-session-settings-discard-close");
+    await retry;
+    assert.deepEqual(sent, ["close_overlay", "close_overlay"]);
+    assert.equal(state.owner, null);
+    assert.equal(state.draft, null);
+    assert.equal(context.uiState.pendingLocalConfirmation, null);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else delete (globalThis as Record<string, unknown>).window;
+  }
 });

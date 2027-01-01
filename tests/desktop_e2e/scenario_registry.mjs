@@ -40,13 +40,15 @@ import { createShellProjectionAccuracyScenario } from "./scenarios/shell_project
 import { createProviderResponsesCompactionRetryScenario } from "./scenarios/provider_responses_compaction_retry.mjs";
 import { createProviderResponsesProgressScenario } from "./scenarios/provider_responses_progress.mjs";
 import { createProviderRestartScenario } from "./scenarios/provider_restart.mjs";
+import { createNextPromptScenario } from "./scenarios/run_next_prompt.mjs";
+import { createPlanReviewScenario } from "./scenarios/run_plan_review.mjs";
 import { createRunNextTurnScenario } from "./scenarios/run_next_turn.mjs";
 import { createLocalLatestMessageEditScenario } from "./scenarios/local_latest_message_edit.mjs";
 import { createRunStopScenario } from "./scenarios/run_stop.mjs";
 import { createSideChatQuoteScenario } from "./scenarios/side_chat_quote.mjs";
 import { createSideChatSessionScenario } from "./scenarios/side_chat_session.mjs";
 import { createSettingsDoclingReadinessScenario } from "./scenarios/settings_docling_readiness.mjs";
-import { createSettingsInitialSetupScenario } from "./scenarios/settings_initial_setup.mjs";
+import { createApproveInitialSetupScenario, createPersonalInitialSetupScenario, createSettingsInitialSetupScenario } from "./scenarios/settings_initial_setup.mjs";
 import { createInitialSetupHubScenario, createInitialSetupHubPreferencesFailureScenario } from "./scenarios/settings_initial_setup_hub.mjs";
 import { createSharedWorkEntryScenario } from "./scenarios/shared_work_entry.mjs";
 import { createSharedWorkIsolationScenario } from "./scenarios/shared_work_isolation.mjs";
@@ -55,6 +57,7 @@ import { createDeviceExecutionScenario } from "./scenarios/device_execution.mjs"
 import { createOnboardingWinAbScenario } from "./scenarios/onboarding_winab.mjs";
 import { createFourDeviceAcceptanceScenario } from "./scenarios/four_device_acceptance.mjs";
 import { createSettingsPreferencesConfigScenario, createSettingsPreferencesScenario } from "./scenarios/settings_preferences.mjs";
+import { createMemorySettingsScenario } from "./scenarios/settings_memory.mjs";
 import { createSettingsSessionScenario } from "./scenarios/settings_session.mjs";
 import { createMenuEntryControlsScenario, createPaletteEntryControlsScenario } from "./scenarios/shell_entry_controls.mjs";
 import { createSettingsFieldControlsScenario, createInitialSettingsFieldControlsScenario, createSessionSettingsFieldControlsScenario } from "./scenarios/settings_field_controls.mjs";
@@ -143,6 +146,7 @@ const factories = new Map([
   ["permission.guardian-handoff-approve", () => createGuardianHandoffScenario("approve")],
   ["permission.guardian-handoff-abort", () => createGuardianHandoffScenario("abort")],
   ["permission.guardian-handoff-stop", () => createGuardianHandoffScenario("stop")],
+  ["permission.guardian-handoff-comment", () => createGuardianHandoffScenario("comment")],
   ["permission.temp-write", createPermissionTempWriteScenario],
   ["provider.chat-tool-continuation", createProviderChatToolContinuationScenario],
   ["history.tool-operation-failure", createToolOperationFailureScenario],
@@ -156,10 +160,13 @@ const factories = new Map([
   ["provider.restart", createProviderRestartScenario],
   ["settings.docling-readiness", createSettingsDoclingReadinessScenario],
   ["settings.initial-setup", createSettingsInitialSetupScenario],
+  ["settings.initial-setup-personal", createPersonalInitialSetupScenario],
+  ["settings.initial-setup-approve", createApproveInitialSetupScenario],
   ["settings.initial-setup-hub", createInitialSetupHubScenario],
   ["settings.initial-setup-hub-preferences-failure", createInitialSetupHubPreferencesFailureScenario],
   ["settings.preferences", createSettingsPreferencesScenario],
   ["settings.preferences-config", createSettingsPreferencesConfigScenario],
+  ["settings.memory", createMemorySettingsScenario],
   ["settings.session", createSettingsSessionScenario],
   ["settings.field-controls", createSettingsFieldControlsScenario],
   ["settings.additional-controls", createGlobalAdditionalControlsScenario],
@@ -171,6 +178,9 @@ const factories = new Map([
   ["navigation.menu-entry-controls", createMenuEntryControlsScenario],
   ["navigation.palette-entry-controls", createPaletteEntryControlsScenario],
   ["run.next-turn", createRunNextTurnScenario],
+  ["run.plan-review", () => createPlanReviewScenario()],
+  ["run.plan-review-verified", () => createPlanReviewScenario(true)],
+  ["run.next-prompt", createNextPromptScenario],
   ["run.stop", createRunStopScenario],
   ["side-chat.quote", createSideChatQuoteScenario],
   ["side-chat.session", createSideChatSessionScenario],

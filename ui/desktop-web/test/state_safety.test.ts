@@ -11,7 +11,6 @@ import {
   configDraftAppliesTo,
   configCommandValues,
   configMutationValues,
-  discardConfigDraft,
   finishConfigMutation,
   reconcileConfigDraftTarget,
   replaceCompleteConfigDraft,
@@ -28,7 +27,6 @@ import {
   overlayPrimaryFocusSelectors,
 } from "../src/modal_state.ts";
 import {
-  configCommitEnabled,
   navigationIsIdle,
   quickChatDeleteAction,
   sessionRowCapabilities,
@@ -43,6 +41,9 @@ import {
   rowMutationTargetStillMatches,
 } from "../src/row_target.ts";
 import type { DesktopWebState } from "../src/types.ts";
+import { configDraftCommitOpen } from "../src/view_state.ts";
+import { createUiLocalState } from "../src/ui_state.ts";
+import { desktopState, sessionRow } from "./desktop_state_fixture.ts";
 import { humanizeError } from "../src/utils.ts";
 
 function dirtyDraft(draftTarget = target()) {
@@ -76,7 +77,7 @@ test("failed config apply retains dirty state and drafts", () => {
 });
 
 test("config commands send changed Approve fields and complete ordinary Main and Sub values", () => {
-  const draft = dirtyDraft();
+  const draft = approvalInputDraft();
   const baseline = [
     { key: "model.model", text: "main" },
     { key: "side_chat.model", text: "sub" },
@@ -84,19 +85,39 @@ test("config commands send changed Approve fields and complete ordinary Main and
     { key: "approve.api_key_env", text: "PROVIDER_KEY" },
     { key: "approve.model", text: "judge" },
   ];
-  draft.configDraftValues.clear();
-  draft.configDraftBaselineValues.clear();
-  for (const { key, text } of baseline) {
-    draft.configDraftValues.set(key, text);
-    draft.configDraftBaselineValues.set(key, text);
-  }
+  updateConfigDraftValue(draft, target(), baseline, "approve.base_url", "https://new.example/v1");
   const changed = baseline.map((value) => value.key === "approve.base_url"
     ? { ...value, text: "https://new.example/v1" } : value);
   assert.deepEqual(configCommandValues(draft, target(), changed), changed.slice(0, 3));
   assert.deepEqual(configCommandValues(draft, target("C:/other"), changed), baseline.slice(0, 2));
+  updateConfigDraftValue(draft, target(), changed, "approve.api_key_env", "ANOTHER_KEY");
   const explicitCredential = changed.map((value) => value.key === "approve.api_key_env"
     ? { ...value, text: "ANOTHER_KEY" } : value);
   assert.deepEqual(configCommandValues(draft, target(), explicitCredential), explicitCredential.slice(0, 4));
+});
+
+test("setup import keeps the displayed Approve snapshot implicit until a field is edited", () => {
+  const draft = approvalInputDraft();
+  const baseline = [...approvalDraftBaseline, { key: "approve.model", text: "main" }];
+  const imported = [
+    { key: "model.model", text: "imported" },
+    { key: "approve.base_url", text: "https://import.example/v1" },
+    { key: "approve.provider_profile", text: "lm_studio" },
+    { key: "approve.api_key_env", text: "IMPORTED_KEY" },
+    { key: "approve.model", text: "imported" },
+  ];
+  assert.equal(replaceCompleteConfigDraft(draft, target(), baseline, imported), true);
+  assert.deepEqual(configMutationValues(draft, target()), imported);
+  assert.deepEqual(approvalPayload(draft), [imported[0]]);
+  updateConfigDraftValue(draft, target(), imported, "model.model", "changed-main");
+  assert.deepEqual(approvalPayload(draft), [{ key: "model.model", text: "changed-main" }]);
+  updateConfigDraftValue(draft, target(), imported, "approve.model", "separate-judge");
+  assert.deepEqual(approvalPayload(draft), [
+    { key: "model.model", text: "changed-main" },
+    { key: "approve.model", text: "separate-judge" },
+  ]);
+  assert.equal(replaceCompleteConfigDraft(draft, target(), baseline, imported), true);
+  assert.deepEqual(approvalPayload(draft), [imported[0]]);
 });
 
 test("Main and Sub commands omit untouched credentials and accept explicit same-key reentry", () => {
@@ -243,7 +264,8 @@ test("pending save and a failed settlement preserve newer Approve input intent",
   const retry = beginConfigMutation(draft, target());
   finishConfigMutation(draft, retry, false, target(), target());
   assert.equal(approvalPayload(draft).find(value => value.key === "approve.api_key_env")?.text, "PROVIDER_KEY");
-  discardConfigDraft(draft);
+  const reset = beginConfigMutation(draft, target());
+  assert.equal(finishConfigMutation(draft, reset, true, target(), target()), true);
   assert.equal(draft.configDraftEditedKeys.size, 0);
 });
 
@@ -373,7 +395,7 @@ test("config mutation payload survives closing settings and remains draft-owned"
     current,
     [
       { key: "model.model", text: "original" },
-      { key: "permissions.access_mode", text: "default" },
+      { key: "permissions.access_mode", text: "auto_review" },
     ],
     "model.model",
     "edited-after-close",
@@ -381,7 +403,7 @@ test("config mutation payload survives closing settings and remains draft-owned"
 
   assert.deepEqual(configMutationValues(draft, current), [
     { key: "model.model", text: "edited-after-close" },
-    { key: "permissions.access_mode", text: "default" },
+    { key: "permissions.access_mode", text: "auto_review" },
   ]);
   const request = beginConfigMutation(draft, current);
   assert.equal(finishConfigMutation(draft, request, false, current, current), true);
@@ -457,11 +479,18 @@ test("session row capabilities use row state rather than the global archived-sea
   assert.equal(quickChatDeleteAction("not_loaded"), "delete-chat-session");
 });
 
-test("settings commit requires a draft except during initial setup", () => {
-  assert.equal(configCommitEnabled(false, false, false), false);
-  assert.equal(configCommitEnabled(false, true, false), true);
-  assert.equal(configCommitEnabled(true, false, false), true);
-  assert.equal(configCommitEnabled(true, true, true), false);
+test("settings commit checks the draft, setup and all local mutation owners", () => {
+  const ui = createUiLocalState();
+  assert.equal(configDraftCommitOpen(ui, false), false);
+  assert.equal(configDraftCommitOpen(ui, true), true);
+  ui.configDirty = true;
+  assert.equal(configDraftCommitOpen(ui, false), true);
+  for (const change of [
+    { activeConfigMutationGeneration: 1n }, { externalConfigMutationPending: true }, { runStartMutationPending: true },
+  ]) {
+    assert.equal(configDraftCommitOpen({ ...ui, ...change }, true), false);
+    assert.equal(configDraftCommitOpen({ ...ui, ...change }, false), false);
+  }
 });
 
 test("typed conflict carries a refresh projection while other errors stay outside conflict recovery", () => {
@@ -663,10 +692,14 @@ test("reverting every field to its baseline automatically clears dirty state", (
   assert.equal(draft.configDraftBaselineValues.size, 0);
 });
 
-test("discard resets an invalid settings draft without committing it", () => {
+test("a delayed settings discard for another target cannot consume this draft", () => {
   const draft = dirtyDraft();
-
-  discardConfigDraft(draft);
+  const stale = beginConfigMutation(draft, target());
+  assert.equal(finishConfigMutation(draft, stale, true, target("C:/other"), target()), false);
+  assert.equal(draft.configDirty, true);
+  assert.equal(draft.configDraftValues.get("model.model"), "draft-value");
+  const current = beginConfigMutation(draft, target());
+  assert.equal(finishConfigMutation(draft, current, true, target(), target()), true);
 
   assert.equal(draft.configDirty, false);
   assert.equal(draft.configDraftTarget, null);
@@ -675,15 +708,11 @@ test("discard resets an invalid settings draft without committing it", () => {
 });
 
 function rowState(ownerSessionId: string, sessionIds: string[]): DesktopWebState {
-  return {
+  return desktopState({
     workspace_path: "C:/workspace",
     project_rows: [{ project_id: "project-a", label: "A", path: "C:/workspace" }],
     selected_project_index: 0,
-    session_rows: sessionIds.map((sessionId) => ({
-      session_id: sessionId,
-      loaded_status: "idle",
-      archived: false,
-    })),
+    session_rows: sessionIds.map((id) => sessionRow(id, id)),
     selected_session_index: sessionIds.indexOf(ownerSessionId),
-  } as DesktopWebState;
+  }, ownerSessionId);
 }

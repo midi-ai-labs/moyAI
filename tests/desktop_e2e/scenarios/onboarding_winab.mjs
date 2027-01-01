@@ -44,6 +44,14 @@ export function implementedArtifactsAccepted(files) {
     && /^[a-f0-9]{64}$/.test(file.hub_sha256) && file.saved_sha256 === file.hub_sha256 && file.execution_sha256 === file.hub_sha256))
     && files.find(file => file.name === RESULT_NAME)?.text.replaceAll("\r", "").trim() === "Count: 3\nSum: 60";
 }
+export function protectedShellApprovalVisible(operation, commands) {
+  return commands.length === 1 && Boolean(commands[0]?.trim())
+    && operation?.command === commands[0]
+    && operation.notice?.includes("許可後もファイルの保護は続きます。")
+    && operation.notice.includes("外部との通信は可能です。")
+    && !operation.notice.includes("保護を外して実行");
+}
+
 export function approvalVisibleBeforeScroll(observation) {
   return observation?.count === 1 && observation.visible === true && observation.enabled === true
     && observation.center_in_viewport === true && observation.center_in_scroll_clip === true && observation.center_hit === true;
@@ -364,7 +372,7 @@ export function createOnboardingWinAbScenario(options = {}) {
         const detail = { selector: '#device-execution details[data-details-key="device-execution-setup"] > summary', identity: { tag: "DETAILS", detailsKey: "device-execution-setup" } };
         if (!await b.driver.evaluate(`document.querySelector('#device-execution details[data-details-key="device-execution-setup"]')?.open`)) await click(b, detail);
         await nativeFile(b, action("device-execution-prepare"), approvedRoot, "directory");
-        await wait("B reviews the chosen execution directory", execution, p => p.review?.access_mode === "default" && path.resolve(p.review.directory) === approvedRoot);
+        await wait("B reviews the chosen execution directory", execution, p => p.review?.access_mode === "auto_review" && path.resolve(p.review.directory) === approvedRoot);
         await checkpoint(b, "execution-consent"); state.consent = true; await click(b, action("device-execution-enable"));
         await wait("B automatically starts execution", execution, p => p.directory && p.can_pause && p.review === null, 45000);
         const runner = await state.runner.capture(b.runtime.desktop_process_id);
@@ -447,9 +455,17 @@ export function createOnboardingWinAbScenario(options = {}) {
             approvalVisibility.at(-1).navigation = navigation;
             if (navigation) { desktopActions++; await checkpoint(a, `approval-${approvals.size}-after-notice-navigation`); }
             if (p.approval.request.access === "shell") {
-              const operation = await a.driver.evaluate(`document.querySelector('[data-shared-region="approval"]')?.innerText`);
+              const operation = await a.driver.evaluate(`(() => {
+                const region = document.querySelector('[data-shared-region="approval"]');
+                const label = [...region.querySelectorAll('strong')].find(el => el.innerText === "実行コマンド");
+                const command = label?.parentElement.nextElementSibling;
+                const notice = region.querySelector(".shared-error strong")?.parentElement;
+                return { command: command?.getClientRects().length ? command.innerText : null,
+                  notice: notice?.getClientRects().length ? notice.innerText : null };
+              })()`);
               const commands = p.approval.request.details.filter(text => text.startsWith("Command: ")).map(text => text.slice("Command: ".length));
-              if (!operation.includes("実行コマンド") || !operation.includes("保護を外して実行") || commands.some(command => !operation.includes(command))) throw fail("Approval must explain the effect in Japanese and preserve the full command", { operation, commands });
+              if (!protectedShellApprovalVisible(operation, commands))
+                throw fail("Approval must show this command and explain retained protection and network access", { operation, commands });
             }
             const detailKey = `shared-approval-${p.approval.id}`;
             const detailSelector = `[data-shared-region="approval"] details[data-details-key=${JSON.stringify(detailKey)}]`;

@@ -4,13 +4,13 @@ import {SHORTCUT_ENTRY_STEPS,shortcutResultFailures,activateMainActionEntry,entr
 const ledger=[{method:'POST',contract:{pass:true},response_phase:'completed'}];
 const base=()=>({p:{busy:false,post_run_refresh_pending:false,background_mutation_pending:false,pending_async_operations:[],
   run_target:{sessionId:'s',expectedState:{kind:'idle'}},draft_target:{sessionId:'s'},transcript_rows:[{row_kind:'assistant',body:'ONE_OK'}],
-  overlay:'shortcuts',session_search_include_archived:false,access_label:'default',selected_session_index:0,
+  overlay:'shortcuts',session_search_include_archived:false,access_label:'auto_review',selected_session_index:0,
   selected_session_title:'Completed fixture',status_message:'ready'},prompt:{value:''},visibleErrors:[],
   composerRunTarget:{sessionId:'s',expectedState:{kind:'idle'}},status:{text:'ready'},
-  entryShell:{title:'Completed fixture',access:[{label:'承認を求める',disabled:false}],archive:[{selected:false,disabled:false}]}});
-test('Shortcuts explicit row plan includes archive both values and all three access modes',()=>{
+  entryShell:{title:'Completed fixture',access:[{label:'代理で承認',disabled:false}],archive:[{selected:false,disabled:false}]}});
+test('Shortcuts explicit row plan includes archive both values and both access modes',()=>{
   assert.deepEqual(SHORTCUT_ENTRY_STEPS.filter(s=>s.archived!==undefined).map(s=>s.archived),[true,false]);
-  assert.deepEqual(SHORTCUT_ENTRY_STEPS.filter(s=>s.access!==undefined).map(s=>s.access),['auto_review','full_access','default']);
+  assert.deepEqual(SHORTCUT_ENTRY_STEPS.filter(s=>s.access!==undefined).map(s=>s.access),['full_access','auto_review']);
   assert.equal(SHORTCUT_ENTRY_STEPS[0].action,'show-command-palette');
 });
 test('Shortcut row oracle preserves the same conversation, canonical history, and model request ledger',()=>{
@@ -24,7 +24,7 @@ test('Shortcut row oracle preserves the same conversation, canonical history, an
   assert.ok(shortcutResultFailures(fixture(),base(),step,ledger,[...ledger,...ledger]).includes('provider'));
 });
 test('Access and destination success require their exact intended values',()=>{
-  assert.ok(shortcutResultFailures(base(),base(),{access:'auto_review'},ledger,ledger).includes('access'));
+  assert.ok(shortcutResultFailures(base(),base(),{access:'full_access'},ledger,ledger).includes('access'));
   assert.ok(shortcutResultFailures(base(),base(),{overlay:'command_palette'},ledger,ledger).includes('overlay'));
 });
 

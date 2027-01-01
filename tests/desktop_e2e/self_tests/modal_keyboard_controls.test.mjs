@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MODAL_KEYBOARD_PLAN, MODAL_BLOCKED_KEYS, createModalKeyboardControlsScenario, modalFocusStep, modalContentPreserved, modalDisclosureExposesTarget } from '../scenarios/modal_keyboard_controls.mjs';
 
-const surface=()=>({prompt:'draft',p:{workspace_path:'fixture',draft_target:{sessionId:null,ownerGeneration:'1'},transcript_rows:[{row_kind:'empty_placeholder'}],run_target:{sessionId:null},access_label:'Default',access_target:{expectedAccessMode:'default'},session_settings:{access_mode:'default'},session_search_include_archived:false,busy:false,navigation_loading:false},errors:[]});
+const surface=()=>({prompt:'draft',p:{workspace_path:'fixture',draft_target:{sessionId:null,ownerGeneration:'1'},transcript_rows:[{row_kind:'empty_placeholder'}],run_target:{sessionId:null},access_label:'auto_review',access_target:{expectedAccessMode:'auto_review'},session_settings:{access_mode:'auto_review'},session_search_include_archived:false,busy:false,navigation_loading:false},errors:[]});
 test('modal plan covers every entry route including the common settings alias and declared Close buttons',()=>{
   assert.deepEqual(MODAL_KEYBOARD_PLAN.map(p=>p.overlay),['workspace','command_palette','shortcuts','about','hub','config','config']);
   assert.deepEqual(MODAL_KEYBOARD_PLAN.map(p=>p.closes.length),[0,0,1,2,2,1,1]);

@@ -3,6 +3,7 @@ import path from "node:path";
 import { readFile, stat, writeFile } from "node:fs/promises";
 
 import { waitForObservation } from "../core/deadline.mjs";
+import { canonicalU64 } from "../core/canonical_identity.mjs";
 import { expectedConfigCommandValues } from "../core/config_command_values.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
 import {
@@ -27,7 +28,6 @@ import { captureScenarioScreenshot } from "./observations.mjs";
 import { quiesceProviderResource } from "./provider_restart.mjs";
 import { acquireInteractiveShell, requestGracefulExit } from "./shell_baseline.mjs";
 
-const OWNER = "scenario:settings.initial-setup";
 export const INITIAL_SETUP_STEPS = Object.freeze([
   "start",
   "provider",
@@ -116,7 +116,7 @@ function configValues(projection, overrides = {}, imported = false) {
   ].includes(key)) : [] });
 }
 
-export function initialSetupImportConfig(baseUrl, secret = INITIAL_SETUP_SECRET_SENTINEL) {
+export function initialSetupImportConfig(baseUrl, secret = INITIAL_SETUP_SECRET_SENTINEL, explicitApprove = false) {
   return `[model]
 base_url = ${JSON.stringify(baseUrl)}
 model = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}
@@ -132,7 +132,7 @@ parallel_tool_calls = false
 max_parallel_predictions = 1
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = false
@@ -147,7 +147,13 @@ timeout_ms = 120000
 
 [mcp]
 enabled = false
-`;
+${explicitApprove ? `
+[approve]
+model = "e2e/independent-judge"
+api_key_env = "MOYAI_E2E_APPROVE_KEY"
+extra_headers = {}
+context_window = 32768
+` : ""}`;
 }
 
 export function initialSetupImportedPublicOverrides(baseUrl) {
@@ -159,23 +165,13 @@ export function initialSetupImportedPublicOverrides(baseUrl) {
     "model.extra_headers_json": "",
     "model.connect_timeout_ms": "10000",
     "model.request_timeout_ms": "120000",
-    "model.max_retries": "0",
+    "model.max_retries": "10",
     "model.context_window": "65536",
     "model.supports_tools": "true",
     "model.supports_images": "false",
     "model.parallel_tool_calls": "false",
     "model.max_parallel_predictions": "1",
-    // An absent Approve role is displayed using the imported Main snapshot.
-    // Only differences from the saved public baseline enter the Finish command.
-    "approve.base_url": baseUrl,
-    "approve.model": SCRIPTED_PROVIDER_MODEL_ID,
-    "approve.provider_profile": INITIAL_SETUP_PROVIDER_PROFILE,
-    "approve.api_key_env": INITIAL_SETUP_PROVIDER_API_KEY_ENV,
-    "approve.context_window": "65536",
-    "approve.request_timeout_ms": "120000",
-    "approve.connect_timeout_ms": "10000",
-    "approve.max_retries": "0",
-    "permissions.access_mode": "default",
+    "permissions.access_mode": "auto_review",
     "multi_agent.enabled": "false",
     "multi_agent.mode": "explicit_request_only",
     "multi_agent.max_concurrent_agents": "2",
@@ -187,10 +183,28 @@ export function initialSetupImportedPublicOverrides(baseUrl) {
   });
 }
 
+export function approvePreviewMatches(fields, imported, explicitApprove = false) {
+  const suffixes = ["base_url", "model", "provider_profile", "api_key_env", "context_window",
+    "request_timeout_ms", "connect_timeout_ms", "max_retries"];
+  const explicit = explicitApprove
+    ? { model: "e2e/independent-judge", api_key_env: "MOYAI_E2E_APPROVE_KEY", context_window: "32768" } : {};
+  return Array.isArray(fields) && fields.length === suffixes.length && suffixes.every(suffix => {
+    const matches = fields.filter(field => field.key === "approve." + suffix);
+    return matches.length === 1 && matches[0].value === (explicit[suffix] ?? imported["model." + suffix]);
+  });
+}
+
 export function initialSetupImportedApproveAbsent(projection, persistedText) {
   return projection?.approve_model_configured === false
     && typeof persistedText === "string"
     && !/^[ \t]*\[[ \t]*approve(?:[ \t]*\]|[ \t]*\.)/mu.test(persistedText);
+}
+
+export function importedApproveMatches(projection, persisted, imported, explicitApprove) {
+  if (!explicitApprove) return initialSetupImportedApproveAbsent(projection, persisted);
+  return projection?.approve_model_configured === true && Array.isArray(projection.config_fields)
+    && typeof persisted === "string" && /^[ \t]*\[approve\][ \t]*$/mu.test(persisted)
+    && approvePreviewMatches(projection.config_fields.filter(field => field.key.startsWith("approve.")), imported, true);
 }
 
 export function expectedInitialSetupFinishCommand(surface, importGeneration = null, valueOverrides = {}) {
@@ -219,6 +233,9 @@ export async function observeInitialSetupSurface(cdp) {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const visible = (element) => {
       if (!(element instanceof HTMLElement) || !element.isConnected) return false;
+      // WebView2 may report layout boxes for the hidden body of a closed disclosure.
+      const closed = element.closest("details:not([open])");
+      if (closed && !closed.querySelector(":scope > summary")?.contains(element)) return false;
       const style = getComputedStyle(element);
       const rect = element.getBoundingClientRect();
       return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0
@@ -270,6 +287,8 @@ export async function observeInitialSetupSurface(cdp) {
       };
     };
     const wizard = one('[data-surface="initial-setup"]');
+    const more = one('details[data-details-key="initial-setup-other-ways"]');
+    const moreLabel = one('details[data-details-key="initial-setup-other-ways"] > summary');
     const importHelp = one('[data-surface="initial-setup"] #initial-setup-import-help[data-settings-passive="initial-setup-import-source"]');
     const sensitiveExtraHeaders = one('[data-surface="initial-setup"] textarea.settings-control[data-config-key="model.extra_headers_json"][data-sensitive-config="true"]');
     const sensitiveStatus = sensitiveExtraHeaders.node instanceof HTMLElement
@@ -298,10 +317,16 @@ export async function observeInitialSetupSurface(cdp) {
           height: rect.height,
         },
         step_rows: stepRows,
-        purposes: ["personal", "team", "hosting"].map(purpose => button('[data-surface="initial-setup"] button[data-action="initial-setup-' + purpose + '"]')),
+        approve_preview: rows('[data-surface="initial-setup"] .settings-control[data-config-key^="approve."]')
+          .map(node => ({ key: node.dataset.configKey, value: node.value })),
+        purposes: rows('[data-surface="initial-setup"] section[aria-labelledby="initial-setup-start-heading"] > .initial-setup-choices button[data-action]').map(node => ({
+          ...button('[data-surface="initial-setup"] button[data-action="' + CSS.escape(node.dataset.action) + '"]'),
+          action: node.dataset.action, label: node.getAttribute('aria-label'),
+        })),
         next: button('[data-surface="initial-setup"] button[data-action="initial-setup-next"]'),
         back: button('[data-surface="initial-setup"] button[data-action="initial-setup-back"]'),
         finish: button('[data-surface="initial-setup"] button[data-action="finish-initial-setup"]'),
+        other_ways: { count: more.count, visible: moreLabel.count === 1 && moreLabel.visible, open: more.node?.open },
         import_config: button('[data-surface="initial-setup"] button[data-action="import-config-toml"]'),
         import_source: {
           count: importHelp.count,
@@ -338,11 +363,20 @@ export async function observeInitialSetupSurface(cdp) {
   })()`);
 }
 
+const PURPOSES = new Map([
+  ["initial-setup-execution", "チームの仕事をこのPCで実行する"],
+  ["initial-setup-personal", "自分のPCで使う"],
+  ["initial-setup-team", "チームに参加する"],
+  ["initial-setup-hosting", "チーム環境を用意する"],
+]);
+
 export function initialSetupPurposeButtonsReady(surface) {
-  return surface?.wizard?.current_step === "start"
-    && surface.wizard.purposes?.length === 3
-    && surface.wizard.purposes.every(button => button.count === 1 && button.visible === true
-      && button.enabled === true && button.label_contained === true && button.label_line_count === 1);
+  const choices = surface?.wizard?.purposes;
+  return surface?.wizard?.current_step === "start" && choices?.length === PURPOSES.size
+    && new Set(choices.map(choice => choice.action)).size === PURPOSES.size
+    && choices.every(button => PURPOSES.has(button.action) && button.label === "選ぶ: " + PURPOSES.get(button.action)
+      && button.count === 1 && button.visible === true && button.enabled === true
+      && button.label_contained === true && button.label_line_count === 1);
 }
 
 export function initialSetupHostingUnavailableReady(value) {
@@ -354,14 +388,21 @@ export function initialSetupHostingUnavailableReady(value) {
     && surface.visible_fatal_count === 0
     && notice?.visible === true && notice.details_open === false
     && notice.text.includes("Hub単体版のSetup-Hub.cmdで導入") && notice.text.includes("既存の管理PCでHubを起動")
-    && sameValue(notice.purposes?.map(row => row.action).sort(), ["initial-setup-hosting", "initial-setup-personal", "initial-setup-team"])
-    && notice.purposes.every(row => row.enabled);
+    && initialSetupPurposeButtonsReady(surface);
 }
 
 function errorFree(surface) {
   return surface?.visible_fatal_count === 0
     && surface?.visible_recoverable_error_count === 0
     && surface?.visible_validation_error_count === 0;
+}
+
+export function initialSetupImportChoiceReady(surface, open) {
+  const wizard = surface?.wizard;
+  const other = wizard?.other_ways;
+  const button = wizard?.import_config;
+  return wizard?.current_step === "start" && other?.count === 1 && other.visible === true && other.open === open
+    && button?.count === 1 && button.visible === open && (!open || button.enabled === true);
 }
 
 export function initialSetupStepReady(surface, ledger, expectedStep, expectedWorkspace = null) {
@@ -391,13 +432,13 @@ export function initialSetupStepReady(surface, ledger, expectedStep, expectedWor
     && target !== null
     && typeof target?.globalConfigPath === "string"
     && target.globalConfigPath.length > 0
-    && /^\d+$/.test(target?.setupGeneration ?? "")
+    && canonicalU64(target?.setupGeneration)
     && (expectedWorkspace === null || target.workspacePath === expectedWorkspace)
     && surface?.wizard?.count === 1
     && surface.wizard.visible === true
     && surface.wizard.current_step === expectedStep
     && sameValue(surface.wizard.step_rows.map((row) => row.step), expectedStep === "start" ? ["start"] : INITIAL_SETUP_STEPS)
-    && surface.wizard.step_rows.filter((row) => row.current === "step").length <= 1
+    && sameValue(surface.wizard.step_rows.filter(row => row.current === "step").map(row => row.step), [expectedStep])
     && Number.isFinite(rect?.left)
     && Math.abs(rect.left) <= 1
     && Number.isFinite(rect?.top)
@@ -412,8 +453,7 @@ export function initialSetupStepReady(surface, ledger, expectedStep, expectedWor
     && surface.visible_backdrop_count === 0
     && primary?.count === 1 && primary.visible && primary.enabled
     && primary.label_contained === true && primary.label_line_count === 1
-    && (expectedStep !== "start"
-      || (surface.wizard.import_config.count === 1 && surface.wizard.import_config.visible))
+    && (expectedStep !== "start" || initialSetupImportChoiceReady(surface, false))
     && INITIAL_SETUP_HOST_OWNED_CONFIG_KEYS.every((key) => (
       surface.wizard.host_owned_config_key_counts?.[key] === 0
     ))
@@ -465,7 +505,7 @@ export function importedSecretStagedReady(surface, sourcePath) {
   const sensitive = matches.length === 1 ? matches[0] : null;
   return errorFree(surface)
     && surface?.projection?.overlay === "initial_setup"
-    && surface?.wizard?.current_step === "start"
+    && initialSetupImportChoiceReady(surface, true)
     && surface?.wizard?.import_source?.count === 1
     && surface.wizard.import_source.visible === true
     && typeof surface.wizard.import_source.text === "string"
@@ -590,6 +630,21 @@ async function settleResources(state, input, commandProbe, generation, primaryEr
 }
 
 export function createSettingsInitialSetupScenario() {
+  return createInitialSetup("settings.initial-setup");
+}
+
+export function createPersonalInitialSetupScenario() {
+  return createInitialSetup("settings.initial-setup-personal");
+}
+
+export function createApproveInitialSetupScenario() {
+  return createInitialSetup("settings.initial-setup-approve");
+}
+
+function createInitialSetup(id) {
+  const explicitApprove = id === "settings.initial-setup-approve";
+  const OWNER = `scenario:${id}`;
+  const checkMissingHub = id === "settings.initial-setup";
   const state = {
     provider: null,
     importPath: null,
@@ -600,7 +655,7 @@ export function createSettingsInitialSetupScenario() {
     resources: [],
   };
   return Object.freeze({
-    id: "settings.initial-setup",
+    id,
     productOracle: "pass",
     manualGate: "not_required",
     databaseRequired: true,
@@ -617,12 +672,26 @@ export function createSettingsInitialSetupScenario() {
       };
     },
     async prepare({ context, sink, phase }) {
-      // "チーム環境を用意する" starts the Hub installed under Program Files, which the
-      // fixture cannot isolate. On such a PC this case would open the real Hub.
-      const installedHub = path.join(process.env.ProgramFiles ?? "C:\\Program Files", "moyAI", "Hub", "moyai-hub.exe");
-      if (await stat(installedHub).then(item => item.isFile(), () => false)) {
-        throw new DesktopE2eError("environment", "initial-setup-hub-installed",
-          "This case checks the guidance for a PC without Hub; run it on a PC where Hub is not installed", { installed_hub: installedHub });
+      if (checkMissingHub) {
+        // Hosting can open a real Hub, even when it is outside the test profile.
+        const programFiles = process.env.ProgramW6432 ?? process.env.ProgramFiles;
+        if (!programFiles || !path.isAbsolute(programFiles)) {
+          throw new DesktopE2eError("environment", "initial-setup-hub-unknown", "Cannot verify the Hub installation directory");
+        }
+        const locations = [path.join(programFiles, "moyAI", "Hub")];
+        const bin = path.dirname(context.binary);
+        if (path.basename(bin) === "bin" && path.basename(path.dirname(bin)) === "app") {
+          locations.push(path.resolve(bin, "../../hub/bin/moyai-hub.exe"));
+        }
+        for (const location of locations) {
+          try { await stat(location); }
+          catch (error) {
+            if (error.code === "ENOENT") continue;
+            throw new DesktopE2eError("environment", "initial-setup-hub-unknown", "Cannot rule out a local Hub", { location });
+          }
+          throw new DesktopE2eError("environment", "initial-setup-hub-installed",
+            "This case checks missing Hub guidance. Use a PC and Desktop package without Hub", { location });
+        }
       }
       state.provider = await startScriptedProvider({ expectedPrompt: "initial-setup-network-must-remain-unused" });
       await prepareDesktopFixture({
@@ -637,7 +706,7 @@ export function createSettingsInitialSetupScenario() {
       state.importPath = path.join(context.paths.workspace, "E2E_INITIAL_SETUP_IMPORT.toml");
       await writeFile(
         state.importPath,
-        initialSetupImportConfig(state.provider.baseUrl),
+        initialSetupImportConfig(state.provider.baseUrl, INITIAL_SETUP_SECRET_SENTINEL, explicitApprove),
         { encoding: "utf8", flag: "wx" },
       );
       await sink.record("initial-setup-zero-network-fixture", {
@@ -656,41 +725,43 @@ export function createSettingsInitialSetupScenario() {
       const interrupted = (await waitForStep(firstCdp, provider, context, "start")).value.surface;
       if (!initialSetupPurposeButtonsReady(interrupted)) {
         await captureScenarioScreenshot({ cdp: firstCdp, sink, name: "initial-setup-purpose-layout-failure", owner: OWNER });
-        throw new DesktopE2eError("product", "initial-purpose-label-layout", "The three purpose labels must fit their enabled buttons", { purposes: interrupted.wizard.purposes });
+        throw new DesktopE2eError("product", "initial-purpose-label-layout", "All four purpose labels must fit their enabled buttons", { purposes: interrupted.wizard.purposes });
       }
       const purposeInput = new WebviewInput(firstCdp, { probeId: "settings-initial-purpose" });
       try {
         await purposeInput.installProbe();
-        await captureScenarioScreenshot({ cdp: firstCdp, sink, name: "initial-setup-three-purposes", owner: OWNER });
-        const hostingClick = await trustedClick(purposeInput, {
-          selector: '[data-surface="initial-setup"] button[data-action="initial-setup-hosting"]',
-          identity: { tag: "BUTTON", action: "initial-setup-hosting" },
-        });
-        const hostingUnavailable = await waitForObservation({
-          label: "Missing bundled Hub gives ordinary visible guidance and keeps all entry actions usable", timeoutMs: 10_000, pollMs: 75,
-          sample: async () => ({
-            surface: await observeInitialSetupSurface(firstCdp),
-            notice: await firstCdp.evaluate(`(() => {
-              const e = document.querySelector('#initial-setup-recoverable-error');
-              return { visible:Boolean(e?.getClientRects().length && !e.hidden), text:e?.innerText ?? '', details_open:e?.querySelector('details')?.open === true,
-                purposes:[...document.querySelectorAll('[data-surface="initial-setup"] button[data-action="initial-setup-personal"], [data-surface="initial-setup"] button[data-action="initial-setup-team"], [data-surface="initial-setup"] button[data-action="initial-setup-hosting"]')].map(b => ({ action:b.dataset.action, enabled:!b.disabled })) };
-            })()`),
-          }),
-          accept: value => initialSetupHostingUnavailableReady(value),
-        });
-        await sink.record("initial-setup-hosting-unavailable", {
-          click: hostingClick,
-          notice: hostingUnavailable.value.notice,
-          intent: hostingUnavailable.value.surface.projection.startup.onboarding_intent,
-          responsive_after_failure: true,
-          scope: "Debug layout without bundled Hub. Successful packaged Hub launch is not exercised.",
-        }, { phase: "executing", owner: OWNER });
-        await captureScenarioScreenshot({ cdp: firstCdp, sink, name: "initial-setup-hosting-unavailable", owner: OWNER });
-        await trustedClick(purposeInput, {
-          selector: '#initial-setup-recoverable-error button[data-action="dismiss-ui-error"]',
-          identity: { tag: "BUTTON", action: "dismiss-ui-error" },
-        });
-        await waitForStep(firstCdp, provider, context, "start");
+        await captureScenarioScreenshot({ cdp: firstCdp, sink, name: "initial-setup-four-purposes", owner: OWNER });
+        if (checkMissingHub) {
+          const hostingClick = await trustedClick(purposeInput, {
+            selector: '[data-surface="initial-setup"] button[data-action="initial-setup-hosting"]',
+            identity: { tag: "BUTTON", action: "initial-setup-hosting" },
+          });
+          const hostingUnavailable = await waitForObservation({
+            label: "Missing Hub gives ordinary visible guidance and keeps all entry actions usable", timeoutMs: 10_000, pollMs: 75,
+            sample: async () => ({
+              surface: await observeInitialSetupSurface(firstCdp),
+              notice: await firstCdp.evaluate(`(() => {
+                const e = document.querySelector('#initial-setup-recoverable-error');
+                return { visible:Boolean(e?.getClientRects().length && !e.hidden), text:e?.innerText ?? '', details_open:e?.querySelector('details')?.open === true };
+              })()`),
+            }),
+            accept: value => initialSetupHostingUnavailableReady(value),
+          });
+          await sink.record("initial-setup-hosting-unavailable", {
+            click: hostingClick,
+            notice: hostingUnavailable.value.notice,
+            purposes: hostingUnavailable.value.surface.wizard.purposes,
+            intent: hostingUnavailable.value.surface.projection.startup.onboarding_intent,
+            responsive_after_failure: true,
+            scope: "No installed or bundled Hub. Successful Hub launch is not exercised.",
+          }, { phase: "executing", owner: OWNER });
+          await captureScenarioScreenshot({ cdp: firstCdp, sink, name: "initial-setup-hosting-unavailable", owner: OWNER });
+          await trustedClick(purposeInput, {
+            selector: '#initial-setup-recoverable-error button[data-action="dismiss-ui-error"]',
+            identity: { tag: "BUTTON", action: "dismiss-ui-error" },
+          });
+          await waitForStep(firstCdp, provider, context, "start");
+        }
         await trustedClick(purposeInput, {
           selector: '[data-surface="initial-setup"] button[data-action="initial-setup-personal"]',
           identity: { tag: "BUTTON", action: "initial-setup-personal" },
@@ -750,6 +821,12 @@ export function createSettingsInitialSetupScenario() {
         observations.push(initialStart);
 
         await trustedClick(input, OTHER_WAYS);
+        await waitForObservation({
+          label: "Other ways exposes the import button only after expansion",
+          timeoutMs: 10_000, pollMs: 75, retrySampleErrors: false,
+          sample: () => observeInitialSetupSurface(firstCdp),
+          accept: value => initialSetupImportChoiceReady(value, true) && errorFree(value),
+        });
         const nativeBefore = await snapshotOwnedTopLevelWindows(state.nativeOwner);
         const importCommandStart = (await commands.snapshot()).sequence;
         const importActivation = await trustedClick(input, IMPORT_CONFIG);
@@ -858,10 +935,15 @@ export function createSettingsInitialSetupScenario() {
           name: "initial-setup-finish-review",
           owner: OWNER,
         });
+        const importedValues = initialSetupImportedPublicOverrides(provider.baseUrl);
+        if (!approvePreviewMatches(finishSurface.wizard.approve_preview, importedValues, explicitApprove)) {
+          throw productFailure("initial-setup-approve-preview", "Approve preview must reflect the chosen file",
+            { fields: finishSurface.wizard.approve_preview.map(field => field.key) });
+        }
         const expectedCommand = expectedInitialSetupFinishCommand(
           finishSurface,
           INITIAL_SETUP_IMPORT_GENERATION,
-          initialSetupImportedPublicOverrides(provider.baseUrl),
+          importedValues,
         );
         const commandStart = (await commands.snapshot()).sequence;
         const finishActivation = await trustedClick(input, FINISH);
@@ -886,10 +968,10 @@ export function createSettingsInitialSetupScenario() {
         const configStat = await stat(context.paths.config_file);
         const persistedText = configBytes.toString("utf8");
         const finishedSurface = await observeInitialSetupSurface(firstCdp);
-        if (!initialSetupImportedApproveAbsent(finishedSurface.projection, persistedText)) {
+        if (!importedApproveMatches(finishedSurface.projection, persistedText, importedValues, explicitApprove)) {
           throw productFailure(
-            "initial-setup-imported-approve-materialized",
-            "Main-only import and Finish created an explicit Approve role",
+            "initial-setup-imported-approve-mismatch",
+            "Approve inheritance or independent settings changed at Finish",
             { approve_model_configured: finishedSurface.projection.approve_model_configured },
           );
         }
@@ -930,7 +1012,7 @@ export function createSettingsInitialSetupScenario() {
             size_bytes: configStat.size,
             sha256: crypto.createHash("sha256").update(configBytes).digest("hex"),
             imported_secret_preserved_once: persistedSecretCount === 1,
-            imported_approve_absent: true,
+            imported_approve_absent: !explicitApprove,
           },
           provider_docling_ledger: provider.requestLedger,
           screenshots: {
@@ -968,10 +1050,10 @@ export function createSettingsInitialSetupScenario() {
           (field) => field?.key === "model.extra_headers_json",
         );
         const reopenedConfigText = await readFile(context.paths.config_file, "utf8");
-        if (!initialSetupImportedApproveAbsent(restored.value.surface.projection, reopenedConfigText)) {
+        if (!importedApproveMatches(restored.value.surface.projection, reopenedConfigText, importedValues, explicitApprove)) {
           throw productFailure(
-            "initial-setup-restarted-approve-materialized",
-            "restart materialized the absent Approve role from the Main-only import",
+            "initial-setup-restarted-approve-mismatch",
+            "Approve inheritance or independent settings changed at restart",
             { approve_model_configured: restored.value.surface.projection.approve_model_configured },
           );
         }
@@ -990,7 +1072,7 @@ export function createSettingsInitialSetupScenario() {
           restart: restarted.restart,
           surface: restored.value.surface,
           stable_for_ms: INITIAL_SETUP_RESTART_STABILITY_MS,
-          imported_approve_absent: true,
+          imported_approve_absent: !explicitApprove,
           accepted_provider_docling_ledger: state.acceptedLedger,
           screenshot: restartScreenshot,
         }, { phase: "executing", owner: OWNER });

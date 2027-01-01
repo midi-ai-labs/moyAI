@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DesktopE2eError } from '../core/execution.mjs';
 import { waitForObservation } from '../core/deadline.mjs';
-import { WebviewInput, assertTrustedProbeSequence, assertTrustedTextInsertion } from '../drivers/webview_input.mjs';
+import { WebviewInput, pressTrustedKey as key, assertTrustedProbeSequence, assertTrustedTextInsertion } from '../drivers/webview_input.mjs';
 import { DesktopCommandProbe } from '../drivers/desktop_command_probe.mjs';
 import { prepareShellBaseline, acquireInteractiveShell, requestGracefulExit, quiesceShellBaseline } from './shell_baseline.mjs';
 import { captureScenarioScreenshot } from './observations.mjs';
@@ -79,13 +79,6 @@ async function wait(cdp,plan,label,accept){
   catch(error){if(error?.code==='observation-timeout'&&!error.evidence?.last_error)throw failure(label,error.evidence);throw error;}
 }
 async function click(input,locator){const start=(await input.snapshotProbe()).sequence;await input.click(locator);return assertTrustedProbeSequence(await input.snapshotProbe(start),{afterSequence:start,expected:trustedClickProbeEvents(locator)});}
-async function key(input,{key,modifier}){
-  const start=(await input.snapshotProbe()).sequence;
-  if(modifier)await input.keyDown(modifier);
-  try{await input.pressKey(key);}finally{if(modifier)await input.keyUp(modifier);}
-  const expected=[...(modifier?[{type:'keydown',key:modifier}]:[]),{type:'keydown',key},{type:'keyup',key},...(modifier?[{type:'keyup',key:modifier}]:[])];
-  return assertTrustedProbeSequence(await input.snapshotProbe(start),{afterSequence:start,expected});
-}
 async function enter(input,cdp,plan){
   await key(input,{key:'k',modifier:'Control'});
   const palette=MODAL_KEYBOARD_PLAN[1];

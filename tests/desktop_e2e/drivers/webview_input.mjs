@@ -556,6 +556,14 @@ function aggregateInputError(message, failures) {
   return error;
 }
 
+export async function pressTrustedKey(input,{key,modifier}){
+  const start=(await input.snapshotProbe()).sequence;
+  if(modifier)await input.keyDown(modifier);
+  try{await input.pressKey(key);}finally{if(modifier)await input.keyUp(modifier);}
+  const expected=[...(modifier?[{type:'keydown',key:modifier}]:[]),{type:'keydown',key},{type:'keyup',key},...(modifier?[{type:'keyup',key:modifier}]:[])];
+  return assertTrustedProbeSequence(await input.snapshotProbe(start),{afterSequence:start,expected});
+}
+
 export class WebviewInput {
   #cdp;
   #pressedKeys = new Map();

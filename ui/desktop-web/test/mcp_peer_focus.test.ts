@@ -1,134 +1,98 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ActionContext } from "../src/actions.ts";
-import { PostRenderFocusArbiter, type FocusTargetElement } from "../src/focus_arbiter.ts";
-import { checkMcpPeer, editMcpPeerField, mutateMcpPeer, refreshMcpPeers } from "../src/mcp_peer.ts";
-import { settingsActionFocusCandidates, settingsActionFocusStillTargets } from "../src/settings_surface.ts";
-import type { DesktopWebState } from "../src/types.ts";
-import { createUiLocalState } from "../src/ui_state.ts";
+import { actionById, dispatchAction } from "../src/actions.ts";
+import { renderMcpHistoryOverlay } from "../src/mcp_history_render.ts";
+import { invalidateMcpHistory, mcpHistoryPresentation, type McpHistoryUiState } from "../src/mcp_history_state.ts";
+import { historyRow, withHistory } from "./mcp_history_fixture.ts";
 
-type PeerOperation = "add" | "remove" | "refresh" | "check";
+const payload = { index: -1, value: "" };
+const render = (state: McpHistoryUiState) => renderMcpHistoryOverlay(mcpHistoryPresentation(state), true);
 
-async function withPeerFocus(run: (fixture: {
-  context: ActionContext;
-  operate: (operation: PeerOperation) => Promise<void>;
-  settle: (value: unknown, rejected?: boolean) => void;
-  activeName: () => string;
-  moveToOtherEditor: () => void;
-}) => Promise<void>): Promise<void> {
-  const uiState = createUiLocalState();
-  let view = { overlay: "config", confirmation_visible: false,
-    config_target: { workspacePath: "C:/workspace", sessionId: "session-a", configGeneration: "7" },
-  } as DesktopWebState;
-  let settle!: (value: unknown, rejected?: boolean) => void;
-  const response = new Promise((resolve, reject) => { settle = (value, rejected) => rejected ? reject(value) : resolve(value); });
-  const token = { value: "private-bearer" };
-  type Target = FocusTargetElement & { name: string; disabled: boolean };
-  let active: Target;
-  const target = (name: string): Target => ({ name, isConnected: true, disabled: false, focus() { active = this as Target; } });
-  const body = target("body"), refresh = target("refresh"), initiatingButton = target("initiator"), close = target("close"), otherEditor = target("other-editor");
-  active = initiatingButton;
-  let callback: (() => void) | null = null;
-  let commit = 0;
-  const arbiter = new PostRenderFocusArbiter({ schedule(next: () => void) { callback = next; return 1; }, cancel() { callback = null; } }, {
-    currentRenderCommit: () => commit, currentInteractionEpoch: () => 0n, interactionActive: () => false,
-    activeElement: () => active, bodyElement: () => body, documentElement: () => null,
-  });
-  const render = () => {
-    ++commit;
-    refresh.disabled = initiatingButton.disabled = uiState.mcpPeers.pending !== null;
-    // The native before-run established the browser's disabled-button blur to BODY.
-    if (active.disabled) active = body;
-    const continuation = uiState.settingsActionFocusContinuation;
-    uiState.settingsActionFocusContinuation = null;
-    if (!continuation) return;
-    assert.equal(uiState.mcpPeers.pending, null, "focus continuation must settle after controls become available");
-    arbiter.schedule({ renderCommit: commit, interactionEpoch: 0n, intents: [{
-      source: "settings-action", priority: "explicit-transfer", claim: { kind: "unowned" },
-      candidates: settingsActionFocusCandidates(continuation, selector => (selector === '[data-action="mcp-peer-refresh"]' ? refresh : close) as unknown as HTMLElement),
-      isCurrent: () => settingsActionFocusStillTargets(continuation, view),
-    }] });
-    const scheduled = callback;
-    callback = null;
-    scheduled?.();
-  };
-  const context = { uiState, getViewState: () => view, rerender: render,
-    acceptProjection: (next: DesktopWebState) => { view = next; render(); }, recoverCommandConflict: () => false,
-  } as unknown as ActionContext;
-  editMcpPeerField(uiState.mcpPeers, "id", "WinB");
-  editMcpPeerField(uiState.mcpPeers, "base_url", "http://127.0.0.1:7332/mcp");
-  const previous = new Map(["window", "document"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: () => response } } });
-  Object.defineProperty(globalThis, "document", { configurable: true, value: { querySelector: (selector: string) => selector === "#mcp-peer-token" ? token : null } });
-  try {
-    await run({ context, settle, activeName: () => active.name, moveToOtherEditor: () => { active = otherEditor; },
-      operate: operation => {
-        if (operation === "check" || operation === "remove") uiState.mcpPeers.rows = [{ id: "WinB", base_url: uiState.mcpPeers.baseUrl, enabled: true, credential_configured: true, certificate_sha256: null }];
-        if (operation === "refresh") return refreshMcpPeers(context);
-        if (operation === "check") return checkMcpPeer(context, "WinB");
-        return mutateMcpPeer(context, operation === "remove" ? "WinB" : undefined);
-      },
-    });
-  } finally {
-    arbiter.cancel();
-    for (const [key, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
-  }
+function selectTask(local: McpHistoryUiState) {
+  const row = historyRow();
+  local.rows = [row];
+  local.selectedId = row.id;
+  return row;
 }
 
-test("failed peer add/remove restore dialog keyboard ownership after busy controls reenable", async () => {
-  for (const operation of ["add", "remove"] as const) for (const rejected of [false, true]) {
-    await withPeerFocus(async ({ context, operate, settle, activeName }) => {
-      const pending = operate(operation);
-      assert.equal(activeName(), "body");
-      settle(rejected ? new Error("validation failure") : [context.getViewState(), false], rejected);
-      await pending;
-      assert.notEqual(context.uiState.mcpPeers.error, "");
-      assert.equal(activeName(), "refresh", `${operation}/${rejected}: keyboard traversal must resume inside Settings`);
-    });
-  }
-});
-
-test("peer refresh and check restore keyboard ownership on success and failure", async () => {
-  for (const operation of ["refresh", "check"] as const) for (const rejected of [false, true]) {
-    await withPeerFocus(async ({ operate, settle, activeName }) => {
-      const pending = operate(operation);
-      assert.equal(activeName(), "body");
-      settle(rejected ? new Error("connection failure") : operation === "refresh" ? { rows: [] } : { id: "WinB", tools: [{ name: "delegate_task" }] }, rejected);
-      await pending;
-      assert.equal(activeName(), "refresh", `${operation}/${rejected}`);
-    });
-  }
-});
-
-test("peer settlement does not steal an independently focused Settings editor", async () => {
-  for (const operation of ["add", "remove", "refresh", "check"] as const) {
-    await withPeerFocus(async ({ operate, settle, activeName, moveToOtherEditor }) => {
-      const pending = operate(operation);
-      moveToOtherEditor();
-      settle(new Error("ordinary failure"), true);
-      await pending;
-      assert.equal(activeName(), "other-editor", operation);
-    });
-  }
-});
-
-test("peer settlement cannot restore focus after a serial, config target or surface change", async () => {
-  for (const operation of ["add", "remove", "refresh", "check"] as const) for (const change of ["serial", "target", "surface"] as const) {
-    await withPeerFocus(async ({ context, operate, settle, activeName }) => {
-      const pending = operate(operation);
-      if (change === "serial") ++context.uiState.mcpPeers.serial;
-      else {
-        const next = { ...context.getViewState() } as DesktopWebState;
-        if (change === "target") next.config_target = { ...next.config_target, configGeneration: "8" };
-        else next.overlay = "none";
-        context.acceptProjection(next);
+test("the current dialog offers history in both directions without the retired peer editor", async () => {
+  await withHistory(async (_name, args) => ({ rows: [], anchor: null, next_offset: null, direction: args.direction }),
+    async ({ context, local, calls }) => {
+      for (const value of ["execution", "instruction"]) {
+        await dispatchAction("mcp-history-direction", context, { ...payload, value });
+        const html = render(local);
+        const selected = [...html.matchAll(/<button[^>]*data-action="mcp-history-direction"[^>]*aria-pressed="true"[^>]*>/g)];
+        assert.equal(selected.length, 1);
+        assert.ok(selected[0][0].includes('data-value="' + value + '"'));
+        assert.doesNotMatch(selected[0][0], /\bdisabled\b/);
+        assert.doesNotMatch(html, /mcp-peer-|data-mcp-peer-field|type="password"/);
+        assert.equal(context.uiState.settingsActionFocusContinuation, null);
       }
-      settle(new Error("late failure"), true);
+      assert.deepEqual(calls.map(call => call.name), ["mcp_history_list", "mcp_history_list"]);
+    });
+});
+
+test("history controls match the enabled commands while the selected operation is pending and after failure", async () => {
+  for (const kind of ["stop", "export"] as const) {
+    let reject!: (error: Error) => void;
+    const response = new Promise<never>((_resolve, fail) => { reject = fail; });
+    await withHistory(async () => response, async ({ context, local, calls }) => {
+      selectTask(local);
+      function enabled(name: string) {
+        const html = render(local);
+        const button = [...html.matchAll(/<button\b[^>]*>/g)].find(([tag]) => tag.includes('data-action="' + name + '"'))?.[0];
+        assert.ok(button);
+        const available = !/\bdisabled\b/.test(button);
+        assert.equal(actionById(name)?.enabled(context.getRenderModel()!, payload), available);
+        return available;
+      }
+      const pending = dispatchAction("mcp-history-" + kind, context, payload);
+      assert.equal(enabled("mcp-history-stop"), false);
+      assert.equal(enabled("mcp-history-export"), false);
+      assert.equal(enabled("mcp-history-refresh"), kind === "export");
+      await dispatchAction("mcp-history-" + kind, context, payload);
+      assert.equal(calls.length, 1);
+      reject(new Error("connection lost"));
       await pending;
-      assert.equal(activeName(), "body", `${operation}/${change}`);
+      assert.ok(local.detailError);
+      assert.ok(render(local).includes(local.detailError));
+      assert.ok(enabled("mcp-history-stop") && enabled("mcp-history-export") && enabled("mcp-history-refresh"));
+      assert.equal(context.uiState.settingsActionFocusContinuation, null);
+    });
+  }
+});
+
+test("a late receipt for a different history direction or task cannot change the selected task", async () => {
+  for (const mismatch of [{ direction: "execution" as const }, { id: "other" }]) {
+    await withHistory(async () => ({ row: historyRow({ ...mismatch, can_stop: false }), markdown: "wrong task", truncated: false }),
+      async ({ context, local }) => {
+        const row = selectTask(local);
+        await dispatchAction("mcp-history-stop", context, payload);
+        assert.equal(local.rows[0], row);
+        assert.equal(local.detail, null);
+        assert.equal(local.notice, "");
+        assert.doesNotMatch(render(local), /wrong task/);
+      });
+  }
+});
+
+test("a late operation cannot take focus or add messages after leaving and reopening history", async () => {
+  for (const kind of ["stop", "export"] as const) {
+    let resolve!: (value: unknown) => void;
+    const response = new Promise(done => { resolve = done; });
+    await withHistory(async () => response, async ({ context, local, view }) => {
+      const row = selectTask(local);
+      const pending = dispatchAction("mcp-history-" + kind, context, payload);
+      view.overlay = "none";
+      invalidateMcpHistory(local);
+      view.overlay = "mcp_history";
+      resolve(kind === "stop" ? { row: { ...row, can_stop: false }, markdown: "stale", truncated: false }
+        : { path: "C:/stale.md" });
+      await pending;
+      assert.equal(local.rows[0], row);
+      assert.equal(local.detail, null);
+      assert.equal(local.notice, "");
+      assert.doesNotMatch(render(local), /stale/);
       assert.equal(context.uiState.settingsActionFocusContinuation, null);
     });
   }

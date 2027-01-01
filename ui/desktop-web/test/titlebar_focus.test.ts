@@ -3,7 +3,7 @@ import test from "node:test";
 import { focusOverlayPrimary } from "../src/events.ts";
 import { PostRenderFocusArbiter, type PostRenderFocusIntent } from "../src/focus_arbiter.ts";
 import { createUiLocalState } from "../src/ui_state.ts";
-import type { DesktopViewState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 test("View popup rerenders restore the range owner before considering their entry control", () => {
   class ElementFixture {
@@ -37,7 +37,7 @@ test("View popup rerenders restore the range owner before considering their entr
     HTMLInputElement: InputFixture, HTMLTextAreaElement: InputFixture };
   const originals = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const ui = createUiLocalState();
-  const state = { overlay: "view_menu", confirmation_visible: false } as DesktopViewState;
+  const state = desktopState({ overlay: "view_menu", confirmation_visible: false });
   let scheduled: (() => void) | null = null;
   const arbiter = new PostRenderFocusArbiter({
     schedule(callback: () => void) { scheduled = callback; return 1; },

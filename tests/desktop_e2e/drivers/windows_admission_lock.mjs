@@ -44,7 +44,8 @@ export async function acquireDesktopAdmission({ timeoutMs = 10_000 } = {}) {
       }),
     ]);
   } catch (error) {
-    child.kill();
+    child.stdin.end();
+    await waitForExit(child, 5_000);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -53,12 +54,13 @@ export async function acquireDesktopAdmission({ timeoutMs = 10_000 } = {}) {
   let identity;
   try { identity = JSON.parse(first); }
   catch (error) {
-    child.kill();
+    child.stdin.end();
+    await waitForExit(child, 5_000);
     throw new Error(`Desktop E2E admission helper returned malformed identity: ${error.message}`);
   }
   if (identity?.acquired !== true) {
     child.stdin.end();
-    await waitForExit(child, 5_000).catch(() => child.kill());
+    await waitForExit(child, 5_000);
     const error = new Error("another Desktop E2E execution owns the machine admission mutex");
     error.code = "desktop-e2e-admission-busy";
     error.evidence = identity;

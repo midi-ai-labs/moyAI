@@ -59,6 +59,193 @@ fn reviews(run: &ScriptedRun) -> usize {
 }
 
 #[tokio::test]
+async fn plan_changes_and_review_cover_the_same_work_with_and_without_verification() {
+    use crate::protocol::{PlanStepStatus::*, TurnItemPayload};
+
+    // The source changes the second step. Persist each accepted plan with its
+    // own call ID, and review only the files touched by this request.
+    let mut inputs = Vec::new();
+    for enabled in [false, true] {
+        let plan = |id: &str, first, second, check: &str| {
+            call(
+                id,
+                "update_plan",
+                json!({"plan":[
+                    {"step":"案内から期限を確認する","status":first},
+                    {"step":check,"status":second},
+                ]}),
+            )
+        };
+        let inspect = "掲示を作り、期限を案内と照合する";
+        let compare = "掲示の期限が正午であることを読み返して確かめる";
+        let mut steps = vec![
+            plan("start", InProgress, Pending, inspect),
+            read("source", "guide.md"),
+            plan("adjust", Completed, InProgress, compare),
+            write("notice.md"),
+            read("inspect", "./notice.md"),
+            plan("finish", Completed, Completed, compare),
+            reply(REPORT),
+        ];
+        let before = steps.len() - 1;
+        if enabled {
+            steps.extend([
+                scope(json!(["./guide.md", "./notice.md"]), json!([])),
+                batch(json!([])),
+            ]);
+        }
+        let review = steps.len();
+        steps.extend([
+            read("reopen", "./guide.md"),
+            read("result", "notice.md"),
+            reply("正午です。"),
+        ]);
+        let run = exercise_files(REQUEST_TEXT, enabled, SOURCES, steps).await;
+        assert_eq!(
+            run.summary.as_ref().unwrap().status(),
+            SessionStatus::Completed
+        );
+        assert_eq!(run.summary.as_ref().unwrap().change_count(), 1);
+        assert_eq!(reviews(&run), 1);
+        assert_eq!(ledger(&run).len(), usize::from(enabled));
+        assert_eq!(
+            std::fs::read_to_string(run.root.join("notice.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "受付は正午までです。\n"
+        );
+        assert!(
+            run.requests[..review]
+                .iter()
+                .all(|r| review_input(r).is_none())
+        );
+        let input = assert_review_message(&run.requests[before], &run.requests[review]);
+        assert_eq!(
+            input["読み取った資料（作業フォルダー基準）"]["パス"],
+            json!(["guide.md"])
+        );
+        assert_eq!(
+            input["変更したファイル（移動前・削除を含む）"]["パス"],
+            json!(["notice.md"])
+        );
+        for request in &run.requests[review..] {
+            assert_eq!(review_input(request).as_ref(), Some(&input));
+        }
+        inputs.push(input);
+
+        let store = run.store.protocol_event_store();
+        let calls: Vec<_> = store
+            .list_history_items_for_session(run.session_id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|item| match item.payload {
+                HistoryItemPayload::ToolCall {
+                    call_id, tool_name, ..
+                } if tool_name == "update_plan" => Some(call_id),
+                _ => None,
+            })
+            .collect();
+        let plans: Vec<_> = store
+            .list_turn_items_for_session(run.session_id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|item| match item.payload {
+                TurnItemPayload::Plan { call_id, plan, .. } => Some((call_id, plan)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(plans.len(), 3);
+        for ((id, plan), (call, (first, second, check))) in
+            plans.iter().zip(calls.into_iter().zip([
+                (InProgress, Pending, inspect),
+                (Completed, InProgress, compare),
+                (Completed, Completed, compare),
+            ]))
+        {
+            assert_eq!(*id, Some(call));
+            assert_eq!(plan.len(), 2);
+            assert_eq!((plan[0].status, plan[1].status), (first, second));
+            assert_eq!(plan[1].step, check);
+        }
+    }
+    assert_eq!(inputs[0], inputs[1]);
+}
+
+#[tokio::test]
+async fn the_next_request_in_the_same_session_gets_its_own_review_and_only_its_own_sources() {
+    let mut first = work();
+    first.push(reply("初回を確認しました。"));
+    let before = exercise_files(
+        REQUEST_TEXT,
+        false,
+        &[SOURCES[0], ("new.md", "受付は午前中です。")],
+        first,
+    )
+    .await;
+    let request = "新しい案内で別の掲示を作ってください。";
+    let after = exercise_turn(
+        request,
+        false,
+        &[],
+        vec![
+            read("new", "new.md"),
+            read("same", "./new.md"),
+            write("second.md"),
+            reply(REPORT),
+            reply("次の掲示も確認しました。"),
+        ],
+        Some(&before),
+    )
+    .await;
+    assert_eq!(before.session_id, after.session_id);
+    assert_eq!((reviews(&before), reviews(&after)), (1, 1));
+    let input = review_input(after.requests.last().unwrap()).unwrap();
+    assert_eq!(input["元の依頼"], request);
+    assert_eq!(
+        input["読み取った資料（作業フォルダー基準）"],
+        json!({"パス":["new.md"],"省略件数":0})
+    );
+    assert_eq!(
+        input["変更したファイル（移動前・削除を含む）"],
+        json!({"パス":["second.md"],"省略件数":0})
+    );
+}
+
+#[tokio::test]
+async fn a_long_request_and_many_sources_keep_whole_paths_and_the_end_of_the_request() {
+    let paths: Vec<_> = (0..14)
+        .map(|i| format!("{i:02}-{}.md", "資料".repeat(29)))
+        .collect();
+    let files: Vec<_> = paths
+        .iter()
+        .map(|p| (p.as_str(), "受付は正午までです。"))
+        .collect();
+    let request = format!("はじめに{}最後の条件", "この案内を読みます。".repeat(800));
+    let mut steps: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| read(&format!("read-{i}"), p))
+        .collect();
+    steps.extend([write("notice.md"), reply(REPORT), reply("確認しました。")]);
+    let run = exercise_files(&request, false, &files, steps).await;
+    assert_eq!(reviews(&run), 1);
+    let input = review_input(run.requests.last().unwrap()).unwrap();
+    let excerpt = input["元の依頼"].as_str().unwrap();
+    assert!(excerpt.starts_with("はじめに") && excerpt.ends_with("最後の条件"));
+    assert!(excerpt.len() < request.len());
+    let sources = &input["読み取った資料（作業フォルダー基準）"];
+    let visible = sources["パス"].as_array().unwrap();
+    assert!(!visible.is_empty() && visible.len() < paths.len());
+    assert_eq!(visible, &paths[..visible.len()]);
+    assert_eq!(sources["省略件数"], paths.len() - visible.len());
+    assert_eq!(
+        input["変更したファイル（移動前・削除を含む）"],
+        json!({"パス":["notice.md"],"省略件数":0})
+    );
+}
+
+#[tokio::test]
 async fn reopens_an_unchanged_source_once_and_keeps_both_answers() {
     let mut steps = work();
     steps.extend([

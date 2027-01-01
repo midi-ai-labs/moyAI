@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { waitForObservation, ManualObservationBudget, normalizeManualObservationTimeout } from "../core/deadline.mjs";
-import { canonicalU64, canonicalUlid, canonicalWorkspace } from "../core/canonical_identity.mjs";
+import { canonicalOptionalUlid, canonicalU64, canonicalUlid, canonicalWorkspace } from "../core/canonical_identity.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
 import { WebviewInput, assertTrustedProbeSequence, assertTrustedTextInsertion } from "./webview_input.mjs";
 import { DesktopCommandProbe } from "./desktop_command_probe.mjs";
@@ -48,7 +48,7 @@ export function normalizeManualLiveProviderBaseUrl(value) {
 export function normalizeManualLiveOptions(raw) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new TypeError("manual scenario requires explicit options");
   const allowed = new Set(["provider_base_url", "model", "api_key_env", "python_executable", "approval_mode",
-    "side_model", "side_api_key_env", "approve_model", "approve_api_key_env", "access_mode", "observation_timeout_ms", "context_window"]);
+    "side_model", "side_api_key_env", "approve_model", "approve_api_key_env", "access_mode", "formal_verification", "observation_timeout_ms", "context_window"]);
   if (Object.keys(raw).some(key => !allowed.has(key))) throw new TypeError("unknown manual scenario option");
   const providerBaseUrl = normalizeManualLiveProviderBaseUrl(raw.provider_base_url);
   if (typeof raw.model !== "string" || !raw.model || raw.model !== raw.model.trim()
@@ -71,15 +71,17 @@ export function normalizeManualLiveOptions(raw) {
     || raw.python_executable.includes("\0")) throw new TypeError("manual scenario requires an absolute python_executable");
   const approvalMode = raw.approval_mode ?? "stop";
   if (!["stop", "operator"].includes(approvalMode)) throw new TypeError("approval_mode must be stop or operator");
-  const accessMode = raw.access_mode === undefined ? "default" : raw.access_mode;
-  if (!["default", "auto_review", "full_access"].includes(accessMode)) throw new TypeError("access_mode must be default, auto_review, or full_access");
+  const accessMode = raw.access_mode === undefined ? "auto_review" : raw.access_mode;
+  if (!accessLabels.has(accessMode)) throw new TypeError("access_mode must be auto_review or full_access");
+  const formalVerification = raw.formal_verification === undefined ? false : raw.formal_verification;
+  if (typeof formalVerification !== "boolean") throw new TypeError("formal_verification must be boolean");
   const contextWindow = raw.context_window;
   if (contextWindow !== undefined && (!Number.isInteger(contextWindow) || contextWindow < 1 || contextWindow > 4_294_967_295)) {
     throw new TypeError("context_window must be a positive u32 number");
   }
   const observationTimeoutMs = normalizeManualObservationTimeout(raw.observation_timeout_ms);
   return Object.freeze({ providerBaseUrl, model: raw.model, apiKeyEnv,
-    pythonExecutable: raw.python_executable, approvalMode, accessMode, ...roles,
+    pythonExecutable: raw.python_executable, approvalMode, accessMode, formalVerification, ...roles,
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(observationTimeoutMs === undefined ? {} : { observationTimeoutMs }) });
 }
@@ -88,11 +90,11 @@ export function manualLiveFixtureConfig(options) {
   const roles = ["side", "approve"].filter(role => options[`${role}Model`] !== undefined).map(role =>
     `[${role === "side" ? "side_chat" : role}]\nbase_url = ${JSON.stringify(options.providerBaseUrl)}\nmodel = ${JSON.stringify(options[`${role}Model`])}\nprovider_profile = "openai_compatible"\napi_key_env = ${JSON.stringify(options[`${role}ApiKeyEnv`])}\n\n`).join("");
   const mainKey = options.apiKeyEnv ? `api_key_env = ${JSON.stringify(options.apiKeyEnv)}\n` : "";
-  return `[model]\nbase_url = ${JSON.stringify(options.providerBaseUrl)}\nmodel = ${JSON.stringify(options.model)}\nprovider_profile = "openai_compatible"\n${mainKey}context_window = ${options.contextWindow ?? 131072}\n\n${roles}[permissions]\naccess_mode = ${JSON.stringify(options.accessMode ?? "default")}\n\n[multi_agent]\nenabled = false\n\n[docling]\nenabled = false\n\n[mcp]\nenabled = false\n`;
+  return `[model]\nbase_url = ${JSON.stringify(options.providerBaseUrl)}\nmodel = ${JSON.stringify(options.model)}\nprovider_profile = "openai_compatible"\n${mainKey}context_window = ${options.contextWindow ?? 131072}\n\n${roles}[permissions]\naccess_mode = ${JSON.stringify(options.accessMode ?? "auto_review")}\n\n[multi_agent]\nenabled = false\n\n[docling]\nenabled = false\n\n[mcp]\nenabled = false\n`;
 }
 
 function manualLiveConfiguredFields(options) {
-  const fields = [["permissions.access_mode", options.accessMode ?? "default"]];
+  const fields = [["permissions.access_mode", options.accessMode ?? "auto_review"]];
   if (options.contextWindow !== undefined) fields.push(["model.context_window", String(options.contextWindow)]);
   for (const [role, model, key] of [["model", options.model, options.apiKeyEnv],
     ["side_chat", options.sideModel, options.sideApiKeyEnv], ["approve", options.approveModel, options.approveApiKeyEnv]]) {
@@ -111,6 +113,17 @@ export function manualLiveConfigurationFailures(projection, options) {
   });
 }
 
+// A matching session alone cannot prove that the draft belongs to this completed run.
+export function manualCompletedOwnerMatches(p) {
+  const run = p?.run_target, draft = p?.draft_target;
+  return canonicalWorkspace(p?.workspace_path) && run?.workspacePath === p.workspace_path
+    && draft?.workspacePath === p.workspace_path && canonicalU64(draft.ownerGeneration)
+    && canonicalUlid(run.sessionId) && run.sessionId === draft.sessionId
+    && typeof run.runtimeOwnerToken === "string" && run.runtimeOwnerToken.trim().length > 0
+    && run.permissionConfirmationId === null && run.expectedState?.kind === "idle"
+    && canonicalUlid(run.expectedState.latestTurnId) && canonicalU64(run.expectedState.admissionRevision);
+}
+
 function manualLiveProjectionTerminalDecision(surface) {
   const p = surface?.projection;
   if (p?.confirmation_visible === true) return "approval";
@@ -119,9 +132,7 @@ function manualLiveProjectionTerminalDecision(surface) {
     || p.async_polling_required !== false || !Array.isArray(p.pending_async_operations) || p.pending_async_operations.length !== 0) return "pending";
   if (["failed", "cancelled", "interrupted"].includes(p.run_status_key)) return "failed";
   if (p.run_status_key !== "completed") return "pending";
-  return p.run_target?.expectedState?.kind === "idle"
-    && canonicalUlid(p.run_target.sessionId) && canonicalUlid(p.run_target.expectedState.latestTurnId)
-    && p.run_target.sessionId === p.draft_target?.sessionId && p.task_activity_state === "idle"
+  return manualCompletedOwnerMatches(p) && p.task_activity_state === "idle"
     && p.composer_submit_mode === "new_request" && p.can_submit === true ? "completed" : "pending";
 }
 
@@ -206,7 +217,13 @@ export function manualLivePermissionLocator(request, decision) {
   const remote = Boolean(request.request?.remote);
   const action = decision === "approve" ? "approve-permission" : decision === "deny"
     ? remote ? "deny-permission" : "abort-permission" : remote ? "abort-permission" : "cancel-run";
-  const focusAction = action === "cancel-run" ? "stop" : action.split("-")[0];
+  if (!remote) {
+    const control = `button[data-action="${action}"]`;
+    const selector = decision === "stop" ? `section.run-strip ${control}.run-stop-button[aria-label="メインチャットを停止"]`
+      : `.permission-card[data-permission-id="${request.confirmation_id}"] .decision-actions ${control}`;
+    return { selector, identity: { tag: "BUTTON", action } };
+  }
+  const focusAction = action.split("-")[0];
   return { selector: `.permission-confirmation[data-permission-id="${request.confirmation_id}"] button[data-action="${action}"][data-permission-action]`,
     identity: { tag: "BUTTON", action, focusKey: `permission:${request.confirmation_id}:${focusAction}` } };
 }
@@ -224,6 +241,65 @@ export async function manualLiveClick(input, locator, sink, action, { owner = "s
   const result = { action, target, events };
   await sink.record(`${stem}-trusted-action`, result, { phase: "executing", owner });
   return result;
+}
+
+const accessLabels = new Map([["auto_review", "代理で承認"], ["full_access", "フルアクセス"]]);
+
+async function observeManualModes(driver) {
+  return driver.evaluate(`(async () => {
+    const state = await window.__TAURI_INTERNALS__.invoke("desktop_state");
+    const visible = selector => {
+      const buttons = [...document.querySelectorAll(selector)].filter(el => el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+      return buttons.length === 1 ? buttons[0] : null;
+    };
+    const access = visible('button[data-session-settings-trigger="access"], button[data-action="toggle-access"]');
+    const verification = visible('button[data-action="formal-verification"]');
+    const dialog = document.querySelector('[data-modal="formal-verification"]');
+    return { access: state.access_label, label: access?.innerText.trim(), mode: state.formal_verification,
+      checked: verification?.getAttribute("aria-checked"), target: state.draft_target,
+      dialog: !!dialog, canEnable: !!dialog?.querySelector('button[data-action="enable-verification"]:enabled') };
+  })()`);
+}
+
+export function manualModesMatch(actual, { accessMode = "auto_review", formalVerification = false }) {
+  return canonicalWorkspace(actual?.target?.workspacePath) && canonicalU64(actual.target.ownerGeneration)
+    && canonicalOptionalUlid(actual.target.sessionId)
+    && accessLabels.has(accessMode) && actual.access === accessMode && actual.label === accessLabels.get(accessMode)
+    && actual.mode === formalVerification && actual.checked === String(formalVerification) && actual.dialog === false;
+}
+
+export async function requireScriptedModes(driver, formalVerification = false) {
+  const current = await observeManualModes(driver);
+  if (!manualModesMatch(current, { formalVerification })) {
+    throw new DesktopE2eError("product", "scripted-modes-mismatch", "Unexpected effective or visible modes before Send", current);
+  }
+}
+
+// Verification locks on activation. Never change an existing conversation to satisfy a fixture.
+export async function prepareManualModes({ driver, input, sink, options, owner, stem }) {
+  const initial = await observeManualModes(driver);
+  const sameTarget = value => value.target?.workspacePath === initial.target.workspacePath
+    && value.target.ownerGeneration === initial.target.ownerGeneration && value.target.sessionId === initial.target.sessionId;
+  if (options.formalVerification && initial.mode === false && initial.target?.sessionId === null
+      && manualModesMatch(initial, { ...options, formalVerification: false })) {
+    const click = action => manualLiveClick(input, { selector: `button[data-action="${action}"]`,
+      identity: { tag: "BUTTON", action } }, sink, action, { owner, stem });
+    await click("formal-verification");
+    await waitForObservation({ label: "Verification confirmation", timeoutMs: 7000, retrySampleErrors: false,
+      sample: () => observeManualModes(driver), accept: value => sameTarget(value) && value.canEnable && value.mode === false });
+    await click("enable-verification");
+    await waitForObservation({ label: "Verification enabled", timeoutMs: 7000, retrySampleErrors: false,
+      sample: () => observeManualModes(driver), accept: value => sameTarget(value) && manualModesMatch(value, options) });
+  } else if (!manualModesMatch(initial, options)) {
+    throw failure("manual-mode-mismatch", "Approval or verification differs from the requested mode", initial);
+  }
+  return async () => {
+    const actual = await observeManualModes(driver);
+    await sink.record(`${stem}-before-send-modes`, actual, { phase: "executing", owner });
+    if (!sameTarget(actual) || !manualModesMatch(actual, options)) {
+      throw failure("manual-mode-changed", "Target or mode changed before Send", actual);
+    }
+  };
 }
 
 export async function manualLiveGeneratedFiles(context, sink, evidenceStem = "case1/generated", capturePaths = ["calculator.py", "test_calculator.py"]) {
@@ -420,11 +496,13 @@ export class ManualLiveSession {
         sample: () => observeRunNextTurnSurface(cdp), accept: value => settledComposer(value)
           && value.projection.run_target.sessionId === this.lastTerminal.run_target.sessionId });
     }
+    const checkModes = await prepareManualModes({ driver: cdp, input: state.input, sink, options, owner: OWNER, stem: prefix });
         await click(state.input, PROMPT, sink, "focus-canonical-prompt");
         const before = await state.input.snapshotProbe();
         await state.input.insertText(PROMPT, state.prompt);
         const typing = assertTrustedTextInsertion(await state.input.snapshotProbe(before.sequence), { afterSequence: before.sequence, identity: PROMPT.identity, text: state.prompt });
         await waitForObservation({ label: `${prefix} prompt ready`, timeoutMs: this.observationBudget.assertRemaining(`${prefix} prompt ready`, 10_000), retrySampleErrors: false, sample: () => observeProviderTurnSurface(cdp), accept: value => value.prompt?.value === state.prompt && value.send?.enabled === true });
+        await checkModes();
         this.observationBudget.assertRemaining(`${prefix} Send`);
         const send = await click(state.input, SEND, sink, "send-canonical-prompt");
         await captureScenarioScreenshot({ cdp, sink, name: `${prefix}-request-sent`, owner: OWNER });

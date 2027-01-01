@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderSharedWorkOnboarding, SAMPLE_PROMPT } from "../src/shared_work_onboarding.ts";
 import { sharedWorkActionEnabled } from "../src/shared_work_state.ts";
-import { sharedWorkAction } from "../src/shared_work_actions.ts";
-import { sharedUiFixture, sharedProjection } from "./shared_work_fixture.ts";
-import type { ActionContext } from "../src/actions.ts";
+import { dispatchShared, sharedContext, sharedUiFixture, sharedProjection } from "./shared_work_fixture.ts";
 
 test("controller onboarding needs device approval and project assignment without another login", () => {
   const local = sharedUiFixture();
@@ -34,16 +32,16 @@ test("reader is ready to observe without submitting a test job; sample never ove
 test("sample preparation uploads through the selected project but never submits automatically", async () => {
   const local = sharedUiFixture(), calls: unknown[] = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: unknown) => {
     calls.push(args);
     return sharedProjection({ revision: "2", inputs: [{ id: "sample", project_id: "project-a", job_id: null, kind: "input", name: "moyai-sample-numbers.csv", sha256: "a".repeat(64), byte_length: 15, created_at_ms: 1, version: 1, base_sha256: null, purged_at_ms: null }] });
   } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
-    await sharedWorkAction(context, "prepare_sample");
+    await dispatchShared(context, "prepare-sample");
     assert.deepEqual(calls, [{ expectedGeneration: "1", request: { kind: "prepare_sample", project_id: "project-a" } }]);
     assert.equal(local.prompt, SAMPLE_PROMPT);
-    await sharedWorkAction(context, "prepare_sample");
+    await dispatchShared(context, "prepare-sample");
     assert.equal(calls.length, 1);
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });

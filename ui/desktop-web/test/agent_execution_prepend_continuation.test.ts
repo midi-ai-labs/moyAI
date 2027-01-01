@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 import {
   agentExecutionPrependFocusCandidates,
@@ -63,7 +64,7 @@ function projection(): AgentExecutionProjection {
 }
 
 function state(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
-  return {
+  return desktopState({
     workspace_path: target.workspacePath,
     draft_target: {
       workspacePath: target.workspacePath,
@@ -73,7 +74,7 @@ function state(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
     agent_activity_rows: [row()],
     agent_tree_active: false,
     ...overrides,
-  } as DesktopViewState;
+  }, target.rootSessionId);
 }
 
 function entry(

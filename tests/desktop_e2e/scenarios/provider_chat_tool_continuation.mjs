@@ -70,7 +70,7 @@ supports_images = false
 parallel_tool_calls = false
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = false
@@ -160,8 +160,9 @@ export function exactChatToolContinuationLedger(ledger, phases, outputMaxBytes =
       === ledger[1].contract.role_evidence.user_content_sha256;
 }
 
-function impossibleLedgerPrefix(ledger) {
-  if (!Array.isArray(ledger) || ledger.length > SCRIPTED_PROVIDER_CHAT_TOOL_CONTINUATION_MAX_RESPONSES) {
+function impossibleLedgerPrefix(ledger, reviewed) {
+  const roles = reviewed ? [CHAT_ROLES[0], "guardian_review", CHAT_ROLES[1]] : CHAT_ROLES;
+  if (!Array.isArray(ledger) || ledger.length > roles.length) {
     return true;
   }
   return ledger.some((row, index) => row?.route !== "chat_completions"
@@ -169,7 +170,7 @@ function impossibleLedgerPrefix(ledger) {
     || row?.pathname !== "/v1/chat/completions"
     || row?.query_present !== false
     || row?.contract?.pass === false
-    || (typeof row?.contract?.role === "string" && row.contract.role !== CHAT_ROLES[index])
+    || (typeof row?.contract?.role === "string" && row.contract.role !== roles[index])
     || ["rejected", "peer_closed"].includes(row?.response_phase)
     || (row?.response_status !== null && row?.response_status !== 200));
 }
@@ -622,7 +623,7 @@ export function createProviderChatToolContinuationScenario({ profile = null } = 
             ledger: provider.requestLedger,
           }),
           decide: (sample) => {
-            if (impossibleLedgerPrefix(sample?.ledger)
+            if (impossibleLedgerPrefix(sample?.ledger, provider.script.call?.expectedPermissionRisks)
               || blockingFailure(sample?.surface)
               || controlTokenLeaks(sample?.surface).length > 0
               || sample?.surface?.assistants?.length > 0
@@ -653,7 +654,7 @@ export function createProviderChatToolContinuationScenario({ profile = null } = 
             ledger: provider.requestLedger,
           }),
           decide: (sample) => {
-            if (impossibleLedgerPrefix(sample?.ledger)
+            if (impossibleLedgerPrefix(sample?.ledger, provider.script.call?.expectedPermissionRisks)
               || blockingFailure(sample?.surface)
               || controlTokenLeaks(sample?.surface).length > 0) return "fail";
             return terminalFailures(sample, heldTime, held.value).length === 0

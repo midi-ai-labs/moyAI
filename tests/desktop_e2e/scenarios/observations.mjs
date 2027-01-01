@@ -62,10 +62,18 @@ export async function observePermissionSurface(cdp) {
   const projection = await invokeDesktopCommand(cdp, "desktop_state");
   return { projection, ...await cdp.evaluate(`(() => {
     const visible=n=>{if(!(n instanceof HTMLElement))return false;const r=n.getBoundingClientRect(),s=getComputedStyle(n);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)!==0;};
-    const dialogs=Array.from(document.querySelectorAll('[role="alertdialog"][data-permission-id]')),d=dialogs.length===1?dialogs[0]:null;
+    const dialogs=Array.from(document.querySelectorAll('.permission-card[role="region"][data-permission-id],.permission-confirmation[role="alertdialog"][data-permission-id]'));
+    const d=dialogs.length===1?dialogs[0]:null,card=d?.matches('.permission-card'),comment=d?.querySelector('#permission-comment');
+    const strips=Array.from(document.querySelectorAll('.run-strip')).filter(visible);
+    const activity={count:strips.length,
+      badges:strips.flatMap(strip=>Array.from(strip.querySelectorAll('[role="status"]')).filter(visible).map(n=>n.innerText.trim())),
+      description:strips.flatMap(strip=>Array.from(strip.children).filter(n=>visible(n)&&!n.matches('[role="status"],button'))
+        .map(n=>n.innerText.trim())).join(' ').trim()};
     return {errors:Array.from(document.querySelectorAll('.fatal,.ui-error-notice')).filter(visible).length,
+      activity,
       dialog:{count:dialogs.length,id:d?.dataset.permissionId??null,visible:visible(d),busy:d?.getAttribute('aria-busy')==='true',
-        command:d?.querySelector('.confirm-command')?.textContent??null,text:d?.textContent??null,
+        surface:d?(card?'card':'modal'):null,comment_enabled:visible(comment)&&!comment.disabled,
+        command:d?.querySelector(card?'.permission-facts dd.wide pre':'.confirm-command')?.textContent??null,text:d?.textContent??null,
         buttons:Array.from(d?.querySelectorAll('button[data-action]')??[]).map(n=>({action:n.dataset.action,label:n.textContent.trim(),visible:visible(n),enabled:!n.disabled&&n.getAttribute('aria-disabled')!=='true'}))}};
   })()`) };
 }

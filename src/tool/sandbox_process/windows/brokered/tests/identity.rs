@@ -320,6 +320,11 @@ fn verify_group_deny_and_standard_child_identity(
     caller_attributes: u32,
 ) {
     let caller_user = crate::sandbox_broker::token::user_sid(caller).unwrap();
+    assert_eq!(
+        crate::sandbox_broker::token::integrity_sid(caller).unwrap(),
+        "S-1-16-8192",
+        "the Desktop caller must have medium integrity"
+    );
     assert_ne!(
         caller_attributes & 4,
         0,
@@ -387,7 +392,10 @@ $evidence | ConvertTo-Json -Depth 4 -Compress;
     );
     let evidence: serde_json::Value = serde_json::from_slice(&output.stdout.bytes).unwrap();
     assert_eq!(evidence["user_sid"], caller_user);
-    assert_eq!(evidence["integrity_sid"], "S-1-16-8192");
+    assert_eq!(
+        evidence["integrity_sid"], "S-1-16-4096",
+        "the restricted child must have low integrity"
+    );
     assert_eq!(evidence["session_id"], 0);
     assert_eq!(evidence["elevated"], 0);
     assert_eq!(evidence["app_container"], 0);

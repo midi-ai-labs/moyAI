@@ -369,6 +369,10 @@ export function createSessionManagementScenario() {
         await click(input,button("new-chat",".rail-section "),sink);
         await waitSurface(cdp,sink,"fresh Quick Chat",value=>value.projection.draft_target.sessionId===null
           && value.projection.selected_project_index<0 && value.prompt==="" && value.projection.thread_empty===true);
+        const quickSurface=await observeSurface(cdp);
+        if(alpha.next_prompt_enabled!==false || quickSurface.projection.next_prompt_enabled!==false) {
+          fail("next-prompt","Switching workspace must preserve disabled next suggestions",quickSurface);
+        }
         const quick=await createRoot({input,cdp,provider:state.provider,sink,index:2});
         const quickId=selectedNavigationIdentity(quick).session_id;
         if(!quickId || selectedNavigationIdentity(quick).project_id!==null) fail("quick-owner","Quick Chat did not use projectless navigation",quick);

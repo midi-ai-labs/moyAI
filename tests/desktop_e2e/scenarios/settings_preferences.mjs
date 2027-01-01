@@ -7,6 +7,7 @@ import {
 } from "../drivers/desktop_command_probe.mjs";
 import {
   SCRIPTED_PROVIDER_MODEL_ID,
+  completedCatalogRead,
   startScriptedProvider,
 } from "../drivers/scripted_provider.mjs";
 import {
@@ -159,6 +160,16 @@ function networkStillZero(ledger) {
   return Array.isArray(ledger) && ledger.length === 0;
 }
 
+// Approve uses the host context window once configured. Only its catalog
+// lookup is expected here, never an inference or a Docling request.
+const PRIVATE_CATALOG_PATHS = ["/credential-clear-side_chat", "/credential-clear-model"];
+
+export function settingsNetworkMatches(surface, ledger) {
+  return networkStillZero(ledger) || (surface?.projection?.approve_model_configured === true
+    && Array.isArray(ledger) && ledger.every(row => completedCatalogRead(row)
+      || PRIVATE_CATALOG_PATHS.some(base => completedCatalogRead(row, base))));
+}
+
 export function settingsPreferencesFixtureConfig(baseUrl) {
   return `[model]
 base_url = ${JSON.stringify(baseUrl)}
@@ -172,7 +183,7 @@ supports_images = false
 parallel_tool_calls = false
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = false
@@ -458,7 +469,7 @@ export function preferencesReady(
   { contextWindow, doclingEnabled, systemPrompt = MAIN_SYSTEM_PROMPT_MARKER,
     approveConfigured = false, approveModel = null, approveSnapshot = null },
 ) {
-  return networkStillZero(ledger)
+  return settingsNetworkMatches(surface, ledger)
     && errorFree(surface)
     && surface?.projection?.overlay === "config"
     && surface?.settings?.dialog_count === 1
@@ -618,7 +629,7 @@ export function createStablePreferencesDecision({
     });
     if (!accepted) {
       acceptedSince = null;
-      if (!networkStillZero(ledger) || (surface && !errorFree(surface))) return "fail";
+      if (!settingsNetworkMatches(surface, ledger) || (surface && !errorFree(surface))) return "fail";
       return "pending";
     }
     const observedAt = now();
@@ -691,7 +702,7 @@ export function privateConnectionRegressionStages({ baseUrl, role, originalUrl, 
 }
 
 export function savedPrivateConnectionReady(surface, ledger, { role, baseUrl, apiKeyEnv, baselineTarget }) {
-  return networkStillZero(ledger) && errorFree(surface) && surface?.projection?.overlay === "config"
+  return settingsNetworkMatches(surface, ledger) && errorFree(surface) && surface?.projection?.overlay === "config"
     && advancedConfigGeneration(surface.projection.config_target, baselineTarget)
     && surface.settings?.dirty_badge_visible === false && surface.settings.save?.enabled === false
     && [[`${role}.base_url`, baseUrl], [`${role}.api_key_env`, apiKeyEnv]].every(([key, value]) => {
@@ -707,7 +718,7 @@ function classifyObservationFailure(error, code, message) {
   return error;
 }
 
-async function waitForProductStage({ label, timeoutMs = 10_000, sample, decide, code, message }) {
+export async function waitForProductStage({ label, timeoutMs = 10_000, sample, decide, code, message }) {
   let terminal = "pending";
   let observed;
   try {
@@ -718,6 +729,14 @@ async function waitForProductStage({ label, timeoutMs = 10_000, sample, decide, 
       retrySampleErrors: false,
       sample,
       accept: (value) => {
+        // A refused write leaves the old values and generation in place. Report
+        // the failed save before drawing conclusions about the saved fields.
+        const projection = value?.surface?.projection;
+        if (projection?.status_message?.startsWith("config save failed:")) {
+          throw productFailure("settings-config-save-failed", "Desktop could not save the global configuration", {
+            label, status_message: projection.status_message, config_generation: projection.config_target?.configGeneration,
+          });
+        }
         terminal = decide(value);
         return terminal !== "pending";
       },
@@ -731,7 +750,7 @@ async function waitForProductStage({ label, timeoutMs = 10_000, sample, decide, 
 
 function surfaceDecision(predicate) {
   return (sample) => {
-    if (!networkStillZero(sample?.ledger) || (sample?.surface && !errorFree(sample.surface))) return "fail";
+    if (!settingsNetworkMatches(sample?.surface, sample?.ledger) || (sample?.surface && !errorFree(sample.surface))) return "fail";
     return predicate(sample?.surface, sample?.ledger) ? "pass" : "pending";
   };
 }
@@ -1020,7 +1039,10 @@ function createPreferencesScenario({ id, nativeTitlebarDrag }) {
     requestGracefulExit,
     async prepare({ context, sink, phase }) {
       await sink.record("settings-preferences-coverage", coverage, { phase, owner: OWNER });
-      state.provider = await startScriptedProvider({ expectedPrompt: "settings-network-must-remain-unused" });
+      state.provider = await startScriptedProvider({
+        expectedPrompt: "settings-no-inference",
+        catalogBasePaths: PRIVATE_CATALOG_PATHS,
+      });
       await prepareDesktopFixture({
         context,
         sink,
@@ -1030,7 +1052,7 @@ function createPreferencesScenario({ id, nativeTitlebarDrag }) {
         sentinelName: "E2E_SETTINGS_PREFERENCES.txt",
         sentinelText: "moyAI Desktop E2E Preferences fixture.\n",
       });
-      await sink.record("settings-zero-network-fixture", state.provider.resourceObservation(), { phase, owner: OWNER });
+      await sink.record("settings-catalog-only-fixture", state.provider.resourceObservation(), { phase, owner: OWNER });
     },
     async execute({ context, runtime, driver: firstCdp, host, sink }) {
       const provider = state.provider;
@@ -1471,12 +1493,13 @@ function createPreferencesScenario({ id, nativeTitlebarDrag }) {
 
         firstSettled = true;
         await settleGenerationResources(state, firstInput, firstCommands, 1, null);
+        const beforeRestart = provider.requestLedger;
         const restarted = await host.restart({ context, scenario: this, sink, driver: firstCdp, phase: "executing" });
         await acquireInteractiveShell({ context, driver: restarted.driver, sink }, {
           evidenceOwner: OWNER,
           screenshotStem: "settings-restarted-shell-ready",
         });
-        if (!networkStillZero(provider.requestLedger)) {
+        if (!sameValue(provider.requestLedger, beforeRestart)) {
           throw productFailure("settings-cold-start-network-request", "restart contacted the provider or enabled Docling implicitly", {
             ledger: provider.requestLedger,
           });
@@ -1497,7 +1520,7 @@ function createPreferencesScenario({ id, nativeTitlebarDrag }) {
           sample: async () => ({ surface: await observeSettingsPreferencesSurface(restarted.driver), ledger: provider.requestLedger }),
           decide: stableDecision,
           code: "settings-restart-persistence-mismatch",
-          message: "restart did not stably restore provider and Docling settings without network activity",
+          message: "restart did not stably restore provider and Docling settings with only expected catalog reads",
         });
         await trustedClick(secondInput, SETTINGS_APPROVE);
         await waitForSmallSettingsEditor({ input: secondInput, cdp: restarted.driver, provider, locator: APPROVE_MODEL,

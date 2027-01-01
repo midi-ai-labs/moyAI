@@ -32,7 +32,7 @@
 | I10 / A | 初回接続、標準モデルあり/なし、用途ごとの既存選択 | 未設定のMain/Sub/Approveだけに利用可能な標準を設定。既存個別選択は保持 | D `settings.initial-setup-hub` / `hub.browser-enrollment`、connection tests。標準なし3用途のGUI一括確認は不足 |
 | I11 / A | モデル変更→元へ戻す→再接続→再変更・保存 | 3用途で保存できる。本当の未保存変更と古いtargetは混同しない | D `hub.browser-enrollment`、Hub draft unit tests |
 | I12 / A | Hub標準変更/モデル削除/無効化/prompt変更、編集中/実行中 | 選択が新catalogでも成り立つ用途は自動で確認し、個別選択は維持、Hub標準を使う用途は新しい標準へ移す。変更内容をHub設定に表示する。成り立たない用途だけ保存まで止める。実行中の捕捉済み経路と次回設定を分離 | D/F `hub.model-propagation`で3用途の自動取得・自動確認・名前表示・draft保持、各用途の応答中変更と終了後の自動確認・実要求、無効化時のHub待機と停止、削除後のSub/Approveの明示再選択。許可済み代替モデルとの全組合せは別 |
-| I13 / A | Main/Sub/Approveの実要求、追加prompt、APIキー | 役割別のモデル・経路・権限を使う。Hub秘密情報をDesktop/履歴へ出さない | 同scenarioで3用途の接続先・更新済み指示を実Gatewayで確認。Approveの実判定→限定したファイル書込→未確認の次要求を停止→再確認後の依頼まで。任意のliveProvider指定で3用途の実モデル生成を追加。品質全般や秘密情報全経路の証明ではない |
+| I13 / A | Main/Sub/Approveの実要求、追加prompt、APIキー | 役割別のモデル・経路・権限を使う。Hub秘密情報をDesktop/履歴へ出さない | 同scenarioで3用途の接続先・更新済み指示を実Gatewayで確認。処理中の接続先とモデルを維持し、承認を挟むMainの要求と限定した書き込みを確認する。変更後の標準モデルと指示は次の依頼に反映する。任意のliveProvider指定で3用途の実モデル生成を追加。品質全般や秘密情報全経路の証明ではない |
 | I14 / A | モデル容量待ち、代替選択、取消、provider失敗 | 承認した候補だけを使い、許可枠を解放。Hub障害でDirectへ勝手に戻らず、実行要求を再送しない | Hub service/gateway＋Desktop runtime tests。待機表示→実取消のD/R確認は別 |
 | I15 / A | 操作専用/実行専用/両方のPC、複数project | 権限・project・環境・workspaceが一致。操作専用PCにRunner/作業フォルダーを要求しない | D `settings.shared-work-isolation`、B project用途。実仕事はRで追加確認 |
 | I16 / A | 実行同意、Runner開始/停止、Desktop再起動、設定パス表記差 | 同意と準備状態を区別し、正しいRunnerへ接続。Hub認証だけではRunnerを要求しない。同じ設定の`/`・`\`表記差で通信先を分けない | R `settings.device-execution`、実process IPCの表記差・旧版接続・多重起動・移行時の確保。D `hub.model-propagation`で認証・生成前後のRunner不在。配布Runnerの通常起動/自動復帰は別受入 |

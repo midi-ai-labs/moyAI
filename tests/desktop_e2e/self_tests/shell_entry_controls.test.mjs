@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { actionById } from '../../../ui/desktop-web/src/actions.ts';
-import { SHELL_MENU_ENTRY_PLAN,SHELL_PALETTE_ENTRY_PLAN,entryDestinationMatches,emptyShellContentPreserved,createMenuEntryControlsScenario,createPaletteEntryControlsScenario } from '../scenarios/shell_entry_controls.mjs';
+import { SHELL_MENU_ENTRY_PLAN,SHELL_PALETTE_ENTRY_PLAN,emptyHistoryMatches,entryDestinationMatches,emptyShellContentPreserved,createMenuEntryControlsScenario,createPaletteEntryControlsScenario } from '../scenarios/shell_entry_controls.mjs';
 const settled={navigation_loading:false,busy:false,background_mutation_pending:false,async_polling_required:false,post_run_refresh_pending:false,pending_async_operations:[]};
+
+test("empty history requires its own direction, message, focus and disabled actions", () => {
+  for (const direction of ["instruction", "execution"]) {
+    const wrong = direction === "instruction" ? "execution" : "instruction";
+    const history = { selected: [direction], focus: direction, blocked: [true, true, true, true],
+      refresh: true, peerEditor: false, message: direction === "instruction" ? "指示した履歴はありません" : "受け付けた実行履歴はありません" };
+    const check = change => emptyHistoryMatches({ projection: { overlay: "mcp_history" }, errors: [], history: { ...history, ...change } }, direction);
+    assert.ok(check({}));
+    for (const change of [{ selected: [wrong] }, { selected: [direction, wrong] }, { focus: wrong },
+      { blocked: [true, true, false, true] }, { blocked: [true, true, true] }, { refresh: false },
+      { message: "履歴を読み込んでいます" }, { peerEditor: true }]) assert.equal(check(change), false);
+  }
+});
 
 test('entry plans target real current menu/palette declarations',()=>{
   assert.equal(SHELL_MENU_ENTRY_PLAN.length,9);
@@ -22,9 +35,10 @@ test('destination oracle requires the rendered destination and exact control sta
 test('new chat entry rejects the observed intermediate navigation and requires the intended workspace',()=>{
   const options={newChatWorkspace:'C:/fixture/data/quick-chat-workspace'};
   const plan=SHELL_MENU_ENTRY_PLAN[0];
-  const state={errors:[],prompt:'',projection:{...settled,overlay:'none',workspace_path:options.newChatWorkspace,
+  const state={errors:[],prompt:'',focused:{prompt:true},projection:{...settled,overlay:'none',workspace_path:options.newChatWorkspace,
     draft_target:{workspacePath:options.newChatWorkspace,sessionId:null},thread_empty:true},headings:[]};
   assert.equal(entryDestinationMatches(state,plan,options),true);
+  assert.equal(entryDestinationMatches({...state,focused:{prompt:false}},plan,options),false);
   for(const projection of [
     {...state.projection,navigation_loading:true,async_polling_required:true,pending_async_operations:['workspace-load']},
     {...state.projection,workspace_path:'C:/fixture/workspace'},

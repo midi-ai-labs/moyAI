@@ -221,7 +221,7 @@ test("managed Runner settles once through IPC and exact owner before the common 
   assert.equal(f.events.length, count);
 });
 
-test("failed normal shutdown uses only the captured owner and cannot pass the closed-store audit", async () => {
+test("failed normal shutdown never forces an exit or passes the closed-store audit", async () => {
   const f = fixture({ forceShutdown: true }); await f.driver.capture(); f.events.length = 0;
   const result = await releaseResourcesThenAuditClosedStore({ context: f.context, scenario: { databaseRequired: true }, inputs: { acquisition: "pass" },
     desktopExited: true, profileRows: [],
@@ -229,8 +229,8 @@ test("failed normal shutdown uses only the captured owner and cannot pass the cl
     auditSqlite: async () => { assert.fail("audit ran before successful resource settlement"); },
   });
   assert.equal(result.sqlite.pass, false);
-  assert.deepEqual(f.events.map(row => row[0]), ["ObserveOwner", "cli", "ObserveOwner", "StopOwner"]);
-  assert.deepEqual(result.scenarioQuiesce.resources[0], { pass: false, normal_shutdown: false, forced: true, process_id: 22 });
+  assert.deepEqual(f.events.map(row => row[0]), ["ObserveOwner", "cli", "ObserveOwner"]);
+  assert.deepEqual(result.scenarioQuiesce.resources[0], { pass: false, normal_shutdown: false, forced: false, process_id: 22 });
 });
 
 test("changed process identity is propagated instead of reporting successful cleanup", async () => {

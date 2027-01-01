@@ -16,5 +16,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["ui/desktop-web/src/**/*.ts", "vite.config.ts"]
+  "include": ["ui/desktop-web/src/**/*.ts", "ui/desktop-web/test/*_fixture.ts", "vite.config.ts"]
 }

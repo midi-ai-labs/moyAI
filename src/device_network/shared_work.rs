@@ -579,6 +579,47 @@ struct Runtime {
     provider_binding: String,
 }
 impl Runtime {
+    fn selected_job_history(&self, project: &str) -> Option<&WorkConversationHistory> {
+        let job_id = self.view.selected_job_id.as_deref()?;
+        let conversation = self.view.selected_conversation_id.as_deref()?;
+        self.view.conversation_history.as_ref().filter(|history| {
+            history.project_id == project
+                && history.conversation_id == conversation
+                && history.jobs.iter().any(|row| {
+                    row.job.id == job_id
+                        && row.job.parent_id.is_none()
+                        && row.job.conversation_id.as_deref() == Some(conversation)
+                })
+        })
+    }
+
+    fn open_job_detail(&mut self, project: &str, job_id: String) {
+        self.view.selected_job_id = Some(job_id);
+        if self.selected_job_history(project).is_none() {
+            self.view.selected_conversation_id = None;
+            self.view.conversation_history = None;
+        }
+        self.view.detail = None;
+        self.view.approval = None;
+        self.view.assets.clear();
+        self.view.transcript = None;
+        self.transcript_after = 0;
+        self.history_before = None;
+    }
+
+    fn reconcile_selected_job(&mut self, project: &str, conversation: &WorkConversation) {
+        // Preserve a turn opened from this history until a new root arrives.
+        let reading_history = self.selected_job_history(project).is_some_and(|history| {
+            history.conversation_id == conversation.id
+                && history.jobs.first().map(|row| &row.job.id)
+                    == conversation.latest_job_id.as_ref()
+        });
+        if !reading_history
+            && !selected_child_matches_conversation(&self.view, project, conversation)
+        {
+            self.view.selected_job_id = conversation.latest_job_id.clone();
+        }
+    }
     fn begin_command(&mut self, command: &SharedWorkCommand) -> (u64, u64, Option<String>) {
         self.query += 1;
         self.view.error = None;
@@ -1147,15 +1188,7 @@ impl DeviceNetworkService {
                 if !super::stable_id(&job_id) {
                     return Err(RequestError::Invalid);
                 }
-                runtime.view.selected_job_id = Some(job_id);
-                runtime.view.selected_conversation_id = None;
-                runtime.view.detail = None;
-                runtime.view.approval = None;
-                runtime.view.assets.clear();
-                runtime.view.transcript = None;
-                runtime.view.conversation_history = None;
-                runtime.transcript_after = 0;
-                runtime.history_before = None;
+                runtime.open_job_detail(&project_id, job_id);
             }
             SharedWorkCommand::NextJobs { project_id } => {
                 let mut runtime = self.inner.shared_work.0.lock().unwrap();
@@ -2057,11 +2090,7 @@ impl DeviceNetworkService {
                         .iter()
                         .find(|item| item.id == selected)
                     {
-                        let selected_child_is_current =
-                            selected_child_matches_conversation(&runtime.view, &project, item);
-                        if !selected_child_is_current {
-                            runtime.view.selected_job_id = item.latest_job_id.clone();
-                        }
+                        runtime.reconcile_selected_job(&project, item);
                     } else {
                         runtime.view.selected_conversation_id = None;
                         runtime.view.selected_job_id = None;
@@ -2463,6 +2492,50 @@ mod tests {
     }
 
     #[test]
+    fn opening_an_earlier_turn_keeps_its_pages_until_the_conversation_advances() {
+        let mut runtime = Runtime::default();
+        runtime.view.selected_project_id = Some("project-a".into());
+        runtime.view.selected_conversation_id = Some("conversation-a".into());
+        runtime.view.conversation_history = Some(history_page(&["latest", "old"], 2, None));
+        runtime.history_before = Some(5);
+        runtime.transcript_after = 9;
+        let mut conversation: WorkConversation = serde_json::from_value(json!({
+            "id":"conversation-a", "title":"A", "latest_job_id":"latest",
+            "updated_at_ms":2, "revision":2
+        }))
+        .unwrap();
+
+        runtime.open_job_detail("project-a", "old".into());
+        assert_eq!(runtime.history_before, None);
+        assert_eq!(runtime.transcript_after, 0);
+        let history = runtime.view.conversation_history.as_ref().unwrap();
+        assert_eq!(history.jobs.len(), 2);
+        runtime.reconcile_selected_job("project-a", &conversation);
+        assert_eq!(runtime.view.selected_job_id.as_deref(), Some("old"));
+        conversation.latest_job_id = Some("new".into());
+        runtime.reconcile_selected_job("project-a", &conversation);
+        assert_eq!(runtime.view.selected_job_id.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn opening_a_job_outside_the_loaded_history_drops_the_previous_conversation() {
+        for (project, conversation, job) in [
+            ("other", "conversation-a", "old"),
+            ("project-a", "other", "old"),
+            ("project-a", "conversation-a", "unknown"),
+        ] {
+            let mut runtime = Runtime::default();
+            runtime.view.selected_project_id = Some(project.into());
+            runtime.view.selected_conversation_id = Some(conversation.into());
+            runtime.view.conversation_history = Some(history_page(&["latest", "old"], 2, None));
+            runtime.open_job_detail(project, job.into());
+            assert_eq!(runtime.view.selected_job_id.as_deref(), Some(job));
+            assert!(runtime.view.conversation_history.is_none());
+            assert!(runtime.view.selected_conversation_id.is_none());
+        }
+    }
+
+    #[test]
     fn conversation_history_keeps_older_pages_and_newer_poll_rows_once() {
         let first = history_page(&["job-c", "job-b"], 10, Some(8));
         let older = history_page(&["job-a"], 10, None);
@@ -2502,12 +2575,46 @@ mod tests {
 
     #[test]
     fn history_pagination_command_requires_exact_conversation_target() {
-        let command: SharedWorkCommand = serde_json::from_value(json!({
-            "kind":"conversation_history_next", "project_id":"project-a", "conversation_id":"conversation-a"
-        })).unwrap();
-        assert!(
-            matches!(command, SharedWorkCommand::ConversationHistoryNext { project_id, conversation_id }
-            if project_id == "project-a" && conversation_id == "conversation-a")
-        );
+        // The WebView tests compare the actual requests sent by its controls to these values.
+        let examples: serde_json::Value = serde_json::from_str(include_str!(
+            "../../ui/desktop-web/test/shared_paging_requests.json"
+        ))
+        .unwrap();
+        let command = |action: &str| {
+            serde_json::from_value::<SharedWorkCommand>(examples[action].clone()).unwrap()
+        };
+        assert!(matches!(
+            command("history-next"),
+            SharedWorkCommand::ConversationHistoryNext { project_id, conversation_id }
+                if project_id == "project-a" && conversation_id == "conversation-a"
+        ));
+        assert!(matches!(
+            command("detail"),
+            SharedWorkCommand::Detail { project_id, job_id }
+                if project_id == "project-a" && job_id == "older-job"
+        ));
+        assert!(matches!(
+            command("transcript-next"),
+            SharedWorkCommand::TranscriptNext { project_id, job_id }
+                if project_id == "project-a" && job_id == "job-a"
+        ));
+        assert!(matches!(
+            command("next-environments"),
+            SharedWorkCommand::NextEnvironments { project_id } if project_id == "project-a"
+        ));
+        assert!(matches!(
+            command("inbox-next"),
+            SharedWorkCommand::InboxNext
+        ));
+        assert!(matches!(
+            command("inbox-latest"),
+            SharedWorkCommand::InboxLatest
+        ));
+        let mut missing_owner = examples["history-next"].clone();
+        missing_owner
+            .as_object_mut()
+            .unwrap()
+            .remove("conversation_id");
+        assert!(serde_json::from_value::<SharedWorkCommand>(missing_owner).is_err());
     }
 }

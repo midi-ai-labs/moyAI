@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { manualCompletionTargets } from "../fixtures/manual_completion.mjs";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { ManualLiveSession, manualLiveManifestDiff, manualLiveSection, manualLiveTurnObservationReady, manualLiveStopObservationReady } from "../drivers/manual_live_session.mjs";
@@ -57,8 +58,7 @@ test("same-session continuation does not accept the preceding turn or an approva
   const newTurn = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
   const surface = { projection: { confirmation_visible: false, busy: false, post_run_refresh_pending: false,
     background_mutation_pending: false, async_polling_required: false, pending_async_operations: [], run_status_key: "completed",
-    task_activity_state: "idle", composer_submit_mode: "new_request", can_submit: true, draft_target: { sessionId: session },
-    run_target: { sessionId: session, expectedState: { kind: "idle", latestTurnId: oldTurn } } } };
+    task_activity_state: "idle", composer_submit_mode: "new_request", can_submit: true, ...manualCompletionTargets(session, oldTurn) } };
   surface.composer = { count: 1, visible: true, run_target: structuredClone(surface.projection.run_target) };
   surface.session_usage = { count: 0, visible: false, text: null, title: null, state: null };
   assert.equal(manualLiveTurnObservationReady(surface, { previousTurnId: oldTurn }), false);
@@ -117,16 +117,17 @@ test("manual send focuses the exact prompt after native attachment return and be
   let active = { tag: "BUTTON", action: "toggle-attachment-tray" }, value = "", turn = 0, pendingRender = false;
   const projection = () => ({ confirmation_visible: false, busy: false, post_run_refresh_pending: false,
     background_mutation_pending: false, async_polling_required: false, pending_async_operations: [], run_status_key: "completed",
-    task_activity_state: "idle", composer_submit_mode: "new_request", can_submit: true, draft_target: { sessionId },
+    task_activity_state: "idle", composer_submit_mode: "new_request", can_submit: true,
     session_usage_label: "累計 34 tokens", session_usage_title: "使用量の累計", session_usage_state: "complete",
-    run_target: { sessionId, expectedState: { kind: "idle", latestTurnId: turns[turn], admissionRevision: String(turn) } } });
+    ...manualCompletionTargets(sessionId, turns[turn], "fixture", String(turn)) });
   const driver = { screenshot: async () => Buffer.from("test screenshot"), evaluate: async () => {
     const p = projection();
     const sessionUsage = pendingRender
       ? { count: 1, visible: true, text: "未計測", title: "使用量は未計測", state: "missing" }
       : { count: 1, visible: true, text: p.session_usage_label, title: p.session_usage_title, state: p.session_usage_state };
     pendingRender = false;
-    return { projection: p, composer: { count: 1, visible: true, run_target: p.run_target },
+    return { access: "auto_review", label: "代理で承認", mode: false, checked: "false", dialog: false,
+      target: structuredClone(p.draft_target), projection: p, composer: { count: 1, visible: true, run_target: structuredClone(p.run_target) },
       session_usage: sessionUsage,
       prompt: { count: 1, visible: true, enabled: true, value }, send: { count: 1, visible: true, enabled: true },
       visible_fatal_count: 0, visible_recoverable_error_count: 0 };

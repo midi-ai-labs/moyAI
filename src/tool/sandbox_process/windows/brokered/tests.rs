@@ -23,6 +23,46 @@ pub(super) fn fixture() -> (tempfile::TempDir, Utf8PathBuf, WorkspaceWriteSandbo
     (fixture, root, profile)
 }
 
+#[test]
+fn fixed_local_root_accepts_the_same_folder_as_saved_by_the_runner() {
+    let (_fixture, root, ordinary) = fixture();
+    // Shared Runner mappings persist the absolute path returned by canonicalize.
+    let saved = Utf8PathBuf::from_path_buf(std::fs::canonicalize(&root).unwrap()).unwrap();
+    let workspace =
+        WorkspaceDiscovery::discover_fixed_root(&saved, &ResolvedConfig::default()).unwrap();
+    let shared = WorkspaceWriteSandboxProfile::compile(&workspace, []).unwrap();
+    let before = &ordinary.writable_roots[0];
+    let after = &shared.writable_roots[0];
+    assert_eq!(before.identity, after.identity);
+    assert_eq!(before.canonical, after.canonical);
+    for entry in [before, after] {
+        assert!(is_fixed_local_windows_path(&entry.requested));
+        assert!(canonical_windows_path_is_local(&entry.canonical));
+        let pin = open_verified_acl_path(entry).unwrap();
+        assert_eq!(opened_object_identity(pin.raw()).unwrap(), before.identity);
+    }
+}
+
+#[test]
+fn fixed_local_root_rejects_relative_network_and_device_paths() {
+    for path in [
+        r"relative",
+        r"C:relative",
+        r"\rooted",
+        r"\\server\share\folder",
+        r"\\?\UNC\server\share\folder",
+        r"\\.\C:\folder",
+        r"\\.\pipe\test",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1\folder",
+        r"\\?\C:relative",
+    ] {
+        assert!(
+            !is_fixed_local_windows_path(camino::Utf8Path::new(path)),
+            "{path}"
+        );
+    }
+}
+
 fn run(
     profile: WorkspaceWriteSandboxProfile,
     root: &Utf8PathBuf,
@@ -177,15 +217,88 @@ Write-Output next-effect-rw-ok;
 
 #[test]
 fn directory_handoff_inherits_to_future_children_without_changing_existing_child_acl() {
-    check_directory_handoff(false);
+    check_directory_handoff(false, false);
 }
 
 #[test]
 fn directory_handoff_legacy_inheritance_remains_effective_after_a_parent_update() {
-    check_directory_handoff(true);
+    check_directory_handoff(true, false);
 }
 
-fn check_directory_handoff(legacy: bool) {
+fn deep_cache(root: &camino::Utf8Path) -> Utf8PathBuf {
+    let mut path = root.to_owned();
+    while path.as_str().encode_utf16().count() <= 260 {
+        path.push("cache-entry-0123456789abcdef");
+    }
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+#[test]
+fn long_path_temp_walk_skips_links_and_workspace_handoff_rejects_them() {
+    let (_fixture, root, profile) = fixture();
+    let temp = profile.effect_temp_base.as_ref().unwrap();
+    let cache = deep_cache(&temp.requested);
+    let file = cache.join("index");
+    std::fs::write(&file, "cached").unwrap();
+    let validate = || {
+        walk(
+            &temp.requested,
+            &temp.canonical,
+            &profile,
+            &mut WalkBudget {
+                objects: 0,
+                deadline: Instant::now() + HANDOFF_TIMEOUT,
+            },
+            0,
+            None,
+        )
+    };
+    validate().unwrap();
+    let outside = root.join("existing.txt");
+    std::fs::write(&outside, "unchanged").unwrap();
+    let before = dacl_bytes(&outside);
+    std::fs::hard_link(&outside, cache.join("alias")).unwrap();
+    // TEMP cleanup unlinks aliases without visiting their targets. A workspace
+    // handoff must refuse to repair the ACL of a newly owned shared file.
+    validate().unwrap();
+    let alias = deep_cache(&root).join("alias");
+    std::fs::hard_link(&file, &alias).unwrap();
+    let caller = open_effective_cleanup_token().unwrap();
+    let owner =
+        LocalSid::from_string(&crate::sandbox_broker::token::user_sid(caller.raw()).unwrap())
+            .unwrap();
+    let workspace = profile
+        .writable_roots
+        .iter()
+        .find(|snapshot| snapshot.requested == root)
+        .unwrap();
+    let capability = LocalSid::from_string(&capability_sid_for_root(workspace)).unwrap();
+    let before_file = dacl_bytes(&file);
+    let error = walk(
+        &alias,
+        &workspace.canonical,
+        &profile,
+        &mut WalkBudget {
+            objects: 0,
+            deadline: Instant::now() + HANDOFF_TIMEOUT,
+        },
+        0,
+        Some((owner.raw(), owner.raw(), capability.raw(), caller.raw())),
+    )
+    .unwrap_err();
+    assert_eq!(dacl_bytes(&file), before_file);
+    assert!(error.to_string().contains("hard-linked"), "{error}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "unchanged");
+    assert_eq!(dacl_bytes(&outside), before);
+}
+
+#[test]
+fn long_path_directory_handoff_keeps_existing_children_and_future_access() {
+    check_directory_handoff(false, true);
+}
+
+fn check_directory_handoff(legacy: bool, deep: bool) {
     use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
     use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, SetKernelObjectSecurity};
     let (_fixture, root, profile) = fixture();
@@ -215,7 +328,12 @@ fn check_directory_handoff(legacy: bool) {
             0
         );
     }
-    let directory = root.join("recovered");
+    let parent = if deep {
+        deep_cache(&root)
+    } else {
+        root.clone()
+    };
+    let directory = parent.join("recovered");
     std::fs::create_dir(&directory).unwrap();
     let existing = directory.join("existing.txt");
     std::fs::write(&existing, "unchanged").unwrap();

@@ -248,7 +248,13 @@ export function sharedWorkActionEnabled(local: SharedWorkPresentation, kind: str
   if (kind === "remove-input") return p.inputs.some(a => a.id === value) && !p.submission_uncertain;
   if (kind === "save-asset" || kind === "import-asset") return p.assets.some(a => a.id === value && a.purged_at_ms === null);
   if (kind === "transcript-next") return p.transcript?.next_after !== null && Boolean(p.transcript);
-  if (kind === "history-next") return Boolean(p.conversation_history?.next_before);
+  if (kind === "detail" && p.status?.jobs.some(row => row.id === value)) return true;
+  if (kind === "history-next" || kind === "detail") {
+    // Earlier pages contain jobs outside the project's most recent status window.
+    const history = p.conversation_history;
+    if (!history || history.project_id !== p.selected_project_id || history.conversation_id !== p.selected_conversation_id) return false;
+    return kind === "history-next" ? history.next_before != null : history.jobs.some(row => row.job.id === value);
+  }
   if (kind === "stop-conversation") {
     const detail = p.detail;
     const conversationId = detail?.conversation_id ?? detail?.root_id;
@@ -285,7 +291,6 @@ export function sharedWorkActionEnabled(local: SharedWorkPresentation, kind: str
   if (kind === "cancel") return Boolean(p.status?.jobs.some(row => row.id === value && row.can_cancel)
     || p.conversation_history?.jobs.some(row => row.job.id === value && row.job.can_cancel));
   if (kind === "stop-service") return p.detail?.retained_services?.some(row => row.service_id === value && row.can_stop && !row.stop_requested) ?? false;
-  if (kind === "detail") return p.status?.jobs.some(row => row.id === value) ?? false;
   if (kind === "reconfirm-approval") return Boolean(p.approval?.can_reconfirm && p.approval.status === "expired" && p.approval.id === value);
   if (["approve", "deny", "stop"].includes(kind)) return Boolean(p.approval?.can_decide && p.approval.status === "pending" && p.approval.id === value);
   if (kind === "next-environments") return Boolean(p.status?.next_environment_before);

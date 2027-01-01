@@ -10,7 +10,6 @@ import {
   type ActionPayload,
 } from "../src/actions.ts";
 import {
-  discardConfigDraft,
   sameConfigMutationTarget,
   updateConfigDraftValue,
 } from "../src/config_mutation.ts";
@@ -33,7 +32,9 @@ import {
   shouldInvalidateCommandPaletteInsertionForKeydown,
   synchronizeProviderOverlayFeedback,
   wireEvents,
+  prepareConfigSnapshot,
 } from "../src/events.ts";
+import { actionContext } from "./action_context_fixture.ts";
 import { transcriptAnchors } from "../src/history_navigation.ts";
 import { recordInitialSetupImportedSource } from "../src/initial_setup_auxiliary_state.ts";
 import {
@@ -66,7 +67,6 @@ import type {
   DesktopViewState,
   DesktopWebState,
   PromptReviewMutationTarget,
-  RunMutationTarget,
 } from "../src/types.ts";
 import { createUiLocalState, type UiLocalState } from "../src/ui_state.ts";
 import {
@@ -79,6 +79,7 @@ import {
   TURN_A,
   TURN_B,
 } from "./canonical_wire_fixture.ts";
+import { desktopState, sessionRow } from "./desktop_state_fixture.ts";
 import { rootStopTarget, turnStopTarget } from "./stop_target_fixture.ts";
 import {
   configCommitControlState,
@@ -164,7 +165,7 @@ test("config catalog requests exclude old connection credentials unless explicit
         { key: "model.base_url", value: "https://old.example.test/v1" },
         { key: "model.provider_profile", value: "openai_compatible" },
         { key: "model.api_key_env", value: "OLD_KEY" },
-      ].map(field => ({ ...field, env_override: null, value_type: "string", required: false,
+      ].map(field => ({ ...field, sensitive: false, configured: true, env_override: null, value_type: "string", required: false,
         min_value: null, max_value: null, options: [] }));
       const state = projection({ overlay: "config", config_fields: fields,
         provider_base_url: fields[0].value, provider_effective_base_url: fields[0].value,
@@ -188,6 +189,7 @@ test(`${overlay} catalog evidence is invalidated by A to B to A config-draft edi
     {
       key: "model.base_url",
       value: "http://provider-a.test/v1",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
@@ -198,6 +200,7 @@ test(`${overlay} catalog evidence is invalidated by A to B to A config-draft edi
     {
       key: "model.provider_profile",
       value: "openai_compatible",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "enum",
       required: true,
@@ -208,6 +211,7 @@ test(`${overlay} catalog evidence is invalidated by A to B to A config-draft edi
     {
       key: "model.api_key_env",
       value: "",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: false,
@@ -218,6 +222,7 @@ test(`${overlay} catalog evidence is invalidated by A to B to A config-draft edi
     {
       key: "model.context_window",
       value: "65536",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "integer",
       required: true,
@@ -226,18 +231,9 @@ test(`${overlay} catalog evidence is invalidated by A to B to A config-draft edi
       options: [],
     },
     {
-      key: "model.max_output_tokens",
-      value: "1024",
-      env_override: null,
-      value_type: "integer",
-      required: true,
-      min_value: 0,
-      max_value: null,
-      options: [],
-    },
-    {
       key: "model.model",
       value: "model-a",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
@@ -269,7 +265,6 @@ test(`${overlay} catalog evidence is invalidated by A to B to A config-draft edi
     provider_profile: "openai_compatible",
     provider_api_key_env: "",
     provider_context_window: "65536",
-    provider_max_output_tokens: "1024",
     provider_catalog_base_url: "http://provider-a.test",
     provider_catalog_profile: "openai_compatible",
     provider_catalog_api_key_env: null,
@@ -340,6 +335,7 @@ function actionTestModel(
   return createDesktopRenderModel(state, {
     ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
     artifactPane: {
+      ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION.artifactPane,
       collapsed: uiState.artifactPaneCollapsed,
       mode: uiState.artifactPaneMode,
       selectedAgentPath: uiState.selectedAgentPath,
@@ -395,213 +391,12 @@ async function dispatchGuiAction(
 }
 
 function projection(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
-  return {
-    projection_revision: "1",
-    workspace_path: "C:/workspace",
-    selected_session_title: "Session A",
-    current_session_label: "Session A",
-    status_message: "Ready",
-    status_detail: "",
-    status_code: "plain",
-    access_label: "auto_review",
-    access_target: {
-      workspacePath: "C:/workspace",
-      sessionId: SESSION_A,
-      configGeneration: "1",
-      accessMode: "auto_review",
-      runtimeOwnerToken: "idle:0",
-    },
-    session_settings: {
-      available: false,
-      base_url: "http://127.0.0.1:1234",
-      model: "model-a",
-      provider_profile: "openai_compatible",
-      api_key_env: "",
-      access_mode: "auto_review",
-      context_window: "",
-      max_output_tokens: "",
-      context_window_inherited: true,
-      max_output_tokens_inherited: true,
-      provider_mutation_enabled: false,
-      access_mutation_enabled: false,
-      unavailable_reason: "メインチャットを開くと変更できます。",
-      target: null,
-    },
-    config_draft_capabilities: {
-      clean: {
-        dirty: false,
-        edit_enabled: true,
-        discard_enabled: false,
-        commit_enabled: false,
-        external_owner_mutation_open: true,
-        access_mode_mutation_enabled: true,
-      },
-      dirty: {
-        dirty: true,
-        edit_enabled: true,
-        discard_enabled: true,
-        commit_enabled: true,
-        external_owner_mutation_open: false,
-        access_mode_mutation_enabled: false,
-      },
-    },
-    config_draft: {
-      dirty: false,
-      edit_enabled: true,
-      discard_enabled: false,
-      commit_enabled: false,
-      external_owner_mutation_open: true,
-      access_mode_mutation_enabled: true,
-    },
-    model_label: "model-a",
-    provider_label: "Local",
-    selected_project_index: 0,
-    selected_session_index: 0,
-    project_rows: [{ project_id: "project-a", label: "Project A", path: "C:/workspace" }],
-    session_rows: [{
-      session_id: SESSION_A,
-      label: "Session A",
-      title: "Session A",
-      status: "idle",
-      loaded_status: "idle",
-      archived: false,
-      pending_permission_requests: 0,
-      pending_user_input_requests: 0,
-      admission_revision: "4",
-      short_id: SESSION_A,
-    }],
-    chat_session_rows: [],
+  return desktopState({
     draft_prompt: "server prompt",
     image_input: "server.png",
-    workspace_input: "C:/workspace",
-    review_target: null,
     review_draft_text: "server review",
-    local_search_text: "",
-    session_search_text: "",
-    overlay: "none",
-    about: {
-      product_name: "moyAI",
-      version: "test-version",
-      codename: "test-codename",
-      license_identifier: "test-license",
-      copyright_notice: "Copyright test notice",
-    },
-    side_chat: {
-      configured: false,
-      deleting: false,
-      chat_id: null,
-      owner_session_id: SESSION_A,
-      model: "",
-      system_prompt: "",
-      base_url: "",
-      provider_profile: "",
-      status: "idle",
-      phase: "idle",
-      last_error: "",
-      generation: "0",
-      draft_text: "",
-      draft_quote: null,
-      draft_revision: "0",
-      context_scope: "owner_session",
-      context_as_of_append_position: null,
-      context_truncated: false,
-      messages: [],
-      can_send: false,
-      can_cancel: false,
-    },
-    startup: {
-      status: "ready",
-      title: "Ready",
-      message: "",
-      detail: "",
-      action_overlay: "none",
-      initial_setup_required: false,
-      checks: [],
-    },
-    composer_commit_generation: "0",
-    draft_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, ownerGeneration: "1" },
-    busy: false,
-    task_activity_state: "idle",
-    navigation_loading: false,
-    navigation_admission_open: true,
-    turn_page_admission_open: true,
-    background_mutation_pending: false,
-    agent_tree_active: false,
-    composer_submit_mode: "new_request",
-    can_submit: true,
-    can_cancel_run: false,
-    run_target: {
-      workspacePath: "C:/workspace",
-      sessionId: SESSION_A,
-      runtimeOwnerToken: "idle:0",
-      permissionConfirmationId: null,
-      expectedState: { kind: "idle", latestTurnId: TURN_A, admissionRevision: "4" },
-    } satisfies RunMutationTarget,
-    stop_target: null,
-    enhance_enabled: true,
-    image_input_enabled: true,
-    send_enhanced_enabled: true,
-    send_raw_enabled: true,
-    provider_base_url: "http://127.0.0.1:1234",
-    provider_profile: "openai_compatible",
-    provider_api_key_env: "",
-    provider_effective_base_url: "http://127.0.0.1:1234",
-    provider_effective_profile: "openai_compatible",
-    provider_effective_api_key_env: "",
-    provider_effective_context_window: "131072",
-    provider_effective_max_output_tokens: "8192",
-    provider_effective_model_id: "model-a",
-    provider_catalog_base_url: "http://127.0.0.1:1234",
-    provider_catalog_profile: "openai_compatible",
-    provider_catalog_api_key_env: null,
-    provider_context_window: "131072",
-    provider_max_output_tokens: "8192",
-    provider_model_ids: ["model-a"],
-    provider_models: ["Model A"],
-    provider_selected_index: 0,
-    provider_status: { kind: "idle", title: "Typed idle", hint: "Typed hint", details: "" },
-    provider_selected_model_summary: [],
-    provider_loading: false,
-    provider_apply_enabled: true,
-    docling_readiness: {
-      status: "idle",
-      endpoint: "",
-      httpStatus: null,
-      message: "Docling readiness has not been checked.",
-    },
-    config_target: {
-      workspacePath: "C:/workspace",
-      sessionId: SESSION_A,
-      configGeneration: "1",
-    },
-    config_fields: [{
-      key: "model.model",
-      value: "model-a",
-      env_override: null,
-      value_type: "string",
-      required: false,
-      min_value: null,
-      max_value: null,
-      options: [],
-    }],
-    attached_images: [],
-    transcript_rows: [],
-    pending_turn_inputs: [],
-    thread_empty: true,
-    artifact_rows: [],
-    selected_artifact_index: -1,
-    artifact_preview_available: false,
-    artifact_preview_text: "",
-    file_change_rows: [],
-    agent_activity_rows: [],
-    current_turn_agent_activity_rows: [],
-    progress_text: "",
-    tool_status_text: "",
-    plan: null,
-    session_search_include_archived: false,
-    history_export_enabled: true,
     ...overrides,
-  } as DesktopViewState;
+  });
 }
 
 function reviewTarget(
@@ -670,7 +465,6 @@ test("child-only activity preserves the authoritative Rust new-request gate", ()
     agent_tree_active: true,
     can_submit: true,
     enhance_enabled: true,
-    review_uncommitted_enabled: true,
   });
   const capabilities = deriveUiCapabilities(treeActive, ui);
   assert.equal(capabilities.canSubmit, true);
@@ -935,6 +729,7 @@ test("installed prompt and delegated Settings handlers update capability state s
         {
           key: "model.request_timeout_ms",
           value: "3600000",
+          sensitive: false, configured: true,
           env_override: "MOYAI_REQUEST_TIMEOUT_MS",
           value_type: "integer",
           required: true,
@@ -945,6 +740,7 @@ test("installed prompt and delegated Settings handlers update capability state s
         {
           key: "docling.enabled",
           value: "true",
+          sensitive: false, configured: true,
           env_override: null,
           value_type: "boolean",
           required: false,
@@ -955,6 +751,7 @@ test("installed prompt and delegated Settings handlers update capability state s
         {
           key: "docling.base_url",
           value: "http://127.0.0.1:5001",
+          sensitive: false, configured: true,
           env_override: null,
           value_type: "string",
           required: true,
@@ -1141,9 +938,9 @@ test("durable sessions across projects restore their isolated unsent composer dr
   const initial = projection({
     selected_session_title: "Session A",
     selected_session_index: 0,
-    session_rows: [{ session_id: SESSION_A, label: "Session A" }],
+    session_rows: [sessionRow(SESSION_A, "Session A")],
     draft_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, ownerGeneration: "1" },
-    config_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, configGeneration: 1 },
+    config_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, configGeneration: "1" },
   });
   reconcileUiDrafts(ui, null, initial, null);
   ui.drafts.prompt = "session A draft";
@@ -1156,7 +953,7 @@ test("durable sessions across projects restore their isolated unsent composer dr
     ...poll,
     selected_session_title: "Session A",
     selected_session_index: 0,
-    session_rows: [{ session_id: SESSION_A, label: "Session A" }],
+    session_rows: [sessionRow(SESSION_A, "Session A")],
     draft_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, ownerGeneration: "1" },
     config_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, configGeneration: "1" },
   };
@@ -1170,11 +967,11 @@ test("durable sessions across projects restore their isolated unsent composer dr
     selected_project_index: 0,
     selected_session_index: 0,
     project_rows: [{ project_id: "project-b", label: "Project B", path: "C:/project-b" }],
-    session_rows: [{ session_id: SESSION_B, label: "Session B" }],
+    session_rows: [sessionRow(SESSION_B, "Session B")],
     draft_target: { workspacePath: "C:/project-b", sessionId: SESSION_B, ownerGeneration: "2" },
     draft_prompt: "",
     image_input: "",
-    config_target: { workspacePath: "C:/project-b", sessionId: SESSION_B, configGeneration: 1 },
+    config_target: { workspacePath: "C:/project-b", sessionId: SESSION_B, configGeneration: "1" },
   });
   reconcileUiDrafts(ui, sameOwnerPoll, switched, null);
   assert.equal(ui.drafts.prompt, "");
@@ -1191,11 +988,11 @@ test("durable sessions across projects restore their isolated unsent composer dr
     selected_project_index: 0,
     selected_session_index: 0,
     project_rows: [{ project_id: "project-a", label: "Project A", path: "C:/workspace" }],
-    session_rows: [{ session_id: SESSION_A, label: "Session A" }],
+    session_rows: [sessionRow(SESSION_A, "Session A")],
     draft_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, ownerGeneration: "3" },
     draft_prompt: "",
     image_input: "",
-    config_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, configGeneration: 1 },
+    config_target: { workspacePath: "C:/workspace", sessionId: SESSION_A, configGeneration: "1" },
   });
   reconcileUiDrafts(ui, switched, returnedA, null);
   assert.equal(ui.drafts.prompt, "session A draft");
@@ -1209,11 +1006,11 @@ test("durable sessions across projects restore their isolated unsent composer dr
     selected_project_index: 0,
     selected_session_index: 0,
     project_rows: [{ project_id: "project-b", label: "Project B", path: "C:/project-b" }],
-    session_rows: [{ session_id: SESSION_B, label: "Session B" }],
+    session_rows: [sessionRow(SESSION_B, "Session B")],
     draft_target: { workspacePath: "C:/project-b", sessionId: SESSION_B, ownerGeneration: "4" },
     draft_prompt: "",
     image_input: "",
-    config_target: { workspacePath: "C:/project-b", sessionId: SESSION_B, configGeneration: 1 },
+    config_target: { workspacePath: "C:/project-b", sessionId: SESSION_B, configGeneration: "1" },
   });
   reconcileUiDrafts(ui, returnedA, returnedB, null);
   assert.equal(ui.drafts.prompt, "session B draft!");
@@ -1405,6 +1202,7 @@ test("synchronous new Quick Chat settlement exposes one canonical empty unowned 
     archived: false,
     pending_permission_requests: 0,
     pending_user_input_requests: 0,
+    admission_revision: "4",
     short_id: QUICK_A,
   };
   const previous = projection({
@@ -2085,7 +1883,7 @@ test("every exact prompt-review target field rebases a dirty local draft and its
         currentView,
         {
           uiState: ui,
-          mutate: async (name, args) => { sends.push({ name, args }); },
+          mutate: async (name: string, args?: Record<string, unknown>) => { sends.push({ name, args }); },
         } as unknown as ActionContext,
       );
       assert.deepEqual(sends, [{
@@ -3044,6 +2842,7 @@ test("frontend config validation matches integer and floating-point field shapes
   const integer = {
     key: "multi_agent.max_concurrent_agents",
     value: "4",
+    sensitive: false, configured: true,
     env_override: null,
     value_type: "integer",
     required: false,
@@ -3129,7 +2928,7 @@ test("frontend provider URL validation mirrors the Rust ProviderEndpoint boundar
     assert.equal(paletteActions(view).some((action) => action.id === "load-provider-models"), false, invalid);
   }
   for (const key of ["model.base_url", "side_chat.base_url", "approve.base_url"]) {
-    const field = { key, value: "", env_override: null, value_type: "string" as const,
+    const field = { key, value: "", sensitive: false, configured: true, env_override: null, value_type: "string" as const,
       required: true, min_value: null, max_value: null, options: [] };
     assert.equal(validateConfigInput(field, "https://example.test/v1").ok, true, key);
     for (const invalid of ["https://example.test/v1?key=secret", "https://example.test/#fragment", "https://user:secret@example.test/v1"]) {
@@ -3139,6 +2938,7 @@ test("frontend provider URL validation mirrors the Rust ProviderEndpoint boundar
   const systemPromptField = {
     key: "model.system_prompt",
     value: "",
+    sensitive: false, configured: true,
     env_override: null,
     value_type: "string",
     required: false,
@@ -3173,6 +2973,7 @@ test("Doclingの接続先URL validation follows the enabled value in the same co
   ): ConfigFieldProjection => ({
     key,
     value,
+    sensitive: false, configured: true,
     env_override: null,
     value_type: valueType,
     required: true,
@@ -3231,6 +3032,7 @@ test("local full-draft validation owns Settings actions and command-palette admi
   const timeoutField: ConfigFieldProjection = {
     key: "model.request_timeout_ms",
     value: "3600000",
+    sensitive: false, configured: true,
     env_override: "MOYAI_REQUEST_TIMEOUT_MS",
     value_type: "integer",
     required: true,
@@ -3694,6 +3496,7 @@ test("a closed dirty settings draft blocks every external config owner mutation"
     {
       key: "model.model",
       value: "model-a",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: false,
@@ -3704,6 +3507,7 @@ test("a closed dirty settings draft blocks every external config owner mutation"
     {
       key: "permissions.access_mode",
       value: "auto_review",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "enum",
       required: false,
@@ -3861,6 +3665,7 @@ test("a successful Discard click keeps an owner-fenced focus continuation throug
   const timeoutField = {
     key: "model.request_timeout_ms",
     value: "3600000",
+    sensitive: false, configured: true,
     env_override: null,
     value_type: "integer",
     required: false,
@@ -4032,17 +3837,40 @@ test("hidden settings draft can be reopened, discarded, and release external mut
   reconcileUiDrafts(ui, raw, reopened, null);
   const reopenedView = projectViewState(reopened, ui);
   assert.equal(reopenedView.config_draft.dirty, true);
-  assert.equal(actionById("discard-config-draft")?.enabled?.(
-    reopenedView,
-    { index: -1, value: "" },
-  ), true);
-  discardConfigDraft(ui);
-
-  const rustOwnedClean = {
-    ...reopened,
+  const context = actionContext(reopenedView, [], undefined, ui);
+  context.getViewState = () => projectViewState(reopened, context.uiState);
+  context.prepareConfigSnapshot = target => prepareConfigSnapshot(context, target);
+  const rustOwnedClean = { ...reopened, projection_revision: "2" };
+  const calls: string[] = [];
+  let accepted = false;
+  context.acceptProjection = state => {
+    assert.equal(state, rustOwnedClean);
+    accepted = true;
   };
-  const cleanView = projectViewState(rustOwnedClean, ui);
-  assert.equal(ui.configDirty, false);
+  context.reportError = error => { throw error; };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: {
+      expectedTarget: unknown; values: Array<{ key: string; text: string }>;
+    }) => {
+      calls.push(name);
+      assert.deepEqual(args.expectedTarget, reopened.config_target);
+      assert.equal(args.values.find(row => row.key === "model.model")?.text, "invalid-hidden-draft");
+      assert.equal(context.uiState.configDirty, true);
+      return rustOwnedClean;
+    } } },
+  });
+  try {
+    await dispatchAction("discard-config-draft", context, { index: -1, value: "" });
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+  assert.deepEqual(calls, ["reset_config_draft"]);
+  assert.equal(accepted, true);
+  const cleanView = projectViewState(rustOwnedClean, context.uiState);
+  assert.equal(context.uiState.configDirty, false);
   assert.equal(cleanView.config_draft.external_owner_mutation_open, true);
   assert.equal(cleanView.config_draft.access_mode_mutation_enabled, true);
   assert.equal(cleanView.provider_apply_enabled, true);
@@ -4908,6 +4736,7 @@ test("Settings renders independent Approve connection fields and shows Main inhe
     ["approve.max_retries", "2", "integer", true],
   ];
   const fields = entries.map(([key, value, value_type, required]) => ({ key, value, value_type, required,
+    sensitive: false, configured: true,
     env_override: null, min_value: value_type === "integer" ? key.endsWith("max_retries") ? 0 : 1 : null,
     max_value: null, options: value_type === "enum" ? ["openai_compatible", "openai_responses"] : [] }));
   const inherited = renderOverlay(projection({ overlay: "config", config_fields: fields, approve_model_configured: false }), renderLocal());
@@ -4985,7 +4814,7 @@ test("cancelled config file selection settles as a no-op and keeps initial setup
       },
     },
   });
-  let accepted: DesktopViewState | null = null;
+  const accepted: DesktopWebState[] = [];
   let errors = 0;
   const context = {
     uiState: ui,
@@ -4995,7 +4824,7 @@ test("cancelled config file selection settles as a no-op and keeps initial setup
       key: field.key,
       text: field.value,
     })),
-    acceptProjection: (next: DesktopViewState) => { accepted = next; },
+    acceptProjection: (next: DesktopWebState) => { accepted.push(next); },
     rerender: () => {},
     recoverCommandConflict: () => false,
     reportError: () => { errors += 1; },
@@ -5003,8 +4832,9 @@ test("cancelled config file selection settles as a no-op and keeps initial setup
 
   try {
     assert.equal(await dispatchGuiAction("import-config-toml", -1, "", state, context), true);
-    assert.equal(accepted?.overlay, "config");
-    assert.equal(accepted?.startup.initial_setup_required, true);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0].overlay, "config");
+    assert.equal(accepted[0].startup.initial_setup_required, true);
     assert.equal(ui.externalConfigMutationPending, false);
     assert.equal(ui.activeConfigMutationGeneration, null);
     assert.equal(ui.configDirty, false);
@@ -5021,6 +4851,7 @@ test("settings enum controls render only Rust-projected option values", () => {
     config_fields: [{
       key: "multi_agent.mode",
       value: "future_mode",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "enum",
       required: false,
@@ -5084,6 +4915,7 @@ test("settings renders one typed LLM response inactivity timeout with host-neutr
     config_fields: [{
       key: "model.request_timeout_ms",
       value: "3600000",
+      sensitive: false, configured: true,
       env_override: "MOYAI_REQUEST_TIMEOUT_MS",
       value_type: "integer",
       required: false,
@@ -5108,6 +4940,7 @@ test("Docling dependencies expose one visible toggle owner and disable connectio
   ): ConfigFieldProjection => ({
     key,
     value,
+    sensitive: false, configured: true,
     env_override: null,
     value_type: valueType,
     required: false,
@@ -5123,7 +4956,7 @@ test("Docling dependencies expose one visible toggle owner and disable connectio
     { ...doclingField("docling.base_url", baseUrl, "string"), required: true },
     doclingField("docling.timeout_ms", "120000", "integer"),
     doclingField("docling.api_key_env", "DOCLING_API_KEY", "string"),
-    doclingField("docling.headers_json", "{}", "json"),
+    { ...doclingField("docling.headers_json", "", "json"), sensitive: true, configured: false },
   ];
 
   const off = renderOverlay(projection({ overlay: "config", config_fields: fields(false) }));
@@ -5156,6 +4989,7 @@ test("Docling readiness stays an explicit clean-config action with typed section
     {
       key: "docling.enabled",
       value: "true",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "boolean",
       required: false,
@@ -5166,6 +5000,7 @@ test("Docling readiness stays an explicit clean-config action with typed section
     {
       key: "docling.base_url",
       value: "http://127.0.0.1:5001",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
@@ -5251,6 +5086,7 @@ test("invalid local Settings values close Apply and Save while valid dirty value
   const timeoutField: ConfigFieldProjection = {
     key: "model.request_timeout_ms",
     value: "0",
+    sensitive: false, configured: true,
     env_override: "MOYAI_REQUEST_TIMEOUT_MS",
     value_type: "integer",
     required: false,
@@ -5298,6 +5134,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.base_url",
       value: "http://127.0.0.1:1234",
+      sensitive: false, configured: true,
       env_override: "MOYAI_BASE_URL",
       value_type: "string",
       required: false,
@@ -5308,6 +5145,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.model",
       value: "model-a",
+      sensitive: false, configured: true,
       env_override: "MOYAI_MODEL",
       value_type: "string",
       required: false,
@@ -5318,6 +5156,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.provider_profile",
       value: "openai_compatible",
+      sensitive: false, configured: true,
       env_override: "MOYAI_PROVIDER_PROFILE",
       value_type: "enum",
       required: false,
@@ -5328,6 +5167,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.api_key_env",
       value: "OPENAI_API_KEY",
+      sensitive: false, configured: true,
       env_override: "MOYAI_API_KEY_ENV",
       value_type: "string",
       required: false,
@@ -5338,6 +5178,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.system_prompt",
       value: "Answer with evidence.",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: false,
@@ -5348,6 +5189,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.context_window",
       value: "131072",
+      sensitive: false, configured: true,
       env_override: "MOYAI_CONTEXT_WINDOW",
       value_type: "integer",
       required: false,
@@ -5358,6 +5200,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.temperature",
       value: "0.2",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "number",
       required: false,
@@ -5368,6 +5211,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.top_p",
       value: "0.9",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "number",
       required: false,
@@ -5378,6 +5222,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.top_k",
       value: "40",
+      sensitive: false, configured: true,
       env_override: "MOYAI_TOP_K",
       value_type: "integer",
       required: false,
@@ -5388,6 +5233,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.presence_penalty",
       value: "0.1",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "number",
       required: false,
@@ -5398,6 +5244,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.frequency_penalty",
       value: "0.2",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "number",
       required: false,
@@ -5408,6 +5255,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.seed",
       value: "42",
+      sensitive: false, configured: true,
       env_override: "MOYAI_SEED",
       value_type: "integer",
       required: false,
@@ -5418,6 +5266,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.stop_sequences",
       value: "END",
+      sensitive: false, configured: true,
       env_override: "MOYAI_STOP_SEQUENCES",
       value_type: "string",
       required: false,
@@ -5427,7 +5276,8 @@ test("every Settings field has unique connected help, validation, and explicit l
     },
     {
       key: "model.extra_body_json",
-      value: "{}",
+      value: "",
+      sensitive: true, configured: true,
       env_override: "MOYAI_EXTRA_BODY_JSON",
       value_type: "json",
       required: false,
@@ -5438,6 +5288,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.max_output_tokens",
       value: "4096",
+      sensitive: false, configured: true,
       env_override: "MOYAI_MAX_OUTPUT_TOKENS",
       value_type: "integer",
       required: false,
@@ -5448,6 +5299,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.request_timeout_ms",
       value: "120000",
+      sensitive: false, configured: true,
       env_override: "MOYAI_REQUEST_TIMEOUT_MS",
       value_type: "integer",
       required: false,
@@ -5458,6 +5310,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.supports_tools",
       value: "true",
+      sensitive: false, configured: true,
       env_override: "MOYAI_SUPPORTS_TOOLS",
       value_type: "boolean",
       required: false,
@@ -5468,6 +5321,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.supports_reasoning",
       value: "true",
+      sensitive: false, configured: true,
       env_override: "MOYAI_SUPPORTS_REASONING",
       value_type: "boolean",
       required: false,
@@ -5478,6 +5332,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.supports_images",
       value: "true",
+      sensitive: false, configured: true,
       env_override: "MOYAI_SUPPORTS_IMAGES",
       value_type: "boolean",
       required: false,
@@ -5488,6 +5343,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "model.parallel_tool_calls",
       value: "false",
+      sensitive: false, configured: true,
       env_override: "MOYAI_PARALLEL_TOOL_CALLS",
       value_type: "boolean",
       required: false,
@@ -5498,6 +5354,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.base_url",
       value: "http://127.0.0.1:1234/v1",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
@@ -5508,6 +5365,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.model",
       value: "side-model",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
@@ -5518,6 +5376,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.provider_profile",
       value: "openai_compatible",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "enum",
       required: true,
@@ -5528,6 +5387,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.system_prompt",
       value: "Reply briefly.",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: false,
@@ -5538,6 +5398,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.context_window",
       value: "65536",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "integer",
       required: true,
@@ -5548,6 +5409,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.request_timeout_ms",
       value: "120000",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "integer",
       required: true,
@@ -5558,6 +5420,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.connect_timeout_ms",
       value: "10000",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "integer",
       required: true,
@@ -5568,6 +5431,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "side_chat.max_retries",
       value: "2",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "integer",
       required: true,
@@ -5578,6 +5442,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: "permissions.access_mode",
       value: "auto_review",
+      sensitive: false, configured: true,
       env_override: "MOYAI_ACCESS_MODE",
       value_type: "enum",
       required: false,
@@ -5587,7 +5452,8 @@ test("every Settings field has unique connected help, validation, and explicit l
     },
     {
       key: "docling.headers_json",
-      value: "{}",
+      value: "",
+      sensitive: true, configured: true,
       env_override: "MOYAI_DOCLING_HEADERS",
       value_type: "json",
       required: false,
@@ -5598,6 +5464,7 @@ test("every Settings field has unique connected help, validation, and explicit l
     {
       key: 'future.<unsafe>&"',
       value: "raw value",
+      sensitive: false, configured: true,
       env_override: "ENV<unsafe>",
       value_type: "future<type>",
       required: true,
@@ -5619,7 +5486,7 @@ test("every Settings field has unique connected help, validation, and explicit l
         status: "ready",
         source: "global",
         baseUrl: "http://127.0.0.1:1234",
-        models: [{ id: "side-model", label: "Side Model" }],
+        models: [{ id: "side-model", label: "Side Model", loadState: "loaded" }],
         error: "",
       },
       catalogLoadEnabled: true,

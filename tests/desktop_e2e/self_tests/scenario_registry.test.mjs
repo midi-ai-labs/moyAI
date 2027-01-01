@@ -98,6 +98,7 @@ test("one registry binds every reusable scenario to the common runner contract",
     "permission.guardian-handoff-approve",
     "permission.guardian-handoff-abort",
     "permission.guardian-handoff-stop",
+    "permission.guardian-handoff-comment",
     "permission.temp-write",
     "provider.chat-tool-continuation",
     "history.tool-operation-failure",
@@ -111,10 +112,13 @@ test("one registry binds every reusable scenario to the common runner contract",
     "provider.restart",
     "settings.docling-readiness",
     "settings.initial-setup",
+    "settings.initial-setup-personal",
+    "settings.initial-setup-approve",
     "settings.initial-setup-hub",
     "settings.initial-setup-hub-preferences-failure",
     "settings.preferences",
     "settings.preferences-config",
+    "settings.memory",
     "settings.session",
     "settings.field-controls",
     "settings.additional-controls",
@@ -126,6 +130,9 @@ test("one registry binds every reusable scenario to the common runner contract",
     "navigation.menu-entry-controls",
     "navigation.palette-entry-controls",
     "run.next-turn",
+    "run.plan-review",
+    "run.plan-review-verified",
+    "run.next-prompt",
     "run.stop",
     "side-chat.quote",
     "side-chat.session",
@@ -165,6 +172,8 @@ test("one registry binds every reusable scenario to the common runner contract",
   assert.notEqual(createScenario("history.terminal-reconcile"), createScenario("history.terminal-reconcile"));
   assert.notEqual(createScenario("settings.docling-readiness"), createScenario("settings.docling-readiness"));
   assert.notEqual(createScenario("settings.initial-setup"), createScenario("settings.initial-setup"));
+  assert.notEqual(createScenario("settings.initial-setup-personal"), createScenario("settings.initial-setup-personal"));
+  assert.notEqual(createScenario("settings.initial-setup-approve"), createScenario("settings.initial-setup-approve"));
   assert.notEqual(createScenario("settings.preferences"), createScenario("settings.preferences"));
   assert.notEqual(createScenario("settings.preferences-config"), createScenario("settings.preferences-config"));
   assert.notEqual(createScenario("settings.session"), createScenario("settings.session"));
@@ -200,6 +209,9 @@ test("one registry binds every reusable scenario to the common runner contract",
     createScenario("provider.responses-progress"),
   );
   assert.notEqual(createScenario("run.next-turn"), createScenario("run.next-turn"));
+  for (const id of ["run.plan-review", "run.plan-review-verified", "run.next-prompt", "settings.memory", "permission.guardian-handoff-comment"]) {
+    assert.notEqual(createScenario(id), createScenario(id));
+  }
   assert.notEqual(createScenario("run.stop"), createScenario("run.stop"));
   assert.notEqual(createScenario("side-chat.quote"), createScenario("side-chat.quote"));
   assert.notEqual(createScenario("side-chat.session"), createScenario("side-chat.session"));

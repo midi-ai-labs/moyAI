@@ -5,6 +5,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 
 import { waitForObservation } from "../core/deadline.mjs";
+import { prepareManualModes } from "../drivers/manual_live_session.mjs";
 import { canonicalU64, canonicalUlid } from "../core/canonical_identity.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
 import {
@@ -1522,10 +1523,16 @@ async function submitTrustedPrompt({
   cdp,
   input,
   commands,
+  sink,
+  owner,
   prompt = PERMISSION_TEMP_WRITE_PROMPT,
   insertion = false,
 }) {
   await waitForReadyComposer(cdp);
+  const checkModes = await prepareManualModes({
+    driver: cdp, input, sink, owner, stem: "temp-write",
+    options: { accessMode: "auto_review", formalVerification: false },
+  });
   const typed = insertion ? await trustedInsert(input, prompt) : await trustedType(input, prompt);
   const ready = await waitForReadyComposer(cdp, prompt);
   const expected = {
@@ -1537,6 +1544,7 @@ async function submitTrustedPrompt({
     },
   };
   const commandStart = (await commands.snapshot()).sequence;
+  await checkModes();
   const click = await trustedClick(input, SEND);
   const observed = await waitForObservation({
     label: "permission TEMP write submit command",
@@ -1717,7 +1725,7 @@ export function createPermissionTempWriteScenario() {
       try {
         await input.installProbe();
         await commands.install();
-        const submit = await submitTrustedPrompt({ cdp, input, commands });
+        const submit = await submitTrustedPrompt({ cdp, input, commands, sink, owner: OWNER });
         const held = await waitForProductStage({
           label: "permission TEMP exact restricted pytest success",
           timeoutMs: 30_000,
@@ -1945,6 +1953,8 @@ function createPermissionExternalTempWriteScenario(options, spec) {
           cdp,
           input,
           commands,
+          sink,
+          owner,
           prompt: PERMISSION_TEMP_WRITE_LIVE_PROMPT,
           insertion: true,
         });

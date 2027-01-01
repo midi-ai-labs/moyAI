@@ -35,6 +35,89 @@ export function sharedRenameEditorRetained(value, expected) {
     && value.value === expected.value && value.selection_start === expected.selection_start
     && value.selection_end === expected.selection_end && value.selection_direction === expected.selection_direction;
 }
+export function sharedHistoryMatches(projection, ids, count) {
+  const history = projection.conversation_history;
+  return Array.isArray(ids) && count > 0 && count <= ids.length && new Set(ids).size === ids.length
+    && history?.project_id === projection.selected_project_id
+    && history?.conversation_id === projection.selected_conversation_id
+    && history.jobs.length === count
+    && (count < ids.length ? Number.isSafeInteger(history.next_before) : history.next_before === null)
+    && history.jobs.every(({ job }, i) => job.id === ids.at(-1 - i) && job.conversation_id === history.conversation_id);
+}
+
+// Two full pages plus an earlier job outside the 50 recent jobs in project status.
+// The fixture reports completed revisions to the isolated Hub. No model or executable is run.
+async function exerciseSharedHistory({ participant, original, cdp, input, sink, commands, click }) {
+  await click("new-conversation");
+  const jobs = [original.id];
+  let last = original;
+  while (jobs.length < 51) {
+    const next = await participant.sharedCall("submit", {
+      request_id: randomUUID(), project_id: original.project_id, environment_id: original.environment_id,
+      conversation_id: original.conversation_id, revises_job_id: last.id, expected_revised_revision: last.revision,
+      title: "履歴を確認", input: { version: 1, prompt: "修正した依頼 " + jobs.length }, descendant_budget: 0,
+    });
+    const assignment = await participant.sharedCall("claim", { environment_ids: [original.environment_id] });
+    if (assignment?.job?.id !== next.id) throw failure("Unexpected assignment during history preparation", { next, assignment });
+    for (const outcome of [{ kind: "started" },
+      { kind: "finished", success: true, result: { text: "回答 " + jobs.length }, resources_released: true }]) {
+      last = await participant.sharedCall("report", {
+        event_id: randomUUID(), attempt_id: assignment.attempt_id, generation: assignment.generation, outcome,
+      });
+    }
+    if (last.id !== next.id || last.state !== "succeeded" || last.conversation_id !== original.conversation_id) {
+      throw failure("History fixture response did not complete in its conversation", { next, last });
+    }
+    jobs.push(last.id);
+  }
+  const shared = () => invokeDesktopCommand(cdp, "shared_work_projection");
+  await wait("The latest revision is listed in the Hub conversation", shared,
+    p => p.conversations.some(row => row.id === original.conversation_id && row.latest_job_id === last.id));
+  await openSharedJob(input, cdp, sink, last.id);
+  const first = await wait("Only the first page and recent jobs are loaded", shared, p =>
+    p.detail?.id === last.id && sharedHistoryMatches(p, jobs, 20) && !p.status.jobs.some(job => job.id === original.id));
+  const afterSequence = (await commands.snapshot()).sequence;
+  for (const count of [40, jobs.length]) {
+    await click("history-next");
+    await wait("Append the previous shared conversation page exactly once", shared, p =>
+      p.detail?.id === last.id && sharedHistoryMatches(p, jobs, count));
+  }
+  await wait("All shared turns appear once, oldest first, and the paging button disappears",
+    () => cdp.evaluate(`({ ids: Array.from(document.querySelectorAll('.shared-history-turn'), row => row.dataset.sharedJobId),
+       more: !!document.querySelector('[data-action="shared-history-next"]') })`),
+    v => !v.more && v.ids.length === jobs.length && v.ids.every((id, i) => id === jobs[i]));
+  await openSharedDisclosure(input, cdp, sink, "shared-revised:" + original.id);
+  await click("detail", original.id);
+  const selected = await wait("Opening the old job retains the loaded history and the selected answer", async () => ({
+    p: await shared(),
+    visible: await cdp.evaluate(`Array.from(document.querySelectorAll('.shared-history-turn.selected'), row => ({
+      id: row.dataset.sharedJobId, text: row.innerText, open: row.open }))`),
+  }), ({ p, visible }) => p.detail?.id === original.id && sharedHistoryMatches(p, jobs, jobs.length)
+    && visible.length === 1 && visible[0].id === original.id && visible[0].open && visible[0].text.includes(original.result.text));
+  const polled = await wait("Polling keeps the explicit selection without offering to revise an old job", async () => ({
+    p: await shared(),
+    visible: await cdp.evaluate(`({
+      selected: document.querySelector('.shared-history-turn.selected[open]')?.dataset.sharedJobId,
+      edit: !!document.querySelector('.shared-history-turn.selected [data-action="shared-start-revise"]'),
+      hint: document.querySelector('[data-shared-region="followup"] .composer-note')?.innerText,
+    })`),
+  }), ({ p, visible }) => BigInt(p.revision) > BigInt(selected.p.revision)
+    && p.detail?.id === original.id && sharedHistoryMatches(p, jobs, jobs.length)
+    && visible.selected === original.id && !visible.edit && visible.hint?.includes("最新の仕事を開く"));
+  const snapshot = await commands.snapshot(afterSequence);
+  const proof = assertExactDesktopCommandSequence({ ...snapshot,
+    calls: snapshot.calls.filter(call => call.args?.request?.kind !== "refresh") }, {
+    afterSequence, expected: [
+      ...[1, 2].map(() => ({ command: "shared_work_command", args: { expectedGeneration: first.generation,
+        request: { kind: "conversation_history_next", project_id: original.project_id, conversation_id: original.conversation_id } } })),
+      { command: "shared_work_command", args: { expectedGeneration: first.generation,
+        request: { kind: "detail", project_id: original.project_id, job_id: original.id } } },
+    ],
+  });
+  await captureScenarioScreenshot({ cdp, sink, name: "shared-history-oldest-selected", owner: OWNER });
+  await sink.record("shared-history-paging", { jobs, proof, selection: selected.visible, after_poll: polled.visible }, { phase: "executing", owner: OWNER });
+}
+
 export function createSharedWorkEntryScenario(options = {}) {
   const settings = normalizeHubBrowserOptions(options);
   const state = { resource: null, input: null, commands: null, nativeOwner: null, nativeCandidate: null, nativeBefore: null, importDispatched: false, failures: [], close: null, notificationLog: null };
@@ -261,8 +344,9 @@ export function createSharedWorkEntryScenario(options = {}) {
         // Same person on a different PC does not inherit approval authority.
         // Finish the fixture's own job and submit the reviewed work from this
         // actual Desktop, so the GUI is the captured originating controller.
-        await participant.sharedCall("report", { event_id: randomUUID(), attempt_id: assignment.attempt_id, generation: assignment.generation,
+        const original = await participant.sharedCall("report", { event_id: randomUUID(), attempt_id: assignment.attempt_id, generation: assignment.generation,
           outcome: { kind: "finished", success: true, result: { text: "Contact fixture complete" }, resources_released: true } });
+        await exerciseSharedHistory({ participant, original, cdp, input, sink, commands: state.commands, click });
         await click("new-conversation");
         await fill("shared-prompt", "このPCから依頼する承認試験", "TEXTAREA");
         await input.keyDown("Control"); try { await input.pressKey("Enter"); } finally { await input.keyUp("Control"); }

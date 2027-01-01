@@ -3,7 +3,10 @@ import test from "node:test";
 import type { ActionContext } from "../src/actions.ts";
 import { deviceCanStopJob, editDeviceNetworkField } from "../src/device_network_state.ts";
 import { deviceCanInspectArtifacts, deviceCanExportArtifacts, inspectDeviceArtifacts, exportDeviceArtifacts,
-  renderDeviceArtifacts, type RemoteArtifactManifest } from "../src/device_network_artifacts.ts";
+  type RemoteArtifactManifest } from "../src/device_network_artifacts.ts";
+import { renderDeviceNetwork } from "../src/device_network_render.ts";
+import { actionContext } from "./action_context_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { deviceUiFixture } from "./device_network_fixture.ts";
 
 const manifest = (): RemoteArtifactManifest => ({ job_id: "job-20", version: "a".repeat(64), files: [
@@ -15,13 +18,15 @@ async function withContext(invoke: (name: string, args: Record<string, unknown>)
   const local = deviceUiFixture();
   local.jobs.outgoing[0].state = "completed";
   local.jobs.outgoing[0].can_stop = false;
-  const view = { overlay: "hub" };
-  const context = { uiState: { deviceNetwork: local }, getViewState: () => view, rerender() {} } as unknown as ActionContext;
+  const view = desktopState({ overlay: "hub" });
+  const context = actionContext(view);
+  Object.assign(context.uiState.deviceNetwork, local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke } } });
-  try { await run({ context, local, view }); }
+  try { await run({ context, local: context.uiState.deviceNetwork, view }); }
   finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 }
 
+// These are compatibility commands for saved jobs, outside the current Hub settings UI.
 test("artifact inspection and export use the captured remote reference and reviewed version without sending content or destination", async () => {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   await withContext(async (name, args) => {
@@ -29,22 +34,18 @@ test("artifact inspection and export use the captured remote reference and revie
     return name === "device_network_artifacts" ? { reference_id: "reference-a", manifest: manifest() }
       : { reference_id: "reference-a", job_id: "job-20", version: manifest().version, directory: "C:/selected/new-artifacts" };
   }, async ({ context, local }) => {
-    editDeviceNetworkField(local, "port", "7444", false);
+    editDeviceNetworkField(local, "leave_confirmed", "", true);
     await inspectDeviceArtifacts(context, "reference-a");
     assert.equal(deviceCanExportArtifacts(local, "reference-a"), true);
-    let html = renderDeviceArtifacts(local, "reference-a");
-    assert.match(html, /移動元: &lt;更新前&gt;\.txt/);
-    assert.match(html, /選択した場所に新しいフォルダ/);
-    assert.match(html, new RegExp(manifest().version));
+    assert.deepEqual(local.artifacts["reference-a"].manifest, manifest());
+    assert.doesNotMatch(renderDeviceNetwork(local), /更新前|data-action="device-network-artifacts"/);
     await exportDeviceArtifacts(context, "reference-a");
     assert.deepEqual(calls, [
       { name: "device_network_artifacts", args: { referenceId: "reference-a" } },
       { name: "device_network_export_artifacts", args: { referenceId: "reference-a", version: manifest().version } },
     ]);
-    html = renderDeviceArtifacts(local, "reference-a");
-    assert.match(html, /C:\/selected\/new-artifacts/);
-    assert.equal(local.port, "7444");
-    assert.equal(local.dirty, true);
+    assert.equal(local.artifacts["reference-a"].receipt?.directory, "C:/selected/new-artifacts");
+    assert.equal(local.leaveConfirmed, true);
   });
 });
 
@@ -52,11 +53,12 @@ test("running jobs have no artifact action and an empty terminal manifest is a v
   await withContext(async () => ({ reference_id: "reference-a", manifest: { ...manifest(), files: [] } }), async ({ context, local }) => {
     local.jobs.outgoing[0].state = "awaiting_approval";
     assert.equal(deviceCanInspectArtifacts(local, "reference-a"), false);
-    assert.equal(renderDeviceArtifacts(local, "reference-a"), "");
+    await inspectDeviceArtifacts(context, "reference-a");
+    assert.equal(Object.hasOwn(local.artifacts, "reference-a"), false);
     local.jobs.outgoing[0].state = "interrupted";
     await inspectDeviceArtifacts(context, "reference-a");
     assert.equal(deviceCanExportArtifacts(local, "reference-a"), false);
-    assert.match(renderDeviceArtifacts(local, "reference-a"), /書き出せるファイル変更はありません/);
+    assert.deepEqual(local.artifacts["reference-a"].manifest.files, []);
   });
 });
 
@@ -97,11 +99,11 @@ test("a receipt for another reference or version is not reported as a successful
     await exportDeviceArtifacts(context, "reference-a");
     assert.equal(local.artifacts["reference-a"].receipt, null);
     assert.ok(local.artifactErrors["reference-a"]);
-    assert.doesNotMatch(renderDeviceArtifacts(local, "reference-a"), /C:\/wrong|作成して書き出しました/);
+    assert.doesNotMatch(JSON.stringify(local.artifacts), /C:\/wrong/);
   });
 });
 
-test("retired remote authority leaves the reviewed manifest visible and explains that saved results remain", async () => {
+test("retired remote authority preserves the reviewed manifest and explains that saved results remain", async () => {
   await withContext(async name => {
     if (name === "device_network_artifacts") return { reference_id: "reference-a", manifest: manifest() };
     throw "authority_retired";

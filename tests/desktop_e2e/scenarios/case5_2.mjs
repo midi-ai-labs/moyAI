@@ -49,7 +49,7 @@ import {
 } from "./observations.mjs";
 import { acquireInteractiveShell, requestGracefulExit } from "./shell_baseline.mjs";
 import { executeCase52SideChatStage } from "./case5_2_side_chat.mjs";
-import { manualLivePermissionLocator, manualLivePermissionRequest } from "../drivers/manual_live_session.mjs";
+import { manualLivePermissionLocator, manualLivePermissionRequest, prepareManualModes } from "../drivers/manual_live_session.mjs";
 
 const OWNER = "scenario:manual.case5_2";
 const scenarioDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -3413,6 +3413,10 @@ async function executeStage({ context, cdp, input, sink, baseline, referenceMani
       identity: beforeIdentity,
     });
   }
+  const checkModes = await prepareManualModes({
+    driver: cdp, input, sink, owner: OWNER, stem: `case5_2-${stage.id}`,
+    options: { accessMode: "auto_review", formalVerification: false },
+  });
   await insertExactText({ cdp, input, locator: PROMPT, text: prompt, action: `${stage.id}-prompt`, sink });
   let consecutiveOwnerMatches = 0;
   let lastMatchingRunTarget = null;
@@ -3484,6 +3488,7 @@ async function executeStage({ context, cdp, input, sink, baseline, referenceMani
   let sendCommand;
   try {
     const commandStart = (await sendCommandProbe.snapshot()).sequence;
+    await checkModes();
     send = await recordTrustedClick({
       input,
       locator: SEND_NEW_REQUEST,

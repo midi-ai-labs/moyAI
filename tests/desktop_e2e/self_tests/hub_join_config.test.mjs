@@ -13,7 +13,7 @@ test("public Hub TOML export accepts escaped Windows CRLF as well as LF PEM", ()
 const desktop = {
   hub: { main_mode: "direct", side_chat_mode: "direct" },
   provider_effective_base_url: "http://127.0.0.1:9", provider_effective_model_id: "existing-model",
-  provider_effective_profile: "openai_compatible", access_mode: "default", draft_target: { workspace: "fixture", session: null },
+  provider_effective_profile: "openai_compatible", access_mode: "auto_review", draft_target: { workspace: "fixture", session: null },
 };
 const managedDesktop = url => ({ ...structuredClone(desktop), hub: {
   main_mode: "hub", side_chat_mode: "hub", status: "connected", endpoint: url,

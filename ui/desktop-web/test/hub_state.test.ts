@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { renderHubOverlay, renderManagedAiConnection, aiConnectionManaged } from "../src/hub_render.ts";
+import { synchronizeHubControlValues } from "../src/hub_dom.ts";
 import {
   acceptHubProjection, createHubUiState, editHubField, hubCanSave,
   hubCanSetRouteMode, hubDraftHasChanges, hubDraftTargetIsCurrent, hubExecutionRoute, hubRouteModeBlocker, hubSaveFeedback, hubSelectionError, hubSelectionFromDraft,
-  hubCanUseRecommendation, useHubRecommendation, hubModelChoice,
+  hubModelChoice,
   type HubProjection,
 } from "../src/hub_state.ts";
 
@@ -28,6 +29,41 @@ function projection(overrides: Partial<HubProjection> = {}): HubProjection {
     ...overrides,
   };
 }
+
+test("a Hub refresh syncs the other model choices without replacing the focused selection", () => {
+  const local = createHubUiState();
+  acceptHubProjection(local, projection({ main_mode: "hub", side_chat_mode: "hub", approve_mode: "hub" }));
+  const roles = ["main", "side_chat", "approve"] as const;
+  for (const role of roles) editHubField(local, role + ":choice", role === "main" ? "model-a" : "model-b", false);
+  const fields = roles.map(role => {
+    const html = renderManagedAiConnection(local, role);
+    const id = "ai-" + role + "-model";
+    assert.ok(html.includes('id="' + id + '"') && html.includes('data-hub-field="' + role + ':choice"'));
+    return { tagName: "SELECT", id, dataset: { hubField: role + ":choice" }, value: hubModelChoice(local, role) };
+  });
+  const doc = { activeElement: null as object | null };
+  const controls = fields.map(field => ({ ...field, value: "", ownerDocument: doc }));
+  const current = {
+    querySelector: (selector: string) => controls.find(control => selector === "#" + control.id) ?? null,
+  } as unknown as HTMLElement;
+  const next = {
+    querySelectorAll: (selector: string) => selector === "[data-hub-field]" ? fields : [],
+  } as unknown as HTMLElement;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+  Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: (value: string) => value } });
+  try {
+    doc.activeElement = controls[1];
+    controls[1].value = "model-a";
+    synchronizeHubControlValues(current, next);
+    assert.deepEqual(controls.map(control => control.value), ["model-a", "model-a", "model-b"]);
+    doc.activeElement = null;
+    synchronizeHubControlValues(current, next);
+    assert.deepEqual(controls.map(control => control.value), ["model-a", "model-b", "model-b"]);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "CSS", previous);
+    else Reflect.deleteProperty(globalThis, "CSS");
+  }
+});
 
 test("missing role defaults explain the Hub setup instead of rejecting an untouched empty choice", () => {
   const state = createHubUiState();
@@ -74,7 +110,7 @@ test("polling retains unresolved catalog reviews, other-context errors and faile
     local.errorCode = unresolved === "storage" ? "settings_unavailable"
       : unresolved === "validation" ? "invalid_selection" : "review_required";
     local.errorContext = "main";
-    if (unresolved === "edited") editHubField(local, "main:affinity", "invalid", false);
+    if (unresolved === "edited") editHubField(local, "main:choice", "model-a", false);
     acceptHubProjection(local, { ...before,
       main_confirmation: unresolved === "catalog" ? "review_required"
         : unresolved === "other_context" ? "unconfirmed" : "confirmed",
@@ -86,27 +122,32 @@ test("polling retains unresolved catalog reviews, other-context errors and faile
   }
 });
 
-test("a managed Hub recommendation changes only the explicitly selected draft until review and route commands", () => {
+test("choosing the Hub default changes only Main and rejects stale replacement choices", () => {
   const local = createHubUiState();
-  const recommended = { allowed_model_ids:["model-a"], preferred_model_id:"model-a", required_capabilities:["tools"], wait_policy:"allow_selected_fallback" as const, affinity_turns:3 };
-  acceptHubProjection(local, projection({recommended_main_selection:recommended}));
-  assert.equal(local.projection!.main_mode,"direct");
-  assert.equal(local.projection!.main_review,null);
-  assert.deepEqual(local.drafts.main.selection.allowed_model_ids,[]);
-  assert.equal(hubCanUseRecommendation(local),true);
-  useHubRecommendation(local);
-  assert.deepEqual(local.drafts.main.selection,recommended);
-  assert.equal(local.drafts.main.dirty,true);
-  assert.equal(hubCanSave(local,"main"),true);
-  assert.equal(hubCanSetRouteMode(local,"main","hub"),false);
-  assert.equal(local.projection!.main_mode,"direct");
-  assert.equal(local.projection!.side_chat_review,null);
-  acceptHubProjection(local,projection({status:"stale",recommended_main_selection:null,connection_generation:"2"}));
-  assert.equal(hubCanUseRecommendation(local),false);
-  assert.deepEqual(local.drafts.main.selection,recommended);
+  const recommended = { allowed_model_ids: ["model-a"], preferred_model_id: "model-a", required_capabilities: ["tools"],
+    wait_policy: "allow_selected_fallback" as const, affinity_turns: 3 };
+  acceptHubProjection(local, projection({ recommended_main_selection: recommended }));
+  assert.equal(local.projection!.main_mode, "direct");
+  assert.equal(local.projection!.main_review, null);
+  assert.deepEqual(local.drafts.main.selection.allowed_model_ids, []);
+  const side = structuredClone(local.drafts.side_chat);
+  const approve = structuredClone(local.drafts.approve);
+  editHubField(local, "main:choice", ":hub-default", false);
+  assert.equal(hubModelChoice(local, "main"), ":hub-default");
+  assert.deepEqual(local.drafts.main.selection, recommended);
+  assert.equal(local.drafts.main.dirty, true);
+  assert.equal(hubCanSave(local, "main"), true);
+  assert.equal(hubCanSetRouteMode(local, "main", "hub"), false);
+  assert.equal(local.projection!.main_mode, "direct");
+  assert.deepEqual(local.drafts.side_chat, side);
+  assert.deepEqual(local.drafts.approve, approve);
+  acceptHubProjection(local, projection({ status: "stale", recommended_main_selection: null, connection_generation: "2" }));
+  editHubField(local, "main:choice", "model-b", false);
+  assert.equal(hubCanSave(local, "main"), false);
+  assert.deepEqual(local.drafts.main.selection, recommended);
 });
 
-test("Hub route controls require independent confirmation and retain explicit Direct recovery", () => {
+test("retained route commands require independent confirmation and retain explicit Direct recovery", () => {
   const state = createHubUiState();
   acceptHubProjection(state, projection());
   assert.equal(hubCanSetRouteMode(state, "main", "hub"), false);
@@ -114,12 +155,12 @@ test("Hub route controls require independent confirmation and retain explicit Di
   acceptHubProjection(state, projection({ main_confirmation: "confirmed" }));
   assert.equal(hubCanSetRouteMode(state, "main", "hub"), true);
   assert.equal(hubCanSetRouteMode(state, "side_chat", "hub"), false);
-  editHubField(state, "main:affinity", "3", false);
+  editHubField(state, "main:choice", "model-a", false);
   assert.equal(hubCanSetRouteMode(state, "main", "hub"), false, "unsaved review cannot silently become the active route");
   acceptHubProjection(state, projection({ main_mode: "hub", status: "disconnected", main_confirmation: "unconfirmed" }));
   assert.equal(hubCanSetRouteMode(state, "main", "direct"), true);
   assert.equal(state.projection!.main_mode, "hub", "disconnect does not select Direct");
-  assert.equal(state.drafts.main.affinityText, "3");
+  assert.equal(state.drafts.main.selection.preferred_model_id, "model-a");
 });
 
 test("backend route eligibility blocks unsupported or active contexts without locking the other channel", () => {
@@ -163,28 +204,27 @@ test("Hub polling preserves an edited selection and its original revision until 
   const state = createHubUiState();
   const first = projection();
   acceptHubProjection(state, first);
-  editHubField(state, "main:model:model-a", "", true);
-  editHubField(state, "main:affinity", "12", false);
+  editHubField(state, "main:choice", "model-a", false);
   const target = structuredClone(state.drafts.main.target);
   assert.equal(hubCanSave(state, "main"), true);
   const newer = projection({ catalog: { ...first.catalog!, revision: "8" } });
   acceptHubProjection(state, newer);
   assert.deepEqual(state.drafts.main.target, target);
-  assert.equal(state.drafts.main.affinityText, "12");
+  assert.equal(state.drafts.main.selection.preferred_model_id, "model-a");
   assert.equal(hubCanSave(state, "main"), false);
   assert.match(renderManagedAiConnection(state, "main"), /モデル情報が更新されました/);
   acceptHubProjection(state, newer, { refreshTargets: true });
   assert.equal(hubCanSave(state, "main"), true);
   assert.equal(state.drafts.main.target!.expectedCatalogRevision, "8");
-  assert.equal(state.drafts.main.affinityText, "12");
+  assert.equal(state.drafts.main.selection.preferred_model_id, "model-a");
 });
 
 test("an acknowledged local save advances only the untouched draft settings baseline", () => {
   const state = createHubUiState();
   const before = projection();
   acceptHubProjection(state, before);
-  editHubField(state, "main:model:model-a", "", true);
-  editHubField(state, "side_chat:model:model-b", "", true);
+  editHubField(state, "main:choice", "model-a", false);
+  editHubField(state, "side_chat:choice", "model-b", false);
   const side = structuredClone(state.drafts.side_chat);
   acceptHubProjection(state, projection({
     settings_revision: "2", main_confirmation: "confirmed",
@@ -202,8 +242,8 @@ test("local save receipt survives a passive poll arriving before the command res
   const state = createHubUiState();
   const before = projection();
   acceptHubProjection(state, before);
-  editHubField(state, "main:model:model-a", "", true);
-  editHubField(state, "side_chat:model:model-b", "", true);
+  editHubField(state, "main:choice", "model-a", false);
+  editHubField(state, "side_chat:choice", "model-b", false);
   const after = projection({ settings_revision: "2", side_chat_confirmation: "confirmed",
     side_chat_review: { hub_id: "hub-a", reviewed_revision: "7", selection: structuredClone(state.drafts.side_chat.selection) } });
   acceptHubProjection(state, after);
@@ -218,9 +258,8 @@ test("a newer catalog poll cannot be rolled back by a delayed local save receipt
   const state = createHubUiState();
   const before = projection({ connection_generation: "2" });
   acceptHubProjection(state, before);
-  editHubField(state, "main:model:model-a", "", true);
-  editHubField(state, "side_chat:model:model-b", "", true);
-  editHubField(state, "side_chat:affinity", "9", false);
+  editHubField(state, "main:choice", "model-a", false);
+  editHubField(state, "side_chat:choice", "model-b", false);
   editHubField(state, "approve:choice", "model-b", false);
   const drafts = structuredClone(state.drafts);
   const receipt = { ...before, settings_revision: "2", main_confirmation: "confirmed" as const,
@@ -239,7 +278,7 @@ test("a newer catalog poll cannot be rolled back by a delayed local save receipt
   assert.match(hubSaveFeedback(state, "side_chat"), /モデル情報が更新されました/);
   acceptHubProjection(state, newer, { refreshTargets: true });
   assert.equal(hubCanSave(state, "side_chat"), true);
-  assert.equal(state.drafts.side_chat.affinityText, "9");
+  assert.equal(state.drafts.side_chat.selection.preferred_model_id, "model-b");
 });
 
 test("a delayed local save receipt cannot replace newer same-revision lifecycle or runtime state", () => {
@@ -247,8 +286,8 @@ test("a delayed local save receipt cannot replace newer same-revision lifecycle 
     const state = createHubUiState();
     const before = projection({ connection_generation: "2" });
     acceptHubProjection(state, before);
-    editHubField(state, "main:model:model-a", "", true);
-    editHubField(state, "side_chat:model:model-b", "", true);
+    editHubField(state, "main:choice", "model-a", false);
+    editHubField(state, "side_chat:choice", "model-b", false);
     editHubField(state, "approve:choice", "model-b", false);
     const drafts = structuredClone(state.drafts);
     const receipt = { ...before, settings_revision: "2", main_confirmation: "confirmed" as const,
@@ -326,8 +365,8 @@ test("a local review acknowledgement may confirm only its own pre-acknowledgemen
   const state = createHubUiState();
   const before = projection({ connection_generation: "2", can_enable_main_hub: false });
   acceptHubProjection(state, before);
-  editHubField(state, "main:model:model-a", "", true);
-  editHubField(state, "side_chat:model:model-b", "", true);
+  editHubField(state, "main:choice", "model-a", false);
+  editHubField(state, "side_chat:choice", "model-b", false);
   const receipt = { ...before, settings_revision: "2", main_confirmation: "confirmed" as const, can_enable_main_hub: true,
     main_review: { hub_id: "hub-a", reviewed_revision: "7", selection: structuredClone(state.drafts.main.selection) } };
   acceptHubProjection(state, { ...receipt, main_confirmation: "unconfirmed", can_enable_main_hub: false });
@@ -346,8 +385,8 @@ test("local save receipt does not rebase external settings, catalog changes, con
     const state = createHubUiState();
     const before = projection();
     acceptHubProjection(state, before);
-    editHubField(state, "main:model:model-a", "", true);
-    editHubField(state, "side_chat:model:model-b", "", true);
+    editHubField(state, "main:choice", "model-a", false);
+    editHubField(state, "side_chat:choice", "model-b", false);
     if (conflict === "stale_draft") state.drafts.side_chat.target!.expectedSettingsRevision = "0";
     const target = structuredClone(state.drafts.side_chat.target);
     const after = projection({ settings_revision: "2", main_confirmation: "confirmed",
@@ -368,16 +407,16 @@ test("unchanged confirmed selection is saved, edits reverted to the saved value 
   const state = createHubUiState();
   const first = projection();
   acceptHubProjection(state, first);
-  editHubField(state, "main:model:model-a", "", true);
+  editHubField(state, "main:choice", "model-a", false);
   const saved = projection({ settings_revision: "2", main_confirmation: "confirmed",
     main_review: { hub_id: "hub-a", reviewed_revision: "7", selection: structuredClone(state.drafts.main.selection) } });
   acceptHubProjection(state, saved, { savedContext: "main" });
   assert.equal(hubCanSave(state, "main"), false);
   assert.match(hubSaveFeedback(state, "main"), /保存済み/);
   assert.match(renderManagedAiConnection(state, "main"), /data-action="hub-save-main"[^>]*disabled>モデル選択を保存/);
-  editHubField(state, "main:affinity", "4", false);
+  editHubField(state, "main:choice", "model-b", false);
   assert.equal(hubCanSave(state, "main"), true);
-  editHubField(state, "main:affinity", "1", false);
+  editHubField(state, "main:choice", "model-a", false);
   assert.equal(hubDraftHasChanges(state, "main"), false);
   assert.equal(hubCanSave(state, "main"), false);
   acceptHubProjection(state, { ...saved, main_confirmation: "unconfirmed" });
@@ -388,7 +427,7 @@ test("unchanged confirmed selection is saved, edits reverted to the saved value 
 test("stale draft guidance distinguishes settings changes from catalog and connection changes", () => {
   const state = createHubUiState();
   acceptHubProjection(state, projection());
-  editHubField(state, "main:model:model-a", "", true);
+  editHubField(state, "main:choice", "model-a", false);
   acceptHubProjection(state, projection({ settings_revision: "2" }));
   assert.match(hubSaveFeedback(state, "main"), /別の設定変更/);
   assert.doesNotMatch(hubSaveFeedback(state, "main"), /モデル情報が更新/);
@@ -471,20 +510,21 @@ test("unreverted choices and explicit/default source changes keep their original
   }
 });
 
-test("reverting one field does not discard another invalid field or its conflict target", () => {
+test("an invalid restored draft retains its conflict target until a valid choice is made", () => {
   for (const role of ["main", "side_chat", "approve"] as const) {
     const state = createHubUiState(), saved = savedRoleSelections();
     acceptHubProjection(state, saved);
-    editHubField(state, `${role}:affinity`, "invalid", false);
-    editHubField(state, `${role}:capabilities`, "tools", false);
-    editHubField(state, `${role}:capabilities`, "", false);
+    editHubField(state, `${role}:choice`, "model-b", false);
+    // Invalid state is a validation fixture, not an editable field on the current screen.
+    state.drafts[role].affinityText = "invalid";
     const target = structuredClone(state.drafts[role].target);
     acceptHubProjection(state, advanceHubOwner(saved, "connection"));
     assert.equal(state.drafts[role].affinityText, "invalid");
     assert.deepEqual(state.drafts[role].target, target);
     assert.equal(hubDraftHasChanges(state, role), true);
     assert.equal(hubCanSave(state, role), false);
-    editHubField(state, `${role}:affinity`, "1", false);
+    editHubField(state, `${role}:choice`, "model-a", false);
+    assert.equal(hubDraftHasChanges(state, role), false);
     editHubField(state, `${role}:choice`, "model-b", false);
     assert.equal(hubCanSave(state, role), true);
   }
@@ -506,7 +546,7 @@ test("late old generations and old settings cannot overwrite the current connect
   const state = createHubUiState();
   const current = projection({ connection_generation: "9007199254740993", settings_revision: "8" });
   acceptHubProjection(state, current);
-  editHubField(state, "main:model:model-a", "", true);
+  editHubField(state, "main:choice", "model-a", false);
   assert.equal(acceptHubProjection(state, projection({ connection_generation: "9007199254740992", settings_revision: "9" })), false);
   assert.equal(acceptHubProjection(state, projection({ connection_generation: "9007199254740994", settings_revision: "7" })), false);
   assert.equal(state.projection, current);
@@ -517,30 +557,31 @@ test("late old generations and old settings cannot overwrite the current connect
 
 test("catalog revisions stay monotonic within one connection without blocking null catalogs or reconnects", () => {
   const state = createHubUiState();
+  const accepted = () => state.projection;
   const first = projection();
   const current = { ...first, catalog: { ...first.catalog!, revision: "9007199254740993" } };
   acceptHubProjection(state, current);
   assert.equal(acceptHubProjection(state, { ...current,
     catalog: { ...current.catalog, revision: "9007199254740992" } }), false);
-  assert.equal(state.projection, current);
+  assert.equal(accepted(), current);
   const disconnected = { ...current, connection_generation: "2", status: "disconnected" as const, catalog: null };
   assert.equal(acceptHubProjection(state, disconnected), true);
-  assert.equal(state.projection!.catalog, null);
+  assert.equal(accepted()?.catalog, null);
   assert.equal(acceptHubProjection(state, current), false, "a late catalog cannot restore a revoked connection");
   const connecting = { ...disconnected, connection_generation: "3", status: "connecting" as const };
   assert.equal(acceptHubProjection(state, connecting), true);
   const reconnected = { ...first, connection_generation: "3" };
   assert.equal(acceptHubProjection(state, reconnected), true);
-  assert.equal(state.projection!.catalog!.revision, "7");
+  assert.equal(accepted()?.catalog?.revision, "7");
   assert.equal(acceptHubProjection(state, { ...reconnected, status: "error", catalog: null }), true);
-  assert.equal(state.projection!.catalog, null, "a catalog-less lifecycle result is not an older catalog");
+  assert.equal(accepted()?.catalog, null, "a catalog-less lifecycle result is not an older catalog");
 });
 
 test("an explicit different-Hub connection clears both old Hub drafts", () => {
   const state = createHubUiState();
   acceptHubProjection(state, projection());
-  editHubField(state, "main:model:model-a", "", true);
-  editHubField(state, "side_chat:model:model-b", "", true);
+  editHubField(state, "main:choice", "model-a", false);
+  editHubField(state, "side_chat:choice", "model-b", false);
   const next = projection();
   acceptHubProjection(state, { ...next, hub_id: "hub-b", catalog: { ...next.catalog!, hub_id: "hub-b" } }, { connected: true });
   assert.deepEqual(state.drafts.main.selection.allowed_model_ids, []);
@@ -548,24 +589,29 @@ test("an explicit different-Hub connection clears both old Hub drafts", () => {
   assert.equal(state.drafts.main.dirty, false);
 });
 
-test("capability intersection, removed models and preferred-wait restrictions block invalid review", () => {
-  const state = createHubUiState();
-  acceptHubProjection(state, projection());
-  editHubField(state, "main:model:model-a", "", true);
-  editHubField(state, "main:model:model-b", "", true);
-  editHubField(state, "main:capabilities", "tools, vision", false);
-  assert.match(hubSelectionError(state.drafts.main, state.projection!.catalog)!, /満たすものがありません/);
-  editHubField(state, "main:capabilities", "vision", false);
-  assert.match(hubSelectionError(state.drafts.main, state.projection!.catalog)!, /優先モデル/);
-  editHubField(state, "main:wait", "allow_selected_fallback", false);
-  assert.equal(hubCanSave(state, "main"), true);
-  editHubField(state, "main:model:model-removed", "", true);
-  assert.match(hubSelectionError(state.drafts.main, state.projection!.catalog)!, /削除/);
-  editHubField(state, "main:affinity", "101", false);
-  assert.equal(hubSelectionFromDraft(state.drafts.main), null);
+test("multi-model recommendations reject incompatible capabilities, missing models and invalid affinity", () => {
+  function recommendation(capabilities: string[], fallback = false, removed = false, affinity = 1) {
+    const state = createHubUiState();
+    const recommended_main_selection = {
+      allowed_model_ids: removed ? ["model-a", "model-removed"] : ["model-a", "model-b"],
+      preferred_model_id: "model-a", required_capabilities: capabilities,
+      wait_policy: fallback ? "allow_selected_fallback" as const : "wait_for_preferred" as const,
+      affinity_turns: affinity,
+    };
+    acceptHubProjection(state, projection({ recommended_main_selection }));
+    editHubField(state, "main:choice", ":hub-default", false);
+    assert.equal(state.drafts.main.usesDefault, true);
+    return state;
+  }
+  const error = (state: ReturnType<typeof recommendation>) => hubSelectionError(state.drafts.main, state.projection!.catalog)!;
+  assert.match(error(recommendation(["tools", "vision"])), /満たすものがありません/);
+  assert.match(error(recommendation(["vision"])), /優先モデル/);
+  assert.equal(hubCanSave(recommendation(["vision"], true), "main"), true);
+  assert.match(error(recommendation([], true, true)), /削除/);
+  assert.equal(hubSelectionFromDraft(recommendation([], false, false, 101).drafts.main), null);
 });
 
-test("connection drafts survive polling and tokens never enter UI state or rendered HTML", () => {
+test("retained connection command drafts survive polling and tokens never enter UI state or rendered HTML", () => {
   const state = createHubUiState();
   editHubField(state, "endpoint", "127.0.0.1:5000", false);
   editHubField(state, "label", "編集している端末", false);
@@ -584,7 +630,7 @@ test("Hub catalog labels and IDs are escaped in markup, and disconnected reviews
   const current = projection();
   current.catalog!.models[0] = { id: 'model-"<script>', label: '<img onerror="bad">', capabilities: ["tools"] };
   acceptHubProjection(state, current);
-  editHubField(state, 'main:model:model-"<script>', "", true);
+  editHubField(state, "main:choice", 'model-"<script>', false);
   const html = renderManagedAiConnection(state, "main");
   assert.doesNotMatch(html, /<script>|<img onerror/);
   assert.match(html, /&lt;img onerror=/);

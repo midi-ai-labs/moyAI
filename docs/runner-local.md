@@ -41,7 +41,7 @@ moyai-runner list --runner $runnerId
 
 `--single-agent` は今回の実行だけ子 Agent を無効にします。グローバル設定の `multi_agent.enabled = false` であれば省略できます。既存セッションへ新しいユーザー指示を送る場合は `--session <session ID>` も指定します。子 Agent の記録を持つセッションと遠隔受入のセッションは、この入口では再開しません。通常のセッション・workspace・turn の検証を通るため、実行中の別 turn を上書きしません。
 
-モデル接続・permission は通常のローカル設定を使います。`default` で追加承認が必要な操作だけ `waiting_approval` になり、`status` が返す正確な `approval_id` で回答します。`auto_review` と `full_access` の意味は既存の Agent と同じです。フルアクセスでも OS の管理者権限へは昇格しません。
+モデル接続と承認方法には通常のローカル設定を使います。既定の「代理で承認」（`auto_review`）では、同じ操作を続けて3回求めたときや、代理承認が続けて3回見送ったときに `waiting_approval` になります。`status` が返す正確な `approval_id` で回答します。フルアクセス（`full_access`）でも OS の管理者権限へは昇格しません。
 
 ```powershell
 moyai-runner approve --runner $runnerId --run $runId --approval <approval_id> approve

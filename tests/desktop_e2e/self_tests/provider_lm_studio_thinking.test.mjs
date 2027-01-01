@@ -51,7 +51,7 @@ const CONFIG_FIELDS = Object.freeze([
   { key: "approve.model", value: "guardian" },
   { key: "approve.api_key_env", value: "UNCHANGED_APPROVE_KEY" },
   { key: "model.supports_tools", value: "true" },
-  { key: "permissions.access_mode", value: "default" },
+  { key: "permissions.access_mode", value: "auto_review" },
 ]);
 
 function settingsSurface({ projection = {}, settings = {}, surface = {} } = {}) {
@@ -285,7 +285,7 @@ test("fixture leaves LM Studio sampling and thinking at host defaults", () => {
   assert.doesNotMatch(config, /^max_output_tokens\s*=/m);
   assert.doesNotMatch(config, /reasoning_(?:effort|summary)|supports_reasoning|temperature|top_p|top_k|presence_penalty|frequency_penalty|seed\s*=|stop(?:_sequences)?\s*=|\[model\.extra_body_json\]/);
   assert.match(config, /supports_tools = true/);
-  assert.match(config, /access_mode = "default"/);
+  assert.match(config, /access_mode = "auto_review"/);
   assert.match(config, /\[format\]\ndefault_newline = "lf"\nensure_trailing_newline = true/);
   assert.doesNotMatch(config, /^max_retries\s*=/m);
   assert.doesNotMatch(config, /qwen\/qwen3\.8-27b|127\.0\.0\.1:1234/);

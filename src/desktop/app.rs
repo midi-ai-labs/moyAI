@@ -1682,10 +1682,7 @@ impl DesktopController {
             state.startup.resume_onboarding(intent);
             state.apply_startup_overlay();
         }
-        if let Some(opacity) = preferences.window_opacity_percent {
-            state.set_window_opacity_percent(opacity);
-        }
-        state.view.next_prompt_enabled = preferences.next_prompt_enabled.unwrap_or(true);
+        Self::apply_view_preferences(&mut state, &preferences);
         let mut loaded_agent_activity_records = None;
         if let Some(session_id) = args.session_id.or_else(|| state.selected_session_id()) {
             let detail = load_session_detail(&app, session_id).await?;
@@ -3741,6 +3738,13 @@ impl DesktopController {
         );
         self.state
             .set_status_message("停止する処理を確認しています…");
+    }
+
+    fn apply_view_preferences(state: &mut DesktopState, preferences: &DesktopPreferences) {
+        if let Some(opacity) = preferences.window_opacity_percent {
+            state.set_window_opacity_percent(opacity);
+        }
+        state.view.next_prompt_enabled = preferences.next_prompt_enabled.unwrap_or(true);
     }
 
     pub(crate) fn set_window_opacity_percent(&mut self, percent: i32) {

@@ -11,6 +11,10 @@ import {
   INITIAL_SETUP_SECRET_SENTINEL,
   INITIAL_SETUP_STEPS,
   createSettingsInitialSetupScenario,
+  createPersonalInitialSetupScenario,
+  createApproveInitialSetupScenario,
+  importedApproveMatches,
+  initialSetupImportChoiceReady,
   createStableInitialSetupClosedDecision,
   expectedInitialSetupFinishCommand,
   importedSecretEditorReady,
@@ -18,6 +22,7 @@ import {
   initialSetupImportConfig,
   initialSetupImportedPublicOverrides,
   initialSetupImportedApproveAbsent,
+  approvePreviewMatches,
   initialSetupStepReady,
   initialSetupHostingUnavailableReady,
   initialSetupPurposeButtonsReady,
@@ -69,8 +74,9 @@ function surface(step = "start", overrides = {}) {
       next: { count: step === "finish" ? 0 : 1, visible: step !== "finish", enabled: step !== "finish", label_contained: true, label_line_count: 1 },
       back: { count: step === "start" ? 0 : 1, visible: step !== "start", enabled: step !== "start" },
       finish: { count: step === "finish" ? 1 : 0, visible: step === "finish", enabled: step === "finish", label_contained: true, label_line_count: 1 },
-      import_config: { count: step === "start" ? 1 : 0, visible: step === "start", enabled: step === "start" },
-      import_source: { count: step === "start" ? 1 : 0, visible: step === "start", text: "キャンセルした場合、現在のdraftは変わりません。" },
+      other_ways: { count: step === "start" ? 1 : 0, visible: step === "start", open: false },
+      import_config: { count: step === "start" ? 1 : 0, visible: false, enabled: step === "start" },
+      import_source: { count: step === "start" ? 1 : 0, visible: false, text: null },
       provider: {
         profile: {
           count: step === "provider" ? 1 : 0,
@@ -114,6 +120,16 @@ function surface(step = "start", overrides = {}) {
 test("Initial Setup predicate requires the exact fullscreen welcome or settings steps and zero-network owner", () => {
   for (const step of INITIAL_SETUP_STEPS) {
     assert.equal(initialSetupStepReady(surface(step), [], step, workspace), true, step);
+  }
+  const wrongStep = surface("model");
+  wrongStep.wizard.step_rows.find(row => row.step === "model").current = null;
+  assert.equal(initialSetupStepReady(wrongStep, [], "model", workspace), false);
+  wrongStep.wizard.step_rows.find(row => row.step === "provider").current = "step";
+  assert.equal(initialSetupStepReady(wrongStep, [], "model", workspace), false);
+  for (const generation of [7, "07", "18446744073709551616"]) {
+    const stale = surface("start");
+    stale.projection.startup.setup_target.setupGeneration = generation;
+    assert.equal(initialSetupStepReady(stale, [], "start", workspace), false);
   }
   const staleWelcome = surface("start");
   staleWelcome.wizard.step_rows = INITIAL_SETUP_STEPS.map(step => ({ step, visible: true, current: step === "start" ? "step" : null }));
@@ -160,6 +176,21 @@ test("Initial Setup predicate requires the exact fullscreen welcome or settings 
   }
 });
 
+test("the welcome offers import through an explicit, enabled disclosure", () => {
+  const candidate = surface();
+  assert.equal(initialSetupImportChoiceReady(candidate, false), true);
+  assert.equal(initialSetupImportChoiceReady(candidate, true), false);
+  candidate.wizard.import_config.visible = true;
+  assert.equal(initialSetupStepReady(candidate, [], "start", workspace), false);
+  candidate.wizard.other_ways.open = true;
+  assert.equal(initialSetupImportChoiceReady(candidate, true), true);
+  candidate.wizard.import_config.enabled = false;
+  assert.equal(initialSetupImportChoiceReady(candidate, true), false);
+  candidate.wizard.import_config.enabled = true;
+  candidate.wizard.other_ways.visible = false;
+  assert.equal(initialSetupImportChoiceReady(candidate, true), false);
+});
+
 test("Initial Setup rejects a visible enabled primary action with wrapped or overflowing text", () => {
   for (const [step, action] of [["start", "next"], ["finish", "finish"]]) {
     for (const change of [{ label_contained: false }, { label_line_count: 2 }]) {
@@ -170,21 +201,41 @@ test("Initial Setup rejects a visible enabled primary action with wrapped or ove
   }
 });
 
+function purposeButtons() {
+  return [
+    ["execution", "チームの仕事をこのPCで実行する"],
+    ["personal", "自分のPCで使う"],
+    ["team", "チームに参加する"],
+    ["hosting", "チーム環境を用意する"],
+  ].map(([kind, label]) => ({
+    action: "initial-setup-" + kind, label: "選ぶ: " + label, count: 1, visible: true, enabled: true,
+    label_contained: true, label_line_count: 1,
+  }));
+}
+
 test("missing Hub guidance must be normally visible while every initial purpose remains actionable", () => {
   const value = {
-    surface: { projection: { overlay: "initial_setup", startup: { initial_setup_required: true, onboarding_intent: "hosting" } }, wizard: { current_step: "start" }, visible_fatal_count: 0 },
-    notice: { visible: true, details_open: false, text: "Hub単体版のSetup-Hub.cmdで導入するか、既存の管理PCでHubを起動してください。", purposes: ["personal", "team", "hosting"].map(kind => ({ action: `initial-setup-${kind}`, enabled: true })) },
+    surface: { projection: { overlay: "initial_setup", startup: { initial_setup_required: true, onboarding_intent: "hosting" } }, wizard: { current_step: "start", purposes: purposeButtons() }, visible_fatal_count: 0 },
+    notice: { visible: true, details_open: false, text: "Hub単体版のSetup-Hub.cmdで導入するか、既存の管理PCでHubを起動してください。" },
   };
   assert.equal(initialSetupHostingUnavailableReady(value), true);
   assert.equal(initialSetupHostingUnavailableReady({ ...value, notice: { ...value.notice, text: "技術詳細を参照" } }), false);
   assert.equal(initialSetupHostingUnavailableReady({ ...value, notice: { ...value.notice, details_open: true } }), false);
-  value.notice.purposes[0].enabled = false;
+  value.surface.wizard.purposes[0].enabled = false;
   assert.equal(initialSetupHostingUnavailableReady(value), false);
 });
 
-test("all three purpose labels fit the visible action without wrapping or clipping", () => {
-  const button = { count: 1, visible: true, enabled: true, label_contained: true, label_line_count: 1 };
-  const value = { wizard: { current_step: "start", purposes: [{ ...button }, { ...button }, { ...button }] } };
+test("all four purposes are distinct, labelled, enabled, visible and fit without clipping", () => {
+  const value = { wizard: { current_step: "start", purposes: purposeButtons() } };
+  const choices = value.wizard.purposes;
+  for (const changed of [choices.slice(1), [...choices.slice(1), choices[1]], [...choices, choices[0]]]) {
+    assert.equal(initialSetupPurposeButtonsReady({ wizard: { ...value.wizard, purposes: changed } }), false);
+  }
+  for (const patch of [{ visible: false }, { count: 2 }, { enabled: false }, { label: choices[2].label }]) {
+    const wrong = structuredClone(value);
+    Object.assign(wrong.wizard.purposes[0], patch);
+    assert.equal(initialSetupPurposeButtonsReady(wrong), false);
+  }
   assert.equal(initialSetupPurposeButtonsReady(value), true);
   value.wizard.purposes[0].label_line_count = 6;
   assert.equal(initialSetupPurposeButtonsReady(value), false);
@@ -248,6 +299,8 @@ test("Initial Setup import keeps a configured secret blank across public project
     },
     wizard: {
       ...surface("start").wizard,
+      other_ways: { count: 1, visible: true, open: true },
+      import_config: { count: 1, visible: true, enabled: true },
       import_source: { count: 1, visible: true, text: `読込元: ${sourcePath}。内容はまだ保存されていません。` },
     },
   });
@@ -273,42 +326,52 @@ test("Initial Setup import keeps a configured secret blank across public project
   assert.equal((fixture.match(new RegExp(INITIAL_SETUP_SECRET_SENTINEL, "g")) ?? []).length, 1);
 });
 
-test("Main-only import sends inherited Approve differences while omitting unchanged Approve fields", () => {
-  const baseUrl = "http://127.0.0.1:43111";
-  const importedPublic = initialSetupImportedPublicOverrides(baseUrl);
-  const beforeImport = surface("finish");
-  const savedApprove = {
-    "approve.base_url": baseUrl,
-    "approve.model": "e2e/scripted-responses",
-    "approve.provider_profile": INITIAL_SETUP_PROVIDER_PROFILE,
-    "approve.api_key_env": "",
-    "approve.context_window": "65536",
-    "approve.request_timeout_ms": "3600000",
-    "approve.connect_timeout_ms": "10000",
-    "approve.max_retries": "2",
-  };
-  beforeImport.projection.config_fields = Object.entries(importedPublic).map(([key, text]) => ({
-    key,
-    value: Object.hasOwn(savedApprove, key) ? savedApprove[key] : text,
+test("the Main-only import displays eight inherited values but sends no Approve edits", () => {
+  const imported = initialSetupImportedPublicOverrides("http://127.0.0.1:43111");
+  const preview = ["base_url", "model", "provider_profile", "api_key_env", "context_window",
+    "request_timeout_ms", "connect_timeout_ms", "max_retries"].map(suffix => ({
+    key: "approve." + suffix, value: imported["model." + suffix],
   }));
-  const command = expectedInitialSetupFinishCommand(beforeImport, INITIAL_SETUP_IMPORT_GENERATION, importedPublic);
-  assert.deepEqual(command.args.values.filter(field => field.key.startsWith("approve.")), [
-    { key: "approve.api_key_env", text: INITIAL_SETUP_PROVIDER_API_KEY_ENV },
-    { key: "approve.request_timeout_ms", text: "120000" },
-    { key: "approve.max_retries", text: "0" },
-  ]);
-  for (const suffix of ["base_url", "model", "provider_profile", "api_key_env", "context_window", "request_timeout_ms", "connect_timeout_ms", "max_retries"]) {
-    assert.equal(importedPublic[`approve.${suffix}`], importedPublic[`model.${suffix}`]);
+  assert.equal(approvePreviewMatches(preview, imported), true);
+  assert.equal(approvePreviewMatches([...preview.slice(1), preview[2]], imported), false);
+  assert.equal(approvePreviewMatches(preview.map(field =>
+    field.key === "approve.max_retries" ? { ...field, value: "0" } : field), imported), false);
+  const beforeImport = surface("finish");
+  for (const retries of ["2", "10"]) {
+    beforeImport.projection.config_fields = [
+      ...Object.entries(imported).map(([key, value]) => ({ key, value })),
+      ...preview.map(field => ({ key: field.key, value: field.key === "approve.max_retries" ? retries : "" })),
+    ];
+    const command = expectedInitialSetupFinishCommand(beforeImport, INITIAL_SETUP_IMPORT_GENERATION, imported);
+    assert.equal(command.args.values.find(value => value.key === "model.max_retries")?.text, "10");
+    assert.deepEqual(command.args.values.filter(value => value.key.startsWith("approve.")), []);
+    const snapshot = { found: true, sequence: 1, dropped_through: 0, calls: [{ sequence: 1, ...command }] };
+    assertExactDesktopCommandSequence(snapshot, { expected: [command] });
+    const copied = structuredClone(command);
+    copied.args.values.push({ key: "approve.model", text: imported["model.model"] });
+    assert.throws(() => assertExactDesktopCommandSequence(snapshot, { expected: [copied] }),
+      { code: "desktop-command-probe-call-mismatch" });
+    assert.equal(JSON.stringify(command).includes(INITIAL_SETUP_SECRET_SENTINEL), false);
   }
-  const snapshot = { found: true, sequence: 1, dropped_through: 0, calls: [{ sequence: 1, ...command }] };
-  assertExactDesktopCommandSequence(snapshot, { expected: [command] });
-  const obsolete = structuredClone(command);
-  obsolete.args.values = obsolete.args.values.filter(field => !field.key.startsWith("approve."));
-  assert.throws(() => assertExactDesktopCommandSequence(snapshot, { expected: [obsolete] }), { code: "desktop-command-probe-call-mismatch" });
-  const completeApprove = structuredClone(command);
-  completeApprove.args.values.push({ key: "approve.model", text: "e2e/scripted-responses" });
-  assert.throws(() => assertExactDesktopCommandSequence(snapshot, { expected: [completeApprove] }), { code: "desktop-command-probe-call-mismatch" });
-  assert.equal(JSON.stringify(command).includes(INITIAL_SETUP_SECRET_SENTINEL), false);
+});
+
+test("explicit Approve import must survive independently in the file and reopened projection", () => {
+  const url = "http://127.0.0.1:43111";
+  const main = initialSetupImportedPublicOverrides(url);
+  const file = initialSetupImportConfig(url, INITIAL_SETUP_SECRET_SENTINEL, true);
+  const config_fields = Object.entries({
+    base_url: url, model: "e2e/independent-judge", provider_profile: INITIAL_SETUP_PROVIDER_PROFILE,
+    api_key_env: "MOYAI_E2E_APPROVE_KEY", context_window: "32768", request_timeout_ms: "120000",
+    connect_timeout_ms: "10000", max_retries: "10",
+  }).map(([key, value]) => ({ key: "approve." + key, value }));
+  const projection = { config_fields, approve_model_configured: true };
+  assert.equal(importedApproveMatches(projection, file, main, true), true);
+  assert.equal(importedApproveMatches(projection, initialSetupImportConfig(url), main, true), false);
+  assert.equal(importedApproveMatches({ ...projection, approve_model_configured: false }, file, main, true), false);
+  for (const field of config_fields) {
+    const wrong = config_fields.map(other => other === field ? { ...other, value: "wrong" } : other);
+    assert.equal(importedApproveMatches({ ...projection, config_fields: wrong }, file, main, true), false);
+  }
 });
 
 test("Main-only import requires the absent Approve role in both saved TOML and reopened public state", () => {
@@ -354,8 +417,16 @@ test("Initial Setup scenario is a fresh common-runner contract with late-bound s
   const second = createSettingsInitialSetupScenario();
   assert.notEqual(first, second);
   assert.equal(first.id, "settings.initial-setup");
+  const personal = createPersonalInitialSetupScenario();
+  assert.equal(personal.id, "settings.initial-setup-personal");
+  assert.deepEqual(personal.environment, {});
+  const approve = createApproveInitialSetupScenario();
+  assert.equal(approve.id, "settings.initial-setup-approve");
+  assert.deepEqual(approve.environment, {});
   assert.deepEqual(first.environment, {});
   for (const method of ["prepare", "execute", "requestGracefulExit", "quiesce", "cleanup"]) {
     assert.equal(typeof first[method], "function", method);
+    assert.equal(typeof personal[method], "function", method);
+    assert.equal(typeof approve[method], "function", method);
   }
 });

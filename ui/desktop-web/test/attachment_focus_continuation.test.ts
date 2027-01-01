@@ -7,17 +7,13 @@ import {
   reconcileAttachmentFocusContinuation,
 } from "../src/attachment_focus_continuation.ts";
 import type { DesktopViewState } from "../src/types.ts";
+import { desktopState, sessionRow } from "./desktop_state_fixture.ts";
 
 function state(
   paths: string[],
   overrides: Partial<DesktopViewState> = {},
 ): DesktopViewState {
-  return {
-    workspace_path: "C:/workspace",
-    project_rows: [{ project_id: "project-a", label: "Project A", path: "C:/workspace" }],
-    selected_project_index: 0,
-    session_rows: [{ session_id: "session-a" }],
-    selected_session_index: 0,
+  return desktopState({
     attached_images: paths,
     draft_target: {
       workspacePath: "C:/workspace",
@@ -25,7 +21,7 @@ function state(
       ownerGeneration: "7",
     },
     ...overrides,
-  } as DesktopViewState;
+  }, "session-a");
 }
 
 function draftArgs(current: DesktopViewState): Record<string, unknown> {
@@ -82,7 +78,7 @@ test("attachment focus continuation is fenced by owner and exact mutation", () =
 
   const wrongOwner = state([], {
     draft_target: { ...before.draft_target, sessionId: "session-b", ownerGeneration: "8" },
-    session_rows: [{ session_id: "session-b" }],
+    session_rows: [sessionRow("session-b", "Session B")],
   });
   assert.deepEqual(
     reconcileAttachmentFocusContinuation(continuation, wrongOwner, "browse_image"),

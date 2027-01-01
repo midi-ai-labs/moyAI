@@ -86,9 +86,8 @@ impl OwnedProbe {
 }
 impl Drop for OwnedProbe {
     fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            let _ = self.child.kill();
-        }
+        // Even the owner probe has its own release deadline. On assertion
+        // failure, let it drop the lease before the temporary PC is removed.
         let _ = self.child.wait();
     }
 }
@@ -142,10 +141,14 @@ fn desktop_test_resource_probe() {
     assert!(root.is_absolute());
     let mode = std::env::var("MOYAI_RESOURCE_PROBE_MODE").unwrap();
     if mode == "missing_runner" {
-        assert!(
-            crate::runner::operations::launch().is_err(),
-            "An isolated Desktop launched the normal machine Runner"
+        assert_eq!(
+            registry_directory().unwrap(),
+            root.join("resource-admission")
         );
+        let error = crate::runner::operations::launch()
+            .expect_err("An isolated Desktop launched the normal machine Runner");
+        // A missing adjacent executable alone must not satisfy the isolation check.
+        assert!(error.message.contains("E2E Runner"), "{error}");
         assert!(!root.join("data/runner.log").exists());
         return;
     }

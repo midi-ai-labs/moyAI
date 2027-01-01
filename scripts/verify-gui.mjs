@@ -1,8 +1,10 @@
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { mkdir, readFile, writeFile, open } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, readFile, readdir, writeFile, open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { parseSuiteArguments, runSuite } from "../tests/desktop_e2e/run_suite.mjs";
+import { GUI_SUITES, parseSuiteArguments, runSuite } from "../tests/desktop_e2e/run_suite.mjs";
 import { freshExecutionId } from "../tests/desktop_e2e/run_scenario.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -49,7 +51,66 @@ async function runStage(stage, root) {
   } finally { await log.close(); }
 }
 
-export async function verifyGui(options, { run = runStage, gui = runSuite, output = console.log, artifactRoot } = {}) {
+async function fileDigest(filename) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filename)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+// Match the package gate. Never replace the workspace helper or change the installed service.
+export async function desktopTestBinary(binary, root, installed) {
+  const directory = path.dirname(binary);
+  const helper = "moyai-sandbox.exe";
+  const expected = await fileDigest(installed);
+  if (await fileDigest(path.join(directory, helper)) === expected) return binary;
+  const layout = path.join(root, "installed-helper-layout");
+  await mkdir(layout);
+  for (const name of ["moyai-desktop.exe", "moyai.exe", "moyai-runner.exe", "moyai-cleanup-desktop.exe", helper]) {
+    const source = name === helper ? installed : path.join(directory, name);
+    const target = path.join(layout, name);
+    const digest = name === helper ? expected : await fileDigest(source);
+    await copyFile(source, target);
+    if (await fileDigest(target) !== digest) throw new Error("GUI layout did not retain the expected binary");
+  }
+  return path.join(layout, path.basename(binary));
+}
+
+async function verifyDesktopWindow(options, { output }) {
+  if (options.list || process.platform !== "win32") return runSuite(options, { output });
+  const root = options.artifactParent;
+  if (process.env.MOYAI_HOSTED_GUI) {
+    if (process.env.MOYAI_HOSTED_GUI !== "github-hosted" || !options.automationOnly || options.desktopIsolation === "fixture") {
+      throw new Error("Hosted automation requires a disposable runner and the ordinary Desktop");
+    }
+    // The job remains read-only on GitHub. Only this VM receives the freshly built service.
+    const exitCode = await new Promise((resolve, reject) => {
+      const child = spawn("powershell.exe", ["-NoProfile", "-File", "scripts/ci-desktop-gui.ps1",
+        "-Desktop", options.binary, "-EvidenceRoot", root, "-Suite", options.suite], {
+        cwd: repository, windowsHide: true, shell: false, stdio: "inherit",
+      });
+      child.once("error", reject);
+      child.once("close", code => resolve(Number.isInteger(code) ? code : 1));
+    });
+    const parent = path.join(root, "standard-user");
+    const suites = (await readdir(parent)).filter(name => name.startsWith("suite-"));
+    if (suites.length !== 1) throw new Error("Expected one hosted Desktop suite");
+    const summary = JSON.parse(await readFile(path.join(parent, suites[0], "public-summary.json"), "utf8"));
+    const digest = await fileDigest(options.binary);
+    if (summary.suite !== options.suite || summary.desktop_isolation !== "user-wide" || summary.automation !== "pass"
+        || summary.expected_cases !== GUI_SUITES[options.suite].length || summary.executed_cases !== summary.expected_cases
+        || !GUI_SUITES[options.suite].every((id, index) => summary.cases[index]?.scenario === id
+          && summary.cases[index].binary_sha256 === digest && summary.cases[index].automation === "pass")) {
+      throw new Error("Hosted Desktop evidence is incomplete");
+    }
+    return { exitCode, summary };
+  }
+  const installed = path.join(process.env.ProgramFiles, "moyAI", "SandboxService", "moyai-sandbox.exe");
+  const binary = await desktopTestBinary(options.binary, root, installed);
+  if (binary !== options.binary) output("GUI check: testing the built Desktop with the installed sandbox helper in an isolated copy.");
+  return runSuite({ ...options, binary }, { output });
+}
+
+export async function verifyGui(options, { run = runStage, gui = verifyDesktopWindow, output = console.log, artifactRoot } = {}) {
   if (options.binary) throw new TypeError("verify:gui builds its own binary; use test:gui for a prebuilt binary");
   if (options.list) return gui(options, { output });
   const parent = path.resolve(options.artifactParent ?? path.join(repository, "../project_sandbox/desktop-gui"));
@@ -86,7 +147,7 @@ export async function verifyGui(options, { run = runStage, gui = runSuite, outpu
     report.gui = { status: outcome.summary.status, automation: outcome.summary.automation,
       executed_cases: outcome.summary.executed_cases, expected_cases: outcome.summary.expected_cases,
       pending_manual_cases: outcome.summary.pending_manual_cases };
-    report.status = outcome.summary.status;
+    report.status = outcome.exitCode !== 0 && outcome.summary.automation === "pass" && options.automationOnly ? "failed" : outcome.summary.status;
     exitCode = outcome.exitCode;
     return { exitCode, root, report };
   } catch (error) {

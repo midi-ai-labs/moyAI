@@ -1,8 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sharedEntryReady, sharedSettingsClosed, sharedApprovalParked, sharedRenameEditorRetained } from "../scenarios/shared_work_entry.mjs";
+import { sharedHistoryMatches, sharedEntryReady, sharedSettingsClosed, sharedApprovalParked, sharedRenameEditorRetained } from "../scenarios/shared_work_entry.mjs";
 import { rememberedRestartAccepted, sharedActionTarget, sharedWorkSurfaceMatches, waitForSharedComposer } from "../scenarios/shared_work_navigation.mjs";
 import { action, hubSettingsCloseTarget } from "../scenarios/hub_browser_enrollment.mjs";
+
+test("shared history keeps only the exact reverse range from the selected conversation", () => {
+  const ids = ["first", "second", "third"];
+  const jobs = ids.toReversed().map(id => ({ job: { id, conversation_id: "conversation" } }));
+  const history = { project_id: "p", conversation_id: "conversation", jobs, next_before: null };
+  const check = (changes, count = 3) => sharedHistoryMatches({
+    selected_project_id: "p", selected_conversation_id: "conversation", conversation_history: { ...history, ...changes },
+  }, ids, count);
+  assert.ok(check({}));
+  assert.ok(check({ jobs: jobs.slice(0, 2), next_before: 2 }, 2));
+  assert.equal(check({ jobs: jobs.slice(0, 2) }, 2), false);
+  assert.equal(check({ next_before: 2 }), false);
+  for (const changes of [{ project_id: "wrong" }, { conversation_id: "other" }, { jobs: jobs.toReversed() },
+    { jobs: [jobs[0], jobs[0], jobs[2]] }, { jobs: [jobs[0], jobs[1], { job: { id: "first", conversation_id: "other" } }] }]) {
+    assert.equal(check(changes), false);
+  }
+});
 
 test("a shared action waits through project-switch pending before dispatch becomes eligible", async () => {
   const target = sharedActionTarget("new-conversation");

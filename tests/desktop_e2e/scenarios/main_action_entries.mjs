@@ -25,7 +25,7 @@ export function entryDomFailures(value, step={}) {
   const title=p?.selected_session_index<0?'新しいチャット':p?.selected_session_title;
   if(!shell||shell.title!==title||value?.status?.text!==p?.status_message)failures.push('title-status-dom');
   if(step.access!==undefined){
-    const label={default:'承認を求める',auto_review:'代理で承認',full_access:'フルアクセス'}[step.access];
+    const label={auto_review:'代理で承認',full_access:'フルアクセス'}[step.access];
     if(!label||shell?.access?.length!==1||shell.access[0].label!==label||shell.access[0].disabled)failures.push('access-dom');
   }
   if(step.archived!==undefined&&(shell?.archive?.length!==1||shell.archive[0].selected!==step.archived||shell.archive[0].disabled))failures.push('archive-dom');
@@ -37,9 +37,8 @@ export const SHORTCUT_ENTRY_STEPS=Object.freeze([
   {action:'show-command-palette',overlay:'command_palette',command:'show_command_palette'},
   {action:'toggle-session-archived-search',archived:true,command:'set_session_search_include_archived'},
   {action:'toggle-session-archived-search',archived:false,command:'set_session_search_include_archived'},
-  {action:'toggle-access',access:'auto_review',command:'toggle_access_mode'},
   {action:'toggle-access',access:'full_access',command:'toggle_access_mode'},
-  {action:'toggle-access',access:'default',command:'toggle_access_mode'},
+  {action:'toggle-access',access:'auto_review',command:'toggle_access_mode'},
 ]);
 export async function activateMainActionEntry(d,id,entry) {
   if(!['shortcuts','palette'].includes(entry))throw new TypeError('Unknown Main action entry');
@@ -92,7 +91,7 @@ export function shortcutResultFailures(value,before,step,ledger,currentLedger){
 }
 export async function exerciseShortcutRows(d){
   const initial=await observeEntryControls(d),ledger=structuredClone(d.provider.requestLedger);
-  if(initial.p.access_label!=='default'||initial.p.session_search_include_archived)throw fail(d,'Shortcuts fixture must begin with default access and ordinary search',initial);
+  if(initial.p.access_label!=='auto_review'||initial.p.session_search_include_archived)throw fail(d,'Shortcuts fixture must begin with delegated approval and ordinary search',initial);
   for(const step of SHORTCUT_ENTRY_STEPS){
     const before=await observeEntryControls(d),activated=await activateMainActionEntry(d,step.action,'shortcuts');
     const result=await d.wait('Shortcut row changes exact intended state and visible DOM',()=>observeEntryControls(d),v=>shortcutResultFailures(v,before,step,ledger,d.provider.requestLedger).length===0);

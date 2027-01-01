@@ -70,7 +70,11 @@ test("cleanup preserves a preflight block and requires graceful zero-state after
     forced_profile_process_ids: [],
   };
   assert.equal(exactCleanupPassed({ acquisition: "not_run", gracefulExit: { requested: false }, cleanup: zero }), true);
-  assert.equal(exactCleanupPassed({ acquisition: "fail", gracefulExit: { requested: false }, cleanup: { ...zero, forced_desktop: true } }), true);
+  for (const acquisition of ["not_run", "fail", "pass"]) {
+    for (const failed of [{ forced_desktop: true }, { forced_profile_process_ids: [42] }, { desktop_exited: false }]) {
+      assert.equal(exactCleanupPassed({ acquisition, gracefulExit: { requested: true }, cleanup: { ...zero, ...failed } }), false);
+    }
+  }
   assert.equal(exactCleanupPassed({ acquisition: "pass", gracefulExit: { requested: true }, cleanup: zero }), true);
   assert.equal(exactCleanupPassed({ acquisition: "pass", gracefulExit: { requested: false }, cleanup: zero }), false);
   assert.equal(exactCleanupPassed({ acquisition: "pass", gracefulExit: { requested: true }, cleanup: { ...zero, forced_desktop: true } }), false);

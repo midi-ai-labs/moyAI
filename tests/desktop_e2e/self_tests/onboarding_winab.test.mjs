@@ -2,8 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { onboardingImplementationReply, INPUT_NAME, SCRIPT_NAME, RESULT_NAME } from "../fixtures/onboarding_implementation.mjs";
-import { createOnboardingWinAbScenario, implementedArtifactsAccepted, approvalVisibleBeforeScroll, latestArtifactVersion, completedRequestorIdentityAccepted, ordinaryChatDraftOwnerReady,
+import { createOnboardingWinAbScenario, implementedArtifactsAccepted, protectedShellApprovalVisible, approvalVisibleBeforeScroll, latestArtifactVersion, completedRequestorIdentityAccepted, ordinaryChatDraftOwnerReady,
   takeOnboardingUpstreamApiKey, prepareOnboardingHubModels, onboardingHubModelsAccepted, navigateOnboardingApproval } from "../scenarios/onboarding_winab.mjs";
+
+test("shell approval preserves protection, shows network access and displays the complete command", () => {
+  const command = "run --with-argument";
+  const notice = "許可後もファイルの保護は続きます。外部との通信は可能です。";
+  assert.equal(protectedShellApprovalVisible({ command, notice }, [command]), true);
+  for (const wrong of ["保護を外して実行", "許可後もファイルの保護は続きます。", notice + "保護を外して実行"]) {
+    assert.equal(protectedShellApprovalVisible({ command, notice: wrong }, [command]), false);
+  }
+  assert.equal(protectedShellApprovalVisible({ command: "run", notice }, [command]), false);
+  assert.equal(protectedShellApprovalVisible({ command, notice }, []), false);
+});
 
 test("B's draft input waits for the new chat workspace and the rendered owner, not just a visible textarea", () => {
   const workspace = path.resolve("isolated/quick-chat-workspace");
@@ -250,7 +261,16 @@ test("implementation plan executes its created script and reads actual output be
   assert.equal(next("implementation-script-final", "success").delta.tool_calls[0].function.name, "shared_publish_artifact");
   const shell = next("implementation-publish-script-final", "Saved shared artifact").delta.tool_calls[0];
   assert.equal(shell.function.name, "shell"); assert.match(JSON.parse(shell.function.arguments).command, /-File .\/Summarize-Numbers.ps1/);
-  assert.equal(next("implementation-execute", "success").delta.tool_calls[0].function.name, "read");
+  assert.equal(shell.id, "implementation-execute-1");
+  const { command } = JSON.parse(shell.function.arguments);
+  assert.throws(() => onboardingImplementationReply([...messages, { role: "tool", tool_call_id: shell.id,
+    content: `Command: ${command}\nExit code: 0` }]), /not deferred/);
+  for (const [i, reason] of ["外部との通信を伴う操作です。", "同じ操作は確認済みか、確認中です。"].entries()) {
+    const repeat = next(`implementation-execute-${i + 1}`, reason + "この操作は実行していません。").delta.tool_calls[0];
+    assert.equal(repeat.id, `implementation-execute-${i + 2}`);
+    assert.deepEqual(repeat.function, shell.function);
+  }
+  assert.equal(next("implementation-execute-3", `Command: ${command}\nExit code: 0`).delta.tool_calls[0].function.name, "read");
   assert.equal(next("implementation-read-result", "Count: 3\nSum: 60").delta.tool_calls[0].function.name, "shared_publish_artifact");
   assert.equal(next("implementation-publish-result", "Saved shared artifact onboarding-result.md").finish, "stop");
   assert.throws(() => onboardingImplementationReply([...messages.slice(0, -2), { role: "tool", tool_call_id: "implementation-read-result", content: "error" }]), /real script/);

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runFocusFrame } from "./focus_fixture.ts";
+import { desktopState, sessionRow } from "./desktop_state_fixture.ts";
 
 import {
   beginCommandPaletteInsertion,
   commandPaletteInsertionFocusCandidates,
   commandPaletteInsertionFocusStillCurrent,
   commandPaletteInsertionFocusTarget,
-  focusCommandPaletteInsertionIfCurrent,
   replaceUtf16Selection,
   settleCommandPaletteInsertionSelectionAndScroll,
   settleCommandPaletteInsertion,
@@ -87,7 +88,7 @@ interface StateOptions {
 function webState(options: StateOptions = {}): DesktopWebState {
   const workspacePath = options.workspacePath ?? "C:/workspace";
   const sessionId = options.sessionId === undefined ? "session-a" : options.sessionId;
-  return {
+  return desktopState({
     projection_revision: options.revision ?? "7",
     workspace_path: workspacePath,
     overlay: options.overlay ?? "command_palette",
@@ -105,14 +106,14 @@ function webState(options: StateOptions = {}): DesktopWebState {
       label: "Project A",
     }],
     selected_project_index: 0,
-    session_rows: sessionId === null ? [] : [{ session_id: sessionId }],
+    session_rows: sessionId === null ? [] : [sessionRow(sessionId, "Session A")],
     selected_session_index: sessionId === null ? -1 : 0,
     command_rows: [{
       name: options.rowName ?? "case",
       label: "Case",
       path: options.rowPath ?? "builtin:case",
     }],
-  } as unknown as DesktopWebState;
+  }, sessionId ?? undefined);
 }
 
 function fakeElement(action = "insert-command"): Element {
@@ -308,6 +309,31 @@ test("settlement rejects stale owners, revisions, rows, edits, interactions, foc
   }
 });
 
+function settlePaletteFocus(
+  dom: Document, continuation: ReturnType<typeof settledFocusScenario>["continuation"],
+  generation: bigint, state: DesktopWebState, drafts: CommandPaletteDraftState,
+  owners: readonly HTMLElement[] = [],
+) {
+  return runFocusFrame(dom, {
+    source: "command-palette", priority: "explicit-transfer", claim: { kind: "yield-from", owners },
+    candidates: commandPaletteInsertionFocusCandidates(dom, continuation),
+    isCurrent: () => commandPaletteInsertionFocusStillCurrent(continuation, generation, state, drafts),
+  });
+}
+
+test("a palette return transfers focus only from the exact initiating element", () => {
+  const current = settledFocusScenario();
+  const owner = fakeElement("show-command-palette") as HTMLElement;
+  const settle = () => settlePaletteFocus(current.documentTarget as unknown as Document,
+    current.continuation, 23n, current.state, current.drafts, [owner]);
+  current.documentTarget.activeElement = fakeElement("show-command-palette");
+  assert.equal(settle(), "owned");
+  assert.equal(current.prompt.focusCalls, 0);
+  current.documentTarget.activeElement = owner;
+  assert.equal(settle(), "focused");
+  assert.equal(current.prompt.focusCalls, 1);
+});
+
 function settledFocusScenario(): {
   prompt: FakePrompt;
   documentTarget: FakeDocument;
@@ -336,7 +362,7 @@ function settledFocusScenario(): {
 test("focus continuation places the caret after insertion and preserves textarea scroll", () => {
   const current = settledFocusScenario();
   assert.equal(
-    focusCommandPaletteInsertionIfCurrent(
+    settlePaletteFocus(
       current.documentTarget as unknown as Document,
       current.continuation,
       23n,
@@ -353,7 +379,7 @@ test("focus continuation places the caret after insertion and preserves textarea
   assert.equal(current.prompt.scrollTop, 24);
 
   assert.equal(
-    focusCommandPaletteInsertionIfCurrent(
+    settlePaletteFocus(
       current.documentTarget as unknown as Document,
       current.continuation,
       23n,
@@ -399,7 +425,7 @@ test("command palette currentness, target resolution, and selection settlement a
 
 test("focus continuation accepts a newer same-owner poll revision before the animation frame", () => {
   const current = settledFocusScenario();
-  assert.equal(focusCommandPaletteInsertionIfCurrent(
+  assert.equal(settlePaletteFocus(
     current.documentTarget as unknown as Document,
     current.continuation,
     23n,
@@ -413,39 +439,39 @@ test("focus continuation accepts a newer same-owner poll revision before the ani
 test("focus continuation fails closed after interaction, owner, revision, node, or focus drift", () => {
   {
     const current = settledFocusScenario();
-    assert.equal(focusCommandPaletteInsertionIfCurrent(
+    assert.equal(settlePaletteFocus(
       current.documentTarget as unknown as Document,
       current.continuation,
       24n,
       current.state,
       current.drafts,
-    ), "stale");
+    ), "stale-intent");
   }
   {
     const current = settledFocusScenario();
-    assert.equal(focusCommandPaletteInsertionIfCurrent(
+    assert.equal(settlePaletteFocus(
       current.documentTarget as unknown as Document,
       current.continuation,
       23n,
       webState({ revision: "7", overlay: "none" }),
       current.drafts,
-    ), "stale");
+    ), "stale-intent");
   }
   {
     const current = settledFocusScenario();
     current.drafts.composerRevision += 1;
-    assert.equal(focusCommandPaletteInsertionIfCurrent(
+    assert.equal(settlePaletteFocus(
       current.documentTarget as unknown as Document,
       current.continuation,
       23n,
       current.state,
       current.drafts,
-    ), "stale");
+    ), "stale-intent");
   }
   {
     const current = settledFocusScenario();
     current.prompt.isConnected = false;
-    assert.equal(focusCommandPaletteInsertionIfCurrent(
+    assert.equal(settlePaletteFocus(
       current.documentTarget as unknown as Document,
       current.continuation,
       23n,
@@ -456,7 +482,7 @@ test("focus continuation fails closed after interaction, owner, revision, node, 
   {
     const current = settledFocusScenario();
     current.documentTarget.activeElement = fakeElement("unrelated-control");
-    assert.equal(focusCommandPaletteInsertionIfCurrent(
+    assert.equal(settlePaletteFocus(
       current.documentTarget as unknown as Document,
       current.continuation,
       23n,

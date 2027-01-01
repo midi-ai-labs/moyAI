@@ -62,7 +62,9 @@ case間の継続はPID・起動時刻・実行ファイル・generationを照合
 
 履歴書き出しは、操作前後の公開状態と実際に届いたクリックを証拠に残す。ファイルを取得できず、同じ会話の完了状態を確認したうえで一覧選択の不一致、または操作後の明確な書き出し拒否を確認できた場合は製品失敗とする。原因不明の待機切れや観測・証拠保存の失敗から製品失敗を推定せず、Harnessの取得失敗として元の診断を残す。ファイル取得の個別期限は10秒とする。
 
-共通scenarioのoptional `access_mode`は`default` / `auto_review` / `full_access`を受理し、省略時は従来どおり`default`とする。optional `side_model` / `side_api_key_env`、`approve_model` / `approve_api_key_env`は、Mainと同じ接続先・`openai_compatible` profileの独立したSub / Approve設定としてfixtureへ渡す。両項目とも省略したroleは設定を追加しない。roleのmodelだけ指定した場合は認証なし、環境変数名だけ指定した場合はMainと同じmodel IDを設定する。同じキーを使う場合も、各roleへ同じ環境変数名を明示する。Approveを省略した場合は製品のMain継承を維持する。`auto_review`ではApproveが既存Guardianの判定を行い、operatorは判定後に残った人手確認を扱う。実キー本文はprocess環境のみとし、外部verification commandへ3roleのcredential環境変数を渡さない。
+共通ドライバーでは `access_mode` に `auto_review`（代理で承認、既定）か `full_access`（フルアクセス）を指定する。旧値 `default` は使えない。`formal_verification` は省略時と `false` でオフ、`true` で新しい会話の形式検証を画面からオンにする。一度オンにした会話ではオフに戻せない。毎回、送信前に承認方法と形式検証の画面表示と実効値を照合し、指定と違う場合は送信を止める。
+
+optional `side_model` / `side_api_key_env`、`approve_model` / `approve_api_key_env`は、Mainと同じ接続先・`openai_compatible` profileの独立したSub / Approve設定としてfixtureへ渡す。両項目とも省略したroleは設定を追加しない。roleのmodelだけ指定した場合は認証なし、環境変数名だけ指定した場合はMainと同じmodel IDを設定する。同じキーを使う場合も、各roleへ同じ環境変数名を明示する。Approveを省略した場合は製品のMain継承を維持する。`auto_review`ではApproveが既存Guardianの判定を行い、operatorは判定後に残った人手確認を扱う。実キー本文はprocess環境のみとし、外部verification commandへ3roleのcredential環境変数を渡さない。
 
 各scenarioのfixture条件は次のとおり。suiteのconfig/data/WebView profileは初回にだけfreshにし、workspaceと会話はcaseごとに分離する。設定fixtureは準備用の別領域へ置き、稼働中の保存設定をファイル書換えで変更しない。
 
@@ -78,7 +80,7 @@ case間の継続はPID・起動時刻・実行ファイル・generationを照合
 
 machine gateの後も、各specの成果物、API / CLI、test内容、作業範囲、途中出力と最終回答をtask-local reviewで確認するまでは`manual_pending`である。Case1後にレビューする依頼では後続caseを自動実行しない。
 
-これらのscenarioは未レビューの承認要求を既定で操作停止する。要求のIDと一致する承認ダイアログが表示された時点で、画面、要求、生成済みのソースを保存する。`approval_mode: "operator"` を指定してstdinを保持すると、保存後にstdoutへ `operator-review-request` が出る。operatorが内容を確認し、表示された `confirmation_id`、`request_sha256`、`decision`（`approve` / `stop` / `deny`）だけを持つJSONを1行でstdinへ返す。その一件のownerと内容を再確認して既存GUIボタンを操作し、許可した場合は同じ実行を続ける。恒久許可ルールは作らない。EOF、5分またはケース残予算の短い方のreview timeout、操作停止は未完了として扱う。
+これらのscenarioは未レビューの承認要求を既定で操作停止する。要求のIDと一致する確認画面（このPCでは会話内の承認カード、別PCからの確認はダイアログ）が表示された時点で、画面、要求、生成済みのソースを保存する。`approval_mode: "operator"` を指定してstdinを保持すると、保存後にstdoutへ `operator-review-request` が出る。operatorが内容を確認し、表示された `confirmation_id`、`request_sha256`、`decision`（`approve` / `stop` / `deny`）だけを持つJSONを1行でstdinへ返す。その一件のownerと内容を再確認して既存GUIボタンを操作し、許可した場合は同じ実行を続ける。恒久許可ルールは作らない。EOF、5分またはケース残予算の短い方のreview timeout、操作停止は未完了として扱う。
 
 Case1〜Case7（Case5_2を含む）は、ケース全体の観測期限を既定で設けない。通常の実行configでは `observation_timeout_ms` を省略し、過去の実行configにある120分指定を引き継がない。Case5_2以外の共通driverは、省略時の期限と残時間を `null`、終了記録のstatusを `unbounded` として保存する。通信待ち、個別verification、承認確認、Stop、cleanupの既存タイムアウトは維持する。
 

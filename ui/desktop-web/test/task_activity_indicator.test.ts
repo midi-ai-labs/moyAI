@@ -13,7 +13,8 @@ import {
   type TaskActivityAnimationInput,
 } from "../src/task_activity_indicator.ts";
 import { renderRunStatusStrip } from "../src/render.ts";
-import type { DesktopWebState, TaskActivityState } from "../src/types.ts";
+import type { TaskActivityState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { turnStopTarget } from "./stop_target_fixture.ts";
 
 function input(
@@ -97,7 +98,7 @@ test("run status strip exposes one typed state label", () => {
     ["finalizing", "最終反映中"],
     ["attention", "確認待ち"],
   ] as const) {
-    const html = renderRunStatusStrip({
+    const html = renderRunStatusStrip(desktopState({
       can_cancel_run: true,
       stop_target: turnStopTarget(),
       task_activity_state: state,
@@ -105,7 +106,7 @@ test("run status strip exposes one typed state label", () => {
       run_active_step: "応答待ち",
       status_message: "running",
       latest_tool_summary: "ツール待機中",
-    } as DesktopWebState);
+    }));
     assert.match(html, new RegExp(`data-task-activity-badge="${state}"`));
     assert.match(html, new RegExp(`data-task-activity="${state}"`));
     assert.match(html, new RegExp(`<strong>${label}</strong>`));
@@ -118,13 +119,40 @@ test("run status strip exposes one typed state label", () => {
   }
 });
 
+test("a pending decision takes precedence over the active step and previous tool outcome until work resumes", () => {
+  const running = desktopState({
+    task_activity_state: "running",
+    busy: true,
+    can_cancel_run: true,
+    stop_target: turnStopTarget(),
+    run_active_step: "コマンドを実行しています",
+    status_message: "実行中",
+    latest_tool_summary: "要確認: コマンドは実行されませんでした",
+  });
+  const before = renderRunStatusStrip(running);
+  assert.ok(before.includes(running.run_active_step));
+  assert.ok(before.includes(running.latest_tool_summary));
+  for (const step of [running.run_active_step, "", "ファイルを変更しています"]) {
+    const pending = renderRunStatusStrip({ ...running, task_activity_state: "attention", run_active_step: step });
+    assert.match(pending, /確認待ち/);
+    assert.match(pending, /実行するかどうかの返答を待っています/);
+    assert.doesNotMatch(pending, /コマンドを実行|ファイルを変更|実行中|ツール待機中/);
+    assert.ok(!pending.includes(running.latest_tool_summary));
+    assert.match(pending, /data-action="cancel-run"/);
+  }
+  const resumed = renderRunStatusStrip({ ...running, run_active_step: "結果を確認しています", latest_tool_summary: "処理完了" });
+  assert.match(resumed, /結果を確認しています/);
+  assert.match(resumed, /処理完了/);
+  assert.doesNotMatch(resumed, /返答を待っています|確認待ち/);
+});
+
 test("activity status remains visible when the exact Stop capability is absent", () => {
   for (const [state, label] of [
     ["running", "実行中"],
     ["finalizing", "最終反映中"],
     ["attention", "確認待ち"],
   ] as const) {
-    const html = renderRunStatusStrip({
+    const html = renderRunStatusStrip(desktopState({
       can_cancel_run: false,
       stop_target: null,
       task_activity_state: state,
@@ -132,7 +160,7 @@ test("activity status remains visible when the exact Stop capability is absent",
       run_active_step: "反映中",
       status_message: "settling",
       latest_tool_summary: "結果を同期中",
-    } as DesktopWebState);
+    }));
     assert.match(html, /class="run-strip"/);
     assert.match(html, new RegExp(`data-task-activity-badge="${state}"`));
     assert.match(html, new RegExp(`data-task-activity="${state}"`));
@@ -140,11 +168,11 @@ test("activity status remains visible when the exact Stop capability is absent",
     assert.doesNotMatch(html, /data-action="cancel-run"/);
   }
 
-  assert.equal(renderRunStatusStrip({
+  assert.equal(renderRunStatusStrip(desktopState({
     can_cancel_run: true,
     stop_target: turnStopTarget(),
     task_activity_state: "idle",
-  } as DesktopWebState), "");
+  })), "");
 });
 
 test("animation epoch survives more than five ordinary 600ms poll projections", () => {

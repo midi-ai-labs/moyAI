@@ -15,6 +15,7 @@ import {
   assertTrustedProbeSequence,
   assertTrustedTextInsertion,
 } from "../drivers/webview_input.mjs";
+import { assertRawDragProbe, rawMouse } from "./prompt_review_raw_interaction.mjs";
 import { prepareDesktopFixture } from "./fixture.mjs";
 import {
   PROVIDER_RESTART_PROMPT,
@@ -78,7 +79,7 @@ supports_images = false
 parallel_tool_calls = false
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = false
@@ -237,6 +238,58 @@ async function waitForProductStage({ label, timeoutMs, sample, decide, code, mes
   return observed;
 }
 
+const selectedPrefix = PROVIDER_RESPONSES_PROGRESS_RESPONSE.slice(0, 3);
+
+export function streamSelectionDecision(before, current) {
+  if (!before.startsWith(selectedPrefix) || !PROVIDER_RESPONSES_PROGRESS_RESPONSE.startsWith(before)
+    || !current?.in_answer || current.selected !== selectedPrefix || !current.text?.startsWith(before)
+    || !PROVIDER_RESPONSES_PROGRESS_RESPONSE.startsWith(current.text)) return "fail";
+  return current.text.length > before.length ? "pass" : "pending";
+}
+
+// Read glyph bounds only. The actual selection is made with trusted pointer input.
+async function selectStreamingAnswer(cdp, input) {
+  const target = await waitForProductStage({
+    label: "visible partial answer", timeoutMs: 4000,
+    sample: () => cdp.evaluate(`(() => {
+      const parts = Array.from(document.querySelectorAll("#thread article.message .markdown-body p"))
+        .filter(p => p.textContent.startsWith(${JSON.stringify(selectedPrefix)}));
+      if (parts.length !== 1) return { count: parts.length };
+      const part = parts[0], node = part.firstChild;
+      if (!(node instanceof Text) || node.length < ${selectedPrefix.length}) return { count: 1 };
+      const range = document.createRange();
+      range.setStart(node, 0); range.setEnd(node, ${selectedPrefix.length});
+      const rect = range.getBoundingClientRect(), y = rect.top + rect.height / 2;
+      const start = { x: rect.left + 1, y }, end = { x: rect.right - 1, y };
+      return { count: 1, text: part.textContent, start, end,
+        clear: rect.width > 4 && [start, end].every(p => part.contains(document.elementFromPoint(p.x, p.y))) };
+    })()`),
+    decide: value => value.count > 1 || value.text === PROVIDER_RESPONSES_PROGRESS_RESPONSE ? "fail"
+      : value.clear && PROVIDER_RESPONSES_PROGRESS_RESPONSE.startsWith(value.text) ? "pass" : "pending",
+    code: "provider-responses-no-partial-text",
+    message: "no unambiguous, visible text to select while receiving the answer",
+  });
+  const start = (await input.snapshotProbe()).sequence;
+  await rawMouse(cdp, target.value.start, target.value.end);
+  const probe = assertRawDragProbe(await input.snapshotProbe(start), start);
+  const sample = () => cdp.evaluate(`(() => {
+    const selection = window.getSelection();
+    const row = selection?.anchorNode?.parentElement?.closest("#thread article.message .markdown-body p");
+    return { selected: selection?.toString(), text: row?.textContent,
+      in_answer: !!row && row.contains(selection.focusNode) && selection.rangeCount === 1 };
+  })()`);
+  const selected = await sample();
+  if (streamSelectionDecision(target.value.text, selected) === "fail") {
+    throw productFailure("provider-responses-text-selection", "drag did not select the start of the answer", { selected });
+  }
+  const growing = await waitForProductStage({
+    label: "selection across an appended answer", timeoutMs: 4000, sample,
+    decide: value => streamSelectionDecision(selected.text, value),
+    code: "provider-responses-lost-selection", message: "the growing answer did not preserve the selected text",
+  });
+  return { selected, growing: growing.value, probe };
+}
+
 async function trustedClick(input, locator) {
   const start = (await input.snapshotProbe()).sequence;
   const target = await input.click(locator);
@@ -384,6 +437,7 @@ export function createProviderResponsesProgressScenario() {
           afterSequence: commandStart,
           expected: [expectedCommand],
         });
+        const selection = await selectStreamingAnswer(cdp, input);
         const progressScreenshot = await captureScenarioScreenshot({
           cdp,
           sink,
@@ -426,6 +480,7 @@ export function createProviderResponsesProgressScenario() {
             run_status_key: progressed.value.surface.projection.run_status_key,
             run_active_step: progressed.value.surface.projection.run_active_step,
             response_stream: progressed.value.ledger[0].response_stream,
+            selection,
             screenshot: progressScreenshot,
           },
           terminal: {

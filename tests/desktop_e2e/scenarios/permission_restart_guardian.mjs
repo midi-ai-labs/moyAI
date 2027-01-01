@@ -34,7 +34,8 @@ const RESTART_STABILITY_MS = 300;
 export const PERMISSION_RESTART_GUARDIAN_SEED_PROMPT = "seed guardian authority";
 export const PERMISSION_RESTART_GUARDIAN_SEED_RESPONSE = "GUARDIAN_SEED_OK";
 export const PERMISSION_RESTART_GUARDIAN_TASK_PROMPT = "run guardian fixture";
-export const PERMISSION_RESTART_GUARDIAN_COMMAND = "Write-Output MOYAI_GUARDIAN_OK";
+// A URL in a comment exercises the risk classifier without making a connection.
+export const PERMISSION_RESTART_GUARDIAN_COMMAND = "Write-Output MOYAI_GUARDIAN_OK # https://review.invalid/";
 export const PERMISSION_RESTART_GUARDIAN_JUSTIFICATION = "exercise bounded automatic permission review";
 export const PERMISSION_RESTART_GUARDIAN_RESPONSE = "GUARDIAN_FLOW_OK";
 
@@ -732,6 +733,7 @@ function createPermissionRestartGuardianScenarioForApiMode(apiMode) {
           seedResponseText: PERMISSION_RESTART_GUARDIAN_SEED_RESPONSE,
           taskPrompt: PERMISSION_RESTART_GUARDIAN_TASK_PROMPT,
           command: PERMISSION_RESTART_GUARDIAN_COMMAND,
+          expectedPermissionRisks: ["network", "external_connection"],
           justification: PERMISSION_RESTART_GUARDIAN_JUSTIFICATION,
           responseText: PERMISSION_RESTART_GUARDIAN_RESPONSE,
         }),

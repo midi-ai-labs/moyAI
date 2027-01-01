@@ -54,7 +54,7 @@ test("one unittest failure uses the shared continuation lifecycle without elevat
   assert.deepEqual(createChatToolContinuationProviderScript({ call }).call, call);
   assert.equal((TOOL_OPERATION_FAILURE_FIXTURE.match(/def test_/gu) ?? []).length, 1);
   assert.match(TOOL_OPERATION_FAILURE_FIXTURE, /self\.fail\("EXPECTED_UNITTEST_FAILURE"\)/u);
-  assert.match(providerChatToolContinuationFixtureConfig("http://127.0.0.1:1234"), /access_mode = "default"/u);
+  assert.match(providerChatToolContinuationFixtureConfig("http://127.0.0.1:1234"), /access_mode = "auto_review"/u);
   const scenario = createToolOperationFailureScenario();
   assert.equal(scenario.id, "history.tool-operation-failure");
   assert.equal(scenario.databaseRequired, true);

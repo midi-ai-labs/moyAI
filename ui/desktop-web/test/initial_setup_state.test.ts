@@ -43,7 +43,6 @@ const FIELDS: ConfigFieldProjection[] = [
   ),
   field("model.api_key_env", "", "string", false),
   field("model.context_window", "32768", "integer", true, [], 1, 4_294_967_295),
-  field("model.max_output_tokens", "4096", "integer", true, [], 0, 4_294_967_295),
   field("model.model", "qwen-local", "string", true),
   field(
     "permissions.access_mode",
@@ -382,6 +381,7 @@ function field(
   return {
     key,
     value,
+    sensitive: false, configured: true,
     env_override: null,
     value_type: valueType,
     required,

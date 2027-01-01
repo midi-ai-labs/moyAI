@@ -8,6 +8,7 @@ import {
   reconcileQuickChatDeleteFocusContinuation,
 } from "../src/quick_chat_delete_focus_continuation.ts";
 import type { DesktopViewState, RowMutationTarget, SessionRow } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 function row(sessionId: string): SessionRow {
   return {
@@ -27,7 +28,7 @@ function state(
   overrides: Partial<DesktopViewState> = {},
 ): DesktopViewState {
   const rows = ids.map(row);
-  return {
+  return desktopState({
     workspace_path: "C:/workspace",
     project_rows: [],
     selected_project_index: -1,
@@ -40,7 +41,7 @@ function state(
     navigation_loading: false,
     overlay: "none",
     ...overrides,
-  } as DesktopViewState;
+  }, selectedSessionId ?? undefined);
 }
 
 function target(rowId: string, ownerSessionId: string | null): RowMutationTarget {

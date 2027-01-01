@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { DesktopE2eError } from "../core/execution.mjs";
 import { ManualObservationBudget, waitForObservation } from "../core/deadline.mjs";
@@ -6,7 +7,7 @@ import { canonicalUlid } from "../core/canonical_identity.mjs";
 import { WebviewInput, assertTrustedTextInsertion } from "../drivers/webview_input.mjs";
 import { DesktopCommandProbe, assertExactDesktopCommandSequence } from "../drivers/desktop_command_probe.mjs";
 import { SCRIPTED_PROVIDER_MODEL_ID, startScriptedProvider } from "../drivers/scripted_provider.mjs";
-import { manualLiveClick, manualLiveExportTranscript, manualLiveHistory, manualLiveTerminalDecision,
+import { prepareManualModes, manualLiveClick, manualLiveExportTranscript, manualLiveHistory, manualLiveTerminalDecision,
   manualLiveTranscriptResult } from "../drivers/manual_live_session.mjs";
 import { transitionManualSuiteWorkspace } from "../drivers/manual_suite_transition.mjs";
 import { applyManualSuiteConfig } from "../drivers/manual_suite_config.mjs";
@@ -25,11 +26,21 @@ export const MANUAL_SUITE_CONTROL_TURNS = Object.freeze([
   Object.freeze({ prompt: "manual suite workspace alpha", responseText: "MANUAL_SUITE_ALPHA_OK" }),
   Object.freeze({ prompt: "manual suite workspace beta", responseText: "MANUAL_SUITE_BETA_OK" }),
 ]);
+// The second workspace enables verification. Selection receives only B's request
+// and draft, and this marker exchange contains no claim requiring a solver.
+const beta = MANUAL_SUITE_CONTROL_TURNS[1];
+export const MANUAL_SELECTION = Object.freeze({
+  prompt: JSON.stringify({ answered: null, focus: null, materials: [
+    { first_line: 1, partial: false, source: "依頼", text: beta.prompt },
+    { first_line: 1, partial: false, source: "回答案", text: beta.responseText },
+  ], previous_targets: null }),
+  responseText: JSON.stringify({ material: false, question: "", selected: [], targets: [] }),
+});
 const failure = (code, message, evidence) => new DesktopE2eError("product", `manual-suite-controls-${code}`, message, evidence);
 const samePath = (a, b) => typeof a === "string" && typeof b === "string" && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
 export function manualSuiteControlsFixtureConfig(baseUrl) {
-  return `[model]\nbase_url = ${JSON.stringify(`${baseUrl}/v1`)}\nmodel = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}\nprovider_profile = "openai_responses"\ncontext_window = 131072\nconnect_timeout_ms = 1000\nrequest_timeout_ms = 30000\nsupports_tools = false\nsupports_images = false\nparallel_tool_calls = false\n\n[permissions]\naccess_mode = "default"\n\n[multi_agent]\nenabled = false\n\n[docling]\nenabled = false\n\n[mcp]\nenabled = false\n`;
+  return `[model]\nbase_url = ${JSON.stringify(`${baseUrl}/v1`)}\nmodel = ${JSON.stringify(SCRIPTED_PROVIDER_MODEL_ID)}\nprovider_profile = "openai_responses"\ncontext_window = 131072\nconnect_timeout_ms = 1000\nrequest_timeout_ms = 30000\nsupports_tools = false\nsupports_images = false\nparallel_tool_calls = false\n\n[permissions]\naccess_mode = "auto_review"\n\n[multi_agent]\nenabled = false\n\n[docling]\nenabled = false\n\n[mcp]\nenabled = false\n`;
 }
 
 export function manualSuiteControlsSelectionFailures(surface, workspace, { fresh = false, sessionId = null, turnId = null } = {}) {
@@ -152,7 +163,10 @@ async function selectSavedTurn({ context, driver, sink, identity, turn, stem, st
 export function manualSuiteControlsProviderFailures(ledger, completedTurns) {
   if (!Array.isArray(ledger)) return ["ledger"];
   const responses = ledger.filter(row => row.route === "responses");
-  const failures = responses.length === completedTurns ? [] : ["request-count"];
+  const selectionExpected = completedTurns === MANUAL_SUITE_CONTROL_TURNS.length;
+  const failures = responses.length === completedTurns + Number(selectionExpected) ? [] : ["request-count"];
+  if (selectionExpected && responses[completedTurns]?.contract?.input_text_sha256 !==
+      createHash("sha256").update(MANUAL_SELECTION.prompt).digest("hex")) failures.push("verification-input");
   for (const row of ledger) {
     const accepted = row.response_status === 200 && row.response_phase === "completed" && (row.route === "responses"
       ? row.method === "POST" && row.pathname === "/v1/responses" && row.contract?.pass === true
@@ -168,12 +182,15 @@ async function sendTurn({ context, driver, sink, turn, index, state }) {
   let primary = null;
   try {
     await input.installProbe();
+    const checkModes = await prepareManualModes({ driver, input, sink, owner: OWNER, stem,
+      options: { accessMode: "auto_review", formalVerification: index === 1 } });
     await manualLiveClick(input, PROMPT, sink, "focus-prompt", { owner: OWNER, stem });
     const before = await input.snapshotProbe();
     await input.insertText(PROMPT, turn.prompt);
     const typing = assertTrustedTextInsertion(await input.snapshotProbe(before.sequence), { afterSequence: before.sequence, identity: PROMPT.identity, text: turn.prompt });
     await waitForObservation({ label: `${stem} prompt ready`, timeoutMs: 10000, retrySampleErrors: false,
       sample: () => observeProviderTurnSurface(driver), accept: surface => surface.prompt?.value === turn.prompt && surface.send?.enabled === true });
+    await checkModes();
     const send = await manualLiveClick(input, SEND, sink, "send-prompt", { owner: OWNER, stem });
     const observed = await waitForObservation({ label: `${stem} completed`, timeoutMs: 90000, pollMs: 100, retrySampleErrors: false,
       sample: () => observeProviderTurnSurface(driver), accept: surface => manualLiveTerminalDecision(surface) !== "pending" });
@@ -197,7 +214,7 @@ export function createManualSuiteControlsScenario() {
   return Object.freeze({
     id: "manual.suite-controls", productOracle: "pass", manualGate: "not_required", databaseRequired: true, requestGracefulExit,
     async prepare({ context, sink, phase }) {
-      state.provider = await startScriptedProvider({ turns: MANUAL_SUITE_CONTROL_TURNS.map(turn => ({ ...turn })) });
+      state.provider = await startScriptedProvider({ turns: [...MANUAL_SUITE_CONTROL_TURNS, MANUAL_SELECTION] });
       for (const name of ["A", "B"]) {
         const workspace = path.join(context.root, "cases", name);
         await mkdir(workspace, { recursive: true });
@@ -205,7 +222,7 @@ export function createManualSuiteControlsScenario() {
       }
       await prepareDesktopFixture({ context, sink, phase, owner: OWNER, configText: manualSuiteControlsFixtureConfig(state.provider.baseUrl), sentinelName: null, sentinelText: "" });
       await sink.record("manual-suite-controls-scope", { workspaces: state.contexts.map(row => row.paths.workspace),
-        shared: ["Desktop PID/generation", "config", "data", "WebView profile"], scripted_turns: MANUAL_SUITE_CONTROL_TURNS,
+        shared: ["Desktop PID/generation", "config", "data", "WebView profile"], scripted_turns: MANUAL_SUITE_CONTROL_TURNS, formal_verification: [false, true],
         excluded: ["live model quality", "Case5_2 restart recovery", "Docling readiness/conversion", "external Python"] }, { phase, owner: OWNER });
     },
     async execute({ context, driver, runtime, host, sink }) {

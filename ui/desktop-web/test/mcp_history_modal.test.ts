@@ -3,7 +3,7 @@ import test from "node:test";
 import { installGlobalKeyboardShortcuts } from "../src/events.ts";
 import { createUiLocalState } from "../src/ui_state.ts";
 import type { ActionContext } from "../src/actions.ts";
-import type { DesktopViewState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 test("MCP history keyboard events remain in its dialog and never dispatch background shortcuts", () => {
   class ElementFixture {
@@ -37,7 +37,7 @@ test("MCP history keyboard events remain in its dialog and never dispatch backgr
     HTMLInputElement: InputFixture, HTMLTextAreaElement: InputFixture };
   const originals = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   let dispatchAttempts = 0;
-  const state = { overlay: "mcp_history", confirmation_visible: false } as DesktopViewState;
+  const state = desktopState({ overlay: "mcp_history", confirmation_visible: false });
   const context = { uiState: createUiLocalState(), getViewState: () => state,
     getRenderModel: () => { dispatchAttempts += 1; return null; } } as unknown as ActionContext;
   try {

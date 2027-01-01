@@ -22,6 +22,7 @@ on:
         options:
           - smoke
           - regression
+          - release
 
 permissions:
   contents: read
@@ -40,7 +41,7 @@ jobs:
       run:
         shell: pwsh
     env:
-      GUI_SUITE: ${{ inputs.suite || 'smoke' }}
+      GUI_SUITE: ${{ inputs.suite || (github.event_name == 'push' && 'regression') || 'smoke' }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -101,6 +102,7 @@ jobs:
       - name: Verify unit tests, build and actual Desktop automation
         env:
           GUI_ARTIFACT_PARENT: ${{ steps.evidence.outputs.artifact_parent }}
+          MOYAI_HOSTED_GUI: ${{ runner.environment }}
         run: |
           # CI certifies the automated stage only. The public summary retains
           # review_required/manual_pending; this does not approve visual review.
@@ -113,7 +115,9 @@ jobs:
         with:
           name: desktop-gui-public-summary-${{ github.run_id }}-${{ github.run_attempt }}
           # Never include raw result/events/logs, config, SQLite, or WebView profiles.
-          path: ${{ steps.evidence.outputs.artifact_parent }}/**/public-summary.json
-          if-no-files-found: warn
+          path: |
+            ${{ steps.evidence.outputs.artifact_parent }}/checks-*/public-summary.json
+            ${{ steps.evidence.outputs.artifact_parent }}/checks-*/standard-user/suite-*/public-summary.json
+          if-no-files-found: error
           retention-days: 14
           include-hidden-files: false

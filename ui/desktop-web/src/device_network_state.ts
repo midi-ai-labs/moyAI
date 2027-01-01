@@ -149,6 +149,7 @@ export function acceptDeviceNetworkProjection(
   }
   state.projection = projection;
   if (previous && (previous.hub_url !== projection.hub_url || previous.device_id !== projection.device_id)) {
+    state.leaveConfirmed = false;
     state.resetConfirmed = false; state.deletePeerKey = ""; state.executionResetConfirmed = false;
   }
   if (!projection.peers.some(peer => peer.selected && devicePeerKey(peer) === state.deletePeerKey)) state.deletePeerKey = "";

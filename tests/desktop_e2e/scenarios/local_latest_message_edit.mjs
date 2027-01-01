@@ -97,8 +97,8 @@ export function createLocalLatestMessageEditScenario() {
         await wait("The revised answer is visible in the actual Tauri chat", () => cdp.evaluate(`({
           assistant: [...document.querySelectorAll('article.message.assistant')].some(row => row.innerText.includes('LOCAL_REVISED_OK')),
           prompt: document.querySelector('section.composer textarea#prompt')?.value,
-          running: Boolean(document.querySelector('button[data-action="stop-main"]:not([hidden])'))
-        })`), value => value.assistant && value.prompt === "", 30000);
+          running: Boolean(document.querySelector('button[data-action="cancel-run"]:not([hidden])'))
+        })`), value => value.assistant && value.prompt === "" && !value.running, 30000);
         if (!revised.session_rows.some(row => row.session_id === sourceSession)) throw fail("The original chat was lost after resending");
         const accepted = state.provider.requestLedger.filter(row => row.route === "responses" && row.contract?.pass);
         if (accepted.length !== 2 || accepted.some(row => row.response_phase !== "completed"))

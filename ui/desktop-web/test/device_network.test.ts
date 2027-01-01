@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptDeviceNetworkProjection, createDeviceNetworkUiState, deviceCanJoin, deviceCanReceive, deviceCanSelect,
-  deviceCanStopJob, deviceDraftCurrent, deviceNetworkError, deviceNetworkPresentation, devicePeerAvailability, devicePeerKey,
-  editDeviceNetworkField, visibleDevicePeers } from "../src/device_network_state.ts";
+import { acceptDeviceNetworkProjection, createDeviceNetworkUiState, deviceCanJoin, deviceCanStopJob, deviceNetworkError,
+  deviceNetworkPresentation, devicePeerKey, editDeviceNetworkField } from "../src/device_network_state.ts";
 import { renderDeviceConnectionReset, renderDeviceNetwork } from "../src/device_network_render.ts";
-import { devicePathLabel, renderDeviceNetworkJobs } from "../src/device_network_jobs.ts";
+import { actionById } from "../src/actions.ts";
 import { renderHubOverlay, renderManagedAiConnection } from "../src/hub_render.ts";
 import { createHubUiState } from "../src/hub_state.ts";
 import { synchronizeRetainedSettingsSurface } from "../src/settings_surface.ts";
@@ -29,130 +28,118 @@ test("approval enrollment never grants reception or selects peers automatically"
   assert.match(pendingHtml, /次はHub管理者が、このPCの参加を承認します/);
   assert.match(pendingHtml, /この画面のまま待てます/);
   assert.doesNotMatch(pendingHtml, /id="device-network-code"|id="device-network-join-confirmed"/);
-  assert.equal(deviceCanReceive(local, true), false);
+  assert.equal(local.execution, null);
+  assert.match(pendingHtml, /data-action="device-execution-prepare" disabled/);
   acceptDeviceNetworkProjection(local, deviceProjection());
   assert.match(renderDeviceNetwork(local), /Hubに接続できました/);
   assert.deepEqual(local.target, { kind: "temp" });
   assert.equal(local.startOnLaunch, false);
   assert.equal(local.keepWhenHidden, false);
   assert.equal(local.projection!.peers.some(peer => peer.selected), false);
-  assert.equal(deviceCanReceive(local, true), false);
-  editDeviceNetworkField(local, "receiver_confirmed", "", true);
-  assert.equal(deviceCanReceive(local, true), true);
-  editDeviceNetworkField(local, "access", "full_access", false);
-  assert.equal(local.receiverConfirmed, false);
-  assert.equal(deviceCanReceive(local, true), false);
+  assert.equal(local.executionAccess, "auto_review");
+  assert.equal(local.projection?.receiver.enabled, false);
+  assert.doesNotMatch(renderDeviceNetwork(local), /data-action="device-network-(?:receiver-on|select)"/);
 });
 
-test("poll preserves receiver draft and its reviewed owner; explicit refresh acquires the new owner without consent", () => {
+test("polls preserve a choice for this PC and cannot roll back the network owner", () => {
   const local = deviceUiFixture();
-  editDeviceNetworkField(local, "target", "project:project-a", false);
-  editDeviceNetworkField(local, "keep_when_hidden", "", true);
-  editDeviceNetworkField(local, "receiver_confirmed", "", true);
-  const target = structuredClone(local.target);
-  const newer = deviceProjection({ revision: "4", generation: "8" });
-  acceptDeviceNetworkProjection(local, newer);
-  assert.deepEqual(local.target, target);
-  assert.equal(local.keepWhenHidden, true);
-  assert.equal(deviceDraftCurrent(local), false);
-  assert.equal(deviceCanReceive(local, true), false);
-  assert.equal(acceptDeviceNetworkProjection(local, deviceProjection()), false);
-  acceptDeviceNetworkProjection(local, newer, { reviewLatest: true });
-  assert.deepEqual(local.target, target);
-  assert.equal(local.keepWhenHidden, true);
-  assert.equal(deviceDraftCurrent(local), true);
-  assert.equal(local.receiverConfirmed, false);
-});
-
-test("the current exact project path is required and reception OFF does not need a new grant", () => {
-  const local = deviceUiFixture();
-  editDeviceNetworkField(local, "target", "project:project-a", false);
-  editDeviceNetworkField(local, "receiver_confirmed", "", true);
-  local.projection!.targets[1].target = { kind: "project", project_id: "project-a", workspace_root: "C:/moved" };
-  assert.equal(deviceCanReceive(local, true), false);
-  local.projection!.receiver.enabled = true;
-  assert.equal(deviceCanReceive(local, false), true);
-  local.projection!.receiver.can_change = false;
-  assert.equal(deviceCanReceive(local, false), false);
-});
-
-test("saved receiver consent permits same-authority restart and never grants changed target, access or model", () => {
-  const local = deviceUiFixture();
-  local.projection!.receiver.confirmed = true;
-  assert.equal(deviceCanReceive(local, true), true);
-  editDeviceNetworkField(local, "keep_when_hidden", "", true);
-  assert.equal(deviceCanReceive(local, true), true);
-  editDeviceNetworkField(local, "access", "full_access", false);
-  assert.equal(deviceCanReceive(local, true), false);
-  editDeviceNetworkField(local, "access", "auto_review", false);
-  assert.equal(deviceCanReceive(local, true), true);
-  editDeviceNetworkField(local, "model", "direct", false);
-  assert.equal(deviceCanReceive(local, true), false);
-  editDeviceNetworkField(local, "model", "hub", false);
-  editDeviceNetworkField(local, "target", "project:project-a", false);
-  assert.equal(deviceCanReceive(local, true), false);
-});
-
-test("receiver address drafts survive polling and invalid fixed settings block ON without blocking OFF", () => {
-  const local = deviceUiFixture();
-  local.projection!.receiver.confirmed = true;
-  local.projection!.receiver.enabled = true;
-  editDeviceNetworkField(local, "bind_ip", "192.168.10.22", false);
-  editDeviceNetworkField(local, "port", "7443", false);
-  assert.equal(deviceCanReceive(local, true), true);
-  const newer = deviceProjection({ revision: "4", generation: "8" });
-  newer.receiver = { ...newer.receiver, confirmed: true, enabled: true, bind_ip: "10.0.0.8", port: 7332 };
-  acceptDeviceNetworkProjection(local, newer);
-  assert.equal(local.bindIp, "192.168.10.22");
-  assert.equal(local.port, "7443");
-  assert.equal(deviceCanReceive(local, true), false);
-  acceptDeviceNetworkProjection(local, newer, { reviewLatest: true });
-  assert.equal(deviceCanReceive(local, true), true);
-  for (const ip of ["0.0.0.0", "224.0.0.1", "255.255.255.255", "192.168.1.999", "192.168.1", "localhost"]) {
-    editDeviceNetworkField(local, "bind_ip", ip, false);
-    assert.equal(deviceCanReceive(local, true), false, ip);
-    assert.equal(deviceCanReceive(local, false), true);
+  editDeviceNetworkField(local, "execution_access", "full_access", false);
+  const next = deviceProjection({ revision: "4", generation: "8" });
+  assert.equal(acceptDeviceNetworkProjection(local, next), true);
+  for (const previous of [deviceProjection(), { ...next, revision: "3" }, { ...next, generation: "7" }]) {
+    assert.equal(acceptDeviceNetworkProjection(local, previous), false);
+    assert.equal(local.projection, next);
+    assert.equal(local.executionAccess, "full_access");
   }
-  editDeviceNetworkField(local, "bind_ip", "", false);
-  for (const port of ["0", "65536", "1.5", "abc"]) {
-    editDeviceNetworkField(local, "port", port, false);
-    assert.equal(deviceCanReceive(local, true), false, port);
-  }
-  editDeviceNetworkField(local, "port", "", false);
-  assert.equal(deviceCanReceive(local, true), true);
+  assert.match(renderDeviceNetwork(local), /<option value="full_access" selected/);
 });
 
-test("device and publication identity gate selection; a disconnected selected peer can still be disabled", () => {
+test("only the current PC review can authorize execution, irrespective of old receiver consent", () => {
   const local = deviceUiFixture();
-  const peer = local.projection!.peers[0];
-  assert.equal(deviceCanSelect(local, devicePeerKey(peer)), true);
-  assert.equal(deviceCanSelect(local, JSON.stringify([peer.device_id, "another-profile"])), false);
-  peer.can_use = false; peer.reason = "policy_denied";
-  assert.equal(deviceCanSelect(local, devicePeerKey(peer)), false);
-  peer.selected = true; local.projection!.enrollment = "disconnected";
-  assert.equal(deviceCanSelect(local, devicePeerKey(peer)), true);
-  local.pending = "select";
-  assert.equal(deviceCanSelect(local, devicePeerKey(peer)), false);
+  const saved = local.projection!.receiver;
+  saved.enabled = true;
+  saved.confirmed = true;
+  local.execution = { revision: "4", state: "needs_setup", projects: [], review: null, directory: null,
+    access_mode: null, accepting: false, can_pause: false, can_resume: false, unknown_attempts: [], error: null };
+  assert.doesNotMatch(renderDeviceNetwork(local), /data-action="device-execution-enable"/);
+  local.execution.review = { id: "preview", directory: "C:/Chosen", access_mode: "auto_review" };
+  const reviewed = renderDeviceNetwork(local);
+  assert.match(reviewed, /C:[/\\]Chosen/);
+  assert.match(reviewed, /data-action="device-execution-enable" (?!disabled)/);
+  editDeviceNetworkField(local, "execution_access", "full_access", false);
+  assert.match(renderDeviceNetwork(local), /data-action="device-execution-enable" disabled/);
+  assert.equal(local.execution.accepting, false);
+  acceptDeviceNetworkProjection(local, deviceProjection({ generation: "8", device_id: "new-pc" }));
+  assert.equal(local.execution, null);
+  assert.doesNotMatch(renderDeviceNetwork(local), /Chosen|data-action="device-execution-enable"/);
 });
 
-test("directory announcements do not infer connection history and mixed absence stays explicit", () => {
+test("earlier connection settings grant no new mode, listener or saved execution directory", () => {
   const local = deviceUiFixture();
-  const peer = local.projection!.peers[0];
-  peer.selected = true;
-  assert.equal(devicePeerAvailability(peer).label, "受付申告あり");
-  assert.doesNotMatch(devicePeerAvailability(peer).label, /利用可能|接続済み|接続確認前/);
-  assert.doesNotMatch(renderDeviceNetwork(local), /data-action="device-network-select"/);
-  peer.online = false; peer.can_use = false; peer.reason = "not_available_or_not_allowed";
-  assert.match(devicePeerAvailability(peer).label, /状態・許可/);
+  const next = deviceProjection();
+  Object.assign(next.receiver, { enabled: true, confirmed: true, access_mode: "full_access", model_mode: "direct",
+    target: next.targets[1].target, bind_ip: "192.168.10.22", port: 7443, start_on_launch: true });
+  acceptDeviceNetworkProjection(local, next);
+  assert.equal(local.executionAccess, "auto_review");
+  assert.equal(local.execution, null);
   const html = renderDeviceNetwork(local);
-  assert.doesNotMatch(html, /not_available_or_not_allowed/);
+  assert.match(html, /<option value="auto_review" selected/);
+  assert.doesNotMatch(html, /192\.168\.10\.22|7443|C:\/work\/project-a|data-network-field="(?:bind_ip|port|receiver_confirmed|target)"/);
+  assert.doesNotMatch(html, /data-action="device-execution-(?:enable|remove-autostart)"/);
+});
+
+test("the approval list for execution has exactly the two supported values and ignores retired or unknown input", () => {
+  const local = deviceUiFixture();
+  const selector = renderDeviceNetwork(local).match(/<select [^>]*data-network-field="execution_access"[^>]*>(.*?)<\/select>/s)![1];
+  assert.deepEqual([...selector.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), ["auto_review", "full_access"]);
+  for (const invalid of ["default", "normal", "", "arbitrary"]) {
+    editDeviceNetworkField(local, "execution_access", invalid, false);
+    assert.equal(local.executionAccess, "auto_review");
+  }
+  local.executionPending = "prepare";
+  editDeviceNetworkField(local, "execution_access", "full_access", false);
+  assert.equal(local.executionAccess, "auto_review");
+});
+
+test("only a saved peer with the confirmed device and publication IDs offers removal", () => {
+  const local = deviceUiFixture();
+  const [saved, announced] = local.projection!.peers;
+  saved.selected = true;
+  saved.online = false;
+  saved.can_use = false;
+  saved.reason = "not_available_or_not_allowed";
+  announced.device_id = saved.device_id;
+  for (const key of [devicePeerKey(announced), JSON.stringify(["other", saved.profile_id])]) {
+    editDeviceNetworkField(local, "delete_peer", key, true);
+    assert.equal(local.deletePeerKey, "");
+    assert.match(renderDeviceNetwork(local), /data-action="device-network-delete-peer"[^>]*disabled/);
+  }
+  editDeviceNetworkField(local, "delete_peer", devicePeerKey(saved), true);
+  const html = renderDeviceNetwork(local);
+  assert.equal([...html.matchAll(/data-action="device-network-delete-peer"/g)].length, 1);
+  assert.doesNotMatch(html, /data-action="device-network-delete-peer"[^>]*disabled/);
+  assert.match(html, /receiver-19/);
+  assert.doesNotMatch(html, /receiver-20|not_available_or_not_allowed/);
   assert.match(html, /操作・実行に使うPCはHub管理者が設定/);
-  editDeviceNetworkField(local, "search", "開発", false);
-  assert.deepEqual(visibleDevicePeers(local).map(peer => peer.device_id), ["device-20"]);
+});
+
+test("a different saved publication never inherits a checked deletion, even with the same label", () => {
+  const local = deviceUiFixture();
+  const [old] = local.projection!.peers;
+  old.selected = true;
+  editDeviceNetworkField(local, "delete_peer", devicePeerKey(old), true);
+  assert.equal(local.deletePeerKey, devicePeerKey(old));
+  const replacement = { ...old, profile_id: "other" };
+  acceptDeviceNetworkProjection(local, deviceProjection({ revision: "4", peers: [replacement] }));
+  assert.equal(local.deletePeerKey, "");
+  const html = renderDeviceNetwork(local);
+  assert.match(html, /data-action="device-network-delete-peer"[^>]*disabled/);
+  assert.doesNotMatch(html, /data-network-field="delete_peer"[^>]*checked|receiver-19/);
 });
 
 test("retired receiver and individual peer controls stay absent even with old saved settings", () => {
   const local = deviceUiFixture();
+  assert.ok(local.projection);
   local.projection.receiver.enabled = true;
   local.projection.peers[0].selected = true;
   const html = renderDeviceNetwork(local);
@@ -203,6 +190,7 @@ test("reset reports its result next to the action in either settings surface", (
   assert.equal(feedback()[2], local.notice);
   assert.doesNotMatch(feedback()[1], /\bhidden\b/);
   assert.match(feedback()[1], /data-settings-passive="device-network-reset-feedback"/);
+  assert.ok(local.projection);
   local.projection.error = "reset_autostart_unconfirmed";
   assert.match(feedback()[1], /data-error="true"/);
   assert.equal(feedback()[2], deviceNetworkError("reset_autostart_unconfirmed"));
@@ -210,21 +198,17 @@ test("reset reports its result next to the action in either settings surface", (
   assert.equal(feedback()[2], local.error);
 });
 
-test("route display keeps delegated path, exact stop identity, and unconfirmed cancellation distinct", () => {
+test("saved jobs retain exact cancellation identities without reintroducing job actions in Hub settings", () => {
   const local = deviceUiFixture();
-  assert.equal(devicePathLabel(local, local.jobs.outgoing[0].device_path), "Win00 → Win19 → Win20");
   assert.equal(deviceCanStopJob(local, "outgoing:reference-a"), true);
   assert.equal(deviceCanStopJob(local, "outgoing:task-00"), false);
   assert.equal(deviceCanStopJob(local, "incoming:job-00"), true);
   local.jobs.incoming[0].profile_id = "other-profile";
   assert.equal(deviceCanStopJob(local, "incoming:job-00"), false);
-  local.jobs.outgoing[0].stop_status = "unconfirmed";
-  local.jobs.outgoing[0].state = "unknown";
-  const html = renderDeviceNetworkJobs(local);
-  assert.match(html, /停止完了は未確認/);
-  assert.doesNotMatch(html, /停止確認済み/);
-  assert.match(html, /Win00 → Win19 → Win20/);
-  assert.doesNotMatch(html, /このPCの作業を確認/);
+  for (const id of ["device-network-stop-job", "device-network-artifacts", "device-network-export-artifacts"]) {
+    assert.equal(actionById(id), undefined);
+  }
+  assert.doesNotMatch(renderDeviceNetwork(local), /data-action="device-network-(?:stop-job|artifacts|export-artifacts)"|data-network-job-id=/);
 });
 
 test("joined devices link to the single AI settings form; leaving stays discoverable while revoked", () => {
@@ -239,7 +223,7 @@ test("joined devices link to the single AI settings form; leaving stays discover
   assert.doesNotMatch(revoked.match(/<details class="device-network-leave"[^>]*>/)![0], /\bhidden\b/);
 });
 
-test("pending approval updates the connected model help through retained settings without replacing the receiver draft", () => {
+test("pending approval updates the connected model help through retained settings without replacing the execution choice", () => {
   function retainedHelp(html: string) {
     const match = html.match(/<p[^>]*class="hub-help"([^>]*data-settings-passive="ai-main-status"[^>]*)>([^<]*)<\/p>/)!;
     const attributes = new Map([...match[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(item => [item[1], item[2]]));
@@ -256,8 +240,7 @@ test("pending approval updates the connected model help through retained setting
   }
   const local = deviceUiFixture();
   acceptDeviceNetworkProjection(local, deviceProjection({ enrollment: "pending", device_id: null }));
-  editDeviceNetworkField(local, "target", "project:project-a", false);
-  const draft = structuredClone(local.target);
+  editDeviceNetworkField(local, "execution_access", "full_access", false);
   const hub = createHubUiState();
   const current = retainedHelp(renderManagedAiConnection(hub, "main", deviceNetworkPresentation(local)));
   assert.match(current.region.textContent, /参加承認を待っています/);
@@ -266,10 +249,10 @@ test("pending approval updates the connected model help through retained setting
   synchronizeRetainedSettingsSurface(current as unknown as HTMLElement, next as unknown as HTMLElement, false);
   assert.match(current.region.textContent, /再接続を待っています/);
   assert.doesNotMatch(current.region.textContent, /参加承認を待っています/);
-  assert.deepEqual(local.target, draft);
+  assert.equal(local.executionAccess, "full_access");
 });
 
-test("a newly inserted job cannot apply its Stop availability to the retained previous job button", () => {
+test("saved deletion stays on the checked publication when same-named peers change order", () => {
   function controls(html: string) {
     return [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].map(match => {
       const attrs = new Map([...match[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(item => [item[1], item[2]]));
@@ -283,29 +266,42 @@ test("a newly inserted job cannot apply its Stop availability to the retained pr
       querySelectorAll: (selector: string) => selector === "button, input, select, textarea" ? buttons : [] } as unknown as HTMLElement;
   }
   const local = deviceUiFixture();
-  const current = controls(renderDeviceNetworkJobs(local));
-  const original = current.find(button => button.getAttribute("data-value") === "outgoing:reference-a")!;
-  local.jobs.outgoing.unshift({ ...local.jobs.outgoing[0], reference_id: "new-job", can_stop: false, state: "completed" });
-  const next = controls(renderDeviceNetworkJobs(local));
-  synchronizeRetainedSettingsSurface(modal(current), modal(next), false);
-  assert.equal(original.disabled, false, "the existing running job retains its own enabled Stop control");
-  local.jobs.outgoing[1].can_stop = false;
-  synchronizeRetainedSettingsSurface(modal(current), modal(controls(renderDeviceNetworkJobs(local))), false);
-  assert.equal(original.disabled, true, "the same exact job's later completion closes its Stop control");
+  const [saved, other] = local.projection!.peers;
+  saved.selected = true;
+  other.selected = true;
+  other.display_name = saved.display_name;
+  other.name = saved.name;
+  editDeviceNetworkField(local, "delete_peer", devicePeerKey(saved), true);
+  const render = () => controls(renderDeviceNetwork(local));
+  const current = render();
+  const removal = (profile: string) => current.find(button =>
+    button.getAttribute("data-action") === "device-network-delete-peer"
+    && button.getAttribute("data-value")?.includes(profile))!;
+  assert.equal(removal(saved.profile_id).disabled, false);
+  assert.equal(removal(other.profile_id).disabled, true);
+  acceptDeviceNetworkProjection(local, deviceProjection({revision: "4", peers: [other, saved]}));
+  synchronizeRetainedSettingsSurface(modal(current), modal(render()), false);
+  assert.equal(removal(saved.profile_id).disabled, false);
+  assert.equal(removal(other.profile_id).disabled, true);
+  editDeviceNetworkField(local, "delete_peer", devicePeerKey(saved), false);
+  synchronizeRetainedSettingsSurface(modal(current), modal(render()), false);
+  assert.equal(removal(saved.profile_id).disabled, true);
+  assert.equal(removal(other.profile_id).disabled, true);
 });
 
-test("administrator stop and credential revocation stay distinct while pending approval preserves receiver drafts", () => {
+test("administrator stop and credential revocation stay distinct and neither restores old execution permission", () => {
   const local = deviceUiFixture();
-  editDeviceNetworkField(local,"target","project:project-a",false);
-  const target = structuredClone(local.target);
+  local.execution = { revision: "3", state: "ready", projects: [], review: null, directory: "C:/Chosen",
+    access_mode: "auto_review", accepting: true, can_pause: true, can_resume: false, unknown_attempts: [], error: null };
   acceptDeviceNetworkProjection(local,deviceProjection({enrollment:"stopped",error:"device_stopped",generation:"8"}));
   assert.match(renderDeviceNetwork(local),/管理者が利用を停止中/);
-  assert.equal(deviceCanReceive(local,true),false);
+  assert.equal(local.execution, null);
+  assert.doesNotMatch(renderDeviceNetwork(local), /Chosen|data-action="device-execution-pause"/);
   acceptDeviceNetworkProjection(local,deviceProjection({enrollment:"revoked",error:"device_revoked",generation:"9"}));
   assert.match(renderDeviceNetwork(local),/このPCの認証が失効しています/);
-  assert.deepEqual(local.target,target);
+  assert.equal(local.execution, null);
   acceptDeviceNetworkProjection(local,deviceProjection({enrollment:"active",generation:"10"}));
   assert.match(local.notice,/承認され、接続しました/);
-  assert.deepEqual(local.target,target);
+  assert.equal(local.execution, null);
   assert.equal(local.receiverConfirmed,false);
 });

@@ -5,13 +5,6 @@ include!("security_review_tests.rs");
 mod recent;
 mod remote_wait;
 
-// These budget/transport fixtures put the entire pressure on the last
-// indivisible response. Exercise their original source shape with A off.
-tokio::task_local! { static ORIGINAL_SOURCE: (); }
-async fn original_source<T>(future: impl Future<Output = T>) -> T {
-    ORIGINAL_SOURCE.scope((), future).await
-}
-
 mod verification;
 
 use async_trait::async_trait;
@@ -90,7 +83,6 @@ struct CompactionFixtureBudget {
     saturated_prompt_tokens: u32,
     saturated_total_tokens: u32,
     continuation_total_tokens: u32,
-    hard_continuation_total_tokens: u32,
 }
 
 impl CompactionFixtureBudget {
@@ -105,18 +97,26 @@ impl CompactionFixtureBudget {
     }
 }
 
-fn scripted_read_call_with_total(call_id: &str, total_tokens: u32) -> ScriptedResponse {
-    let mut response = scripted_read_call(call_id);
-    response.events.push(LlmEvent::Finished {
-        finish_reason: FinishReason::ToolCall,
-        usage: Some(TokenUsage {
-            prompt_tokens: total_tokens.saturating_sub(100),
-            completion_tokens: 100,
-            total_tokens,
-            reasoning_tokens: None,
-        }),
-    });
-    response
+// Keep a small complete response after the reads that create the pressure.
+// The current harness must omit this response from the summary, then resume with it.
+const LATEST_READ: &str = "latest-retained-read";
+
+fn latest_read(total: Option<u32>) -> ScriptedResponse {
+    scripted_read(LATEST_READ, r#"{"path":"latest.txt"}"#, total)
+}
+
+fn assert_compaction_source(requests: &[ChatRequest], index: usize, source: &str) {
+    let compact = &requests[index];
+    assert!(!requests[index - 1].tools.is_empty());
+    assert!(compact.tools.is_empty(), "expected a summary request");
+    assert!(request_contains_model_call(compact, source));
+    for request in &requests[index..] {
+        if !request.tools.is_empty() {
+            assert!(request_contains_model_call(request, LATEST_READ));
+            break;
+        }
+        assert!(!request_contains_model_call(request, LATEST_READ));
+    }
 }
 
 async fn compaction_fixture_budget(
@@ -130,6 +130,7 @@ async fn compaction_fixture_budget(
         .iter()
         .map(|call_id| ScriptedOutcome::Response(scripted_read_call(call_id)))
         .collect::<Vec<_>>();
+    outcomes.push(ScriptedOutcome::Response(latest_read(None)));
     outcomes.push(ScriptedOutcome::Response(ScriptedResponse {
         events: vec![LlmEvent::TextDelta(CALIBRATION_FINAL.to_string())],
         finish_reason: FinishReason::Stop,
@@ -151,7 +152,7 @@ async fn compaction_fixture_budget(
     run.summary
         .as_ref()
         .expect("calibration completes without compaction");
-    assert_eq!(run.requests.len(), call_ids.len() + 1);
+    assert_eq!(run.requests.len(), call_ids.len() + 2);
     assert!(run.requests.iter().all(|request| !request.tools.is_empty()));
     let policy = crate::llm::model_policy::ModelPolicy::from_config(config);
     let working_limit = policy.working_context_token_limit;
@@ -169,21 +170,22 @@ async fn compaction_fixture_budget(
         ))
     };
     let normal_tokens = estimate(normal);
+    let with_latest = estimate(&run.requests[call_ids.len() + 1]);
     let added_read_tokens = if call_ids.len() == 1 {
         middle
-            .checked_sub(normal_tokens)
+            .checked_sub(with_latest)
             .expect("room for rejection fixture output")
     } else {
         let reserve = local_request_projection_after_hypothetical_compaction(
             &run,
-            2,
+            3,
             1,
             "x".repeat(COMPACTION_CHECKPOINT_RESERVE_TOKENS * 4),
             CALIBRATION_FINAL,
         );
         let oversized = local_request_projection_after_hypothetical_compaction(
             &run,
-            2,
+            3,
             1,
             format!(
                 "{}\n{}",
@@ -221,10 +223,9 @@ async fn compaction_fixture_budget(
         assert!(source(&run.requests[1]) + added + gap < working_limit);
         added
     };
-    let tool_increment = normal_tokens
-        .checked_sub(estimate(&run.requests[call_ids.len() - 1]))
-        .expect("completed read increases the prepared request")
-        + added_read_tokens;
+    let tool_increment = with_latest
+        .checked_sub(normal_tokens)
+        .expect("the retained response increases the prepared request");
     CompactionFixtureBudget {
         read_output_chars: usize::try_from(added_read_tokens + 1)
             .expect("read token count fits usize")
@@ -237,9 +238,6 @@ async fn compaction_fixture_budget(
         continuation_total_tokens: middle
             .checked_sub(tool_increment)
             .expect("positive continuation usage"),
-        hard_continuation_total_tokens: (hard_limit + 512)
-            .checked_sub(tool_increment)
-            .expect("positive hard-boundary usage"),
     }
 }
 
@@ -821,8 +819,7 @@ async fn proactive_root_tool_surface_survives_compaction() {
     config.model.context_window = 68_000;
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
-    let budget = compaction_fixture_budget(&config, &["large_read"], false).await;
-    let run = original_source(run_scripted_with_control_and_tool(
+    let run = run_scripted_with_control_and_tool(
             config,
             vec![
                 ScriptedResponse {
@@ -838,19 +835,8 @@ async fn proactive_root_tool_surface_survives_compaction() {
                     ],
                     finish_reason: FinishReason::ToolCall,
                 },
-                ScriptedResponse {
-                    events: vec![
-                        LlmEvent::ToolCallStart {
-                            call_id: "large_read".to_string(),
-                            tool_name: "read".to_string(),
-                        },
-                        LlmEvent::ToolCallArgsDelta {
-                            call_id: "large_read".to_string(),
-                            delta: "{}".to_string(),
-                        },
-                    ],
-                    finish_reason: FinishReason::ToolCall,
-                },
+            scripted_read_call("large_read"),
+            latest_read(Some(62_000)),
                 ScriptedResponse {
                     events: vec![LlmEvent::TextDelta(
                         VALID_COMPACTION_CHECKPOINT.to_string(),
@@ -877,15 +863,16 @@ async fn proactive_root_tool_surface_survives_compaction() {
             ],
             RunControl::new(),
             Arc::new(LargeReadOutputTool {
-                output_chars: budget.read_output_chars,
+            output_chars: 70_000,
             }),
-        ))
+        )
         .await
         .expect("run");
     let summary = run.summary.expect("summary");
 
     assert_eq!(summary.status(), SessionStatus::Completed);
-    assert_eq!(run.requests.len(), 5);
+    assert_eq!(run.requests.len(), 6);
+    assert_compaction_source(&run.requests, 3, "large_read");
     assert_eq!(
         run.requests
             .iter()
@@ -895,22 +882,23 @@ async fn proactive_root_tool_surface_survives_compaction() {
         "one normal summary covers the useful settled prefix"
     );
     assert!(request_contains_model_call(
-        &run.requests[2],
+        &run.requests[3],
         "root_local_plan"
     ));
-    assert!(request_contains_model_call(&run.requests[2], "large_read"));
-    assert!(!request_contains_model_call(&run.requests[3], "large_read"));
+    assert!(request_contains_model_call(&run.requests[3], "large_read"));
+    assert!(!request_contains_model_call(&run.requests[4], "large_read"));
     assert!(request_tool_names(&run.requests[0]).contains(&"read".to_string()));
     assert!(request_tool_names(&run.requests[1]).contains(&"read".to_string()));
-    assert!(run.requests[2].tools.is_empty(), "compaction is tool-less");
+    assert!(run.requests[3].tools.is_empty(), "compaction is tool-less");
     assert!(
-        request_tool_names(&run.requests[3]).contains(&"list".to_string()),
+        request_tool_names(&run.requests[4]).contains(&"list".to_string()),
         "compaction must preserve the ordinary root tool surface"
     );
     assert_canonical_tool_statuses(
         &run.store,
         run.session_id,
         &[
+            ToolLifecycleStatus::Completed,
             ToolLifecycleStatus::Completed,
             ToolLifecycleStatus::Completed,
             ToolLifecycleStatus::Completed,
@@ -1679,10 +1667,11 @@ async fn shared_project_compaction_fixture(root: bool) {
         "Build and verify the distributed application"
     });
     let budget = compaction_fixture_budget(&config, &["large-read"], false).await;
-    let run = original_source(run_scripted_internal_with_prior_user_and_api_key_resolver(
+    let run = run_scripted_internal_with_prior_user_and_api_key_resolver(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("large-read")),
+            ScriptedOutcome::Response(latest_read(None)),
             ScriptedOutcome::Response(ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(VALID_COMPACTION_CHECKPOINT.into())],
                 finish_reason: FinishReason::Stop,
@@ -1707,14 +1696,15 @@ async fn shared_project_compaction_fixture(root: bool) {
         None,
         Some(shared),
         None,
-    ))
+    )
     .await
     .expect("shared run compacts through the ordinary agent loop");
     run.summary.expect("shared run completes after compaction");
-    assert_eq!(run.requests.len(), 3);
-    assert!(run.requests[1].tools.is_empty(), "real compaction request");
+    assert_eq!(run.requests.len(), 4);
+    assert_compaction_source(&run.requests, 2, "large-read");
+    assert!(run.requests[2].tools.is_empty(), "real compaction request");
     assert!(
-        run.requests[2]
+        run.requests[3]
             .messages
             .iter()
             .any(context_manager::is_semantic_compaction_message)
@@ -1767,7 +1757,7 @@ async fn shared_project_compaction_fixture(root: bool) {
 }
 
 #[tokio::test]
-async fn automatic_compaction_warning_stays_display_only_and_next_request_ends_with_user_checkpoint()
+async fn automatic_compaction_warning_stays_display_only_and_next_request_keeps_checkpoint_before_latest_result()
  {
     const CHECKPOINT: &str = VALID_COMPACTION_CHECKPOINT;
     let mut config = ResolvedConfig::default();
@@ -1775,22 +1765,11 @@ async fn automatic_compaction_warning_stays_display_only_and_next_request_ends_w
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["large-read"], false).await;
-    let run = original_source(run_scripted_with_control_tool_and_protocol_recording(
+    let run = run_scripted_with_control_tool_and_protocol_recording(
         config,
         vec![
-            ScriptedResponse {
-                events: vec![
-                    LlmEvent::ToolCallStart {
-                        call_id: "large-read".to_string(),
-                        tool_name: "read".to_string(),
-                    },
-                    LlmEvent::ToolCallArgsDelta {
-                        call_id: "large-read".to_string(),
-                        delta: "{}".to_string(),
-                    },
-                ],
-                finish_reason: FinishReason::ToolCall,
-            },
+            scripted_read_call("large-read"),
+            latest_read(None),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(CHECKPOINT.to_string())],
                 finish_reason: FinishReason::Stop,
@@ -1804,7 +1783,7 @@ async fn automatic_compaction_warning_stays_display_only_and_next_request_ends_w
         Arc::new(LargeReadOutputTool {
             output_chars: budget.read_output_chars,
         }),
-    ))
+    )
     .await
     .expect("scripted compaction run");
     run.summary.expect("run completes after compaction");
@@ -1837,10 +1816,11 @@ async fn automatic_compaction_warning_stays_display_only_and_next_request_ends_w
         "the display sink receives the compaction advisory exactly once"
     );
 
-    assert_eq!(run.requests.len(), 3);
+    assert_eq!(run.requests.len(), 4);
+    assert_compaction_source(&run.requests, 2, "large-read");
     let first = &run.requests[0];
-    let compact = &run.requests[1];
-    let resumed = &run.requests[2];
+    let compact = &run.requests[2];
+    let resumed = &run.requests[3];
     assert_eq!(compact.system_prompt, first.system_prompt);
     assert!(!compact.system_prompt.contains("<tools>"));
     assert!(compact.tools.is_empty());
@@ -1864,18 +1844,21 @@ async fn automatic_compaction_warning_stays_display_only_and_next_request_ends_w
             && result.len() == budget.read_output_chars
             && prompt == COMPACTION_PROMPT_ASSET.trim()
     ));
-    let (summary_message, retained_messages) = resumed
-        .messages
-        .split_last()
-        .expect("resumed request has a summary");
-    assert!(matches!(
-        retained_messages,
-        [
-            ModelMessage::Developer { .. },
-            ModelMessage::Developer { .. },
-            ModelMessage::User { content },
-        ] if content == "write hello.txt"
-    ));
+    let [
+        ModelMessage::Developer { .. },
+        ModelMessage::Developer { .. },
+        ModelMessage::User { content },
+        summary_message,
+        ModelMessage::AssistantToolCalls { tool_calls, .. },
+        ModelMessage::Tool { result, .. },
+    ] = resumed.messages.as_slice()
+    else {
+        panic!("expected the checkpoint before the latest complete tool response")
+    };
+    assert_eq!(content, "write hello.txt");
+    assert_eq!(tool_calls.len(), 1);
+    assert_eq!(tool_calls[0].call_id, LATEST_READ);
+    assert_eq!(result, "kept");
     assert!(context_manager::is_semantic_compaction_message(
         summary_message
     ));
@@ -1934,31 +1917,11 @@ async fn provider_usage_baseline_triggers_compaction_before_an_underestimated_fu
     config.session.overflow_margin_tokens = 128;
     let working_limit =
         crate::llm::model_policy::ModelPolicy::from_config(&config).working_context_token_limit;
-    let run = original_source(run_scripted_with_control_and_tool(
+    let run = run_scripted_with_control_and_tool(
         config,
         vec![
-            ScriptedResponse {
-                events: vec![
-                    LlmEvent::ToolCallStart {
-                        call_id: "usage-read".to_string(),
-                        tool_name: "read".to_string(),
-                    },
-                    LlmEvent::ToolCallArgsDelta {
-                        call_id: "usage-read".to_string(),
-                        delta: "{}".to_string(),
-                    },
-                    LlmEvent::Finished {
-                        finish_reason: FinishReason::ToolCall,
-                        usage: Some(TokenUsage {
-                            prompt_tokens: 59_900,
-                            completion_tokens: 100,
-                            total_tokens: 60_000,
-                            reasoning_tokens: None,
-                        }),
-                    },
-                ],
-                finish_reason: FinishReason::ToolCall,
-            },
+            scripted_read_call("usage-read"),
+            latest_read(Some(62_000)),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(VALID_COMPACTION_CHECKPOINT.to_string())],
                 finish_reason: FinishReason::Stop,
@@ -1972,22 +1935,29 @@ async fn provider_usage_baseline_triggers_compaction_before_an_underestimated_fu
         Arc::new(LargeReadOutputTool {
             output_chars: 8_000,
         }),
-    ))
+    )
     .await
     .expect("provider-usage compaction run");
     run.summary
         .expect("run completes after provider-usage compaction");
 
-    assert_eq!(run.requests.len(), 3);
-    assert!(
-        run.requests[1].tools.is_empty(),
-        "second request is compaction"
-    );
+    assert_eq!(run.requests.len(), 4);
+    assert_compaction_source(&run.requests, 2, "usage-read");
+    // Reconstruct the normal input that would have followed both reads,
+    // with its actual tool definitions and the still-visible latest result.
     let mut underestimated_normal_request = run.requests[1].clone();
-    underestimated_normal_request.messages.pop();
-    underestimated_normal_request.tools = run.requests[0].tools.clone();
-    underestimated_normal_request.tool_choice = run.requests[0].tool_choice.clone();
-    underestimated_normal_request.parallel_tool_calls = run.requests[0].parallel_tool_calls;
+    let resumed = &run.requests[3].messages;
+    underestimated_normal_request
+        .messages
+        .extend_from_slice(&resumed[resumed.len() - 2..]);
+    assert!(request_contains_model_call(
+        &underestimated_normal_request,
+        "usage-read"
+    ));
+    assert!(request_contains_model_call(
+        &underestimated_normal_request,
+        LATEST_READ
+    ));
     let fallback_estimate =
         ContextWindowTokenStatus::for_request(&underestimated_normal_request, 128)
             .active_context_tokens;
@@ -2100,22 +2070,11 @@ async fn nonshrinking_compaction_is_rejected_once_without_recompaction_loop() {
         VALID_COMPACTION_CHECKPOINT,
         "summary-padding".repeat(18_000)
     );
-    let run = original_source(run_scripted_with_control_and_tool(
+    let run = run_scripted_with_control_and_tool(
         config,
         vec![
-            ScriptedResponse {
-                events: vec![
-                    LlmEvent::ToolCallStart {
-                        call_id: "large-read".to_string(),
-                        tool_name: "read".to_string(),
-                    },
-                    LlmEvent::ToolCallArgsDelta {
-                        call_id: "large-read".to_string(),
-                        delta: "{}".to_string(),
-                    },
-                ],
-                finish_reason: FinishReason::ToolCall,
-            },
+            scripted_read_call("large-read"),
+            latest_read(None),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(oversized_summary)],
                 finish_reason: FinishReason::Stop,
@@ -2131,7 +2090,7 @@ async fn nonshrinking_compaction_is_rejected_once_without_recompaction_loop() {
         Arc::new(LargeReadOutputTool {
             output_chars: budget.read_output_chars,
         }),
-    ))
+    )
     .await
     .expect("nonshrinking compaction run");
 
@@ -2159,9 +2118,10 @@ async fn nonshrinking_compaction_is_rejected_once_without_recompaction_loop() {
         .expect("the turn can finish while still below the hard context boundary");
     assert_eq!(
         run.requests.len(),
-        3,
+        4,
         "one rejected compaction must not recursively request more summaries"
     );
+    assert_compaction_source(&run.requests, 2, "large-read");
     assert!(
         !run.events
             .iter()
@@ -2244,21 +2204,12 @@ async fn compaction_retries_context_overflow_with_smaller_aligned_unit_prefix() 
     config.model.context_window = 68_000;
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
-    let mut second_read = scripted_read_call("overflow-read-newer");
-    second_read.events.push(LlmEvent::Finished {
-        finish_reason: FinishReason::ToolCall,
-        usage: Some(TokenUsage {
-            prompt_tokens: 54_900,
-            completion_tokens: 100,
-            total_tokens: 55_000,
-            reasoning_tokens: None,
-        }),
-    });
-    let run = original_source(run_scripted_internal_with_pending_steers(
+    let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("overflow-read-oldest")),
-            ScriptedOutcome::Response(second_read),
+            ScriptedOutcome::Response(scripted_read_call("overflow-read-newer")),
+            ScriptedOutcome::Response(latest_read(Some(62_000))),
             ScriptedOutcome::Error(LlmError::ProviderRejected {
                 status: Some(400),
                 code: Some("context_length_exceeded".to_string()),
@@ -2279,18 +2230,19 @@ async fn compaction_retries_context_overflow_with_smaller_aligned_unit_prefix() 
         crate::cli::ReviewDecision::Approved,
         RunControl::new(),
         Some(Arc::new(LargeReadOutputTool {
-            output_chars: 30_000,
+            output_chars: 40_000,
         })),
         false,
-    ))
+    )
     .await
     .expect("scripted context-overflow retry run");
 
     run.summary.expect("run succeeds after compact retry");
-    assert_eq!(run.requests.len(), 5);
-    let compact = &run.requests[2];
-    let retry = &run.requests[3];
-    let resumed = &run.requests[4];
+    assert_eq!(run.requests.len(), 6);
+    assert_compaction_source(&run.requests, 3, "overflow-read-oldest");
+    let compact = &run.requests[3];
+    let retry = &run.requests[4];
+    let resumed = &run.requests[5];
     assert_eq!(retry.system_prompt, compact.system_prompt);
     assert!(request_contains_model_call(compact, "overflow-read-oldest"));
     assert!(request_contains_model_call(compact, "overflow-read-newer"));
@@ -2345,21 +2297,12 @@ async fn reasoning_only_compaction_retries_one_gap_safe_aligned_unit_prefix() {
     .await;
     let working_limit =
         crate::llm::model_policy::ModelPolicy::from_config(&config).working_context_token_limit;
-    let mut second_read = scripted_read_call("reasoning-read-newer");
-    second_read.events.push(LlmEvent::Finished {
-        finish_reason: FinishReason::ToolCall,
-        usage: Some(TokenUsage {
-            prompt_tokens: budget.continuation_total_tokens - 100,
-            completion_tokens: 100,
-            total_tokens: budget.continuation_total_tokens,
-            reasoning_tokens: None,
-        }),
-    });
-    let run = original_source(run_scripted_internal_with_pending_steers(
+    let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("reasoning-read-oldest")),
-            ScriptedOutcome::Response(second_read),
+            ScriptedOutcome::Response(scripted_read_call("reasoning-read-newer")),
+            ScriptedOutcome::Response(latest_read(Some(budget.continuation_total_tokens))),
             ScriptedOutcome::Response(ScriptedResponse {
                 events: vec![LlmEvent::Finished {
                     finish_reason: FinishReason::Stop,
@@ -2389,15 +2332,16 @@ async fn reasoning_only_compaction_retries_one_gap_safe_aligned_unit_prefix() {
             output_chars: budget.read_output_chars,
         })),
         false,
-    ))
+    )
     .await
     .expect("scripted reasoning-only compaction retry run");
 
     run.summary.expect("run succeeds after aligned retry");
-    assert_eq!(run.requests.len(), 5);
-    let compact = &run.requests[2];
-    let retry = &run.requests[3];
-    let resumed = &run.requests[4];
+    assert_eq!(run.requests.len(), 6);
+    assert_compaction_source(&run.requests, 3, "reasoning-read-oldest");
+    let compact = &run.requests[3];
+    let retry = &run.requests[4];
+    let resumed = &run.requests[5];
     assert!(request_contains_model_call(
         compact,
         "reasoning-read-oldest"
@@ -2456,8 +2400,8 @@ async fn reasoning_only_compaction_retries_one_gap_safe_aligned_unit_prefix() {
         goal.tokens_used,
         i64::from(budget.continuation_total_tokens)
                 + i64::from(budget.saturated_total_tokens)
-                // The first read, successful retry and final reply use the fixture's 15-token default.
-                + 3 * 15,
+                // Two source reads, successful retry and final reply use the 15-token default.
+                + 4 * 15,
         "the failed reasoning-only compaction attempt must be accounted once"
     );
 }
@@ -2485,21 +2429,12 @@ async fn reasoning_retry_rejects_actual_summary_that_exceeds_gap_safe_projection
     .await;
     let working_limit =
         crate::llm::model_policy::ModelPolicy::from_config(&config).working_context_token_limit;
-    let mut second_read = scripted_read_call("actual-summary-read-newer");
-    second_read.events.push(LlmEvent::Finished {
-        finish_reason: FinishReason::ToolCall,
-        usage: Some(TokenUsage {
-            prompt_tokens: budget.continuation_total_tokens - 100,
-            completion_tokens: 100,
-            total_tokens: budget.continuation_total_tokens,
-            reasoning_tokens: None,
-        }),
-    });
-    let run = original_source(run_scripted_internal_with_pending_steers(
+    let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("actual-summary-read-oldest")),
-            ScriptedOutcome::Response(second_read),
+            ScriptedOutcome::Response(scripted_read_call("actual-summary-read-newer")),
+            ScriptedOutcome::Response(latest_read(Some(budget.continuation_total_tokens))),
             ScriptedOutcome::Response(ScriptedResponse {
                 events: vec![LlmEvent::Finished {
                     finish_reason: FinishReason::Stop,
@@ -2531,13 +2466,14 @@ async fn reasoning_retry_rejects_actual_summary_that_exceeds_gap_safe_projection
             output_chars: budget.read_output_chars,
         })),
         false,
-    ))
+    )
     .await
     .expect("scripted actual-summary gate run");
 
     run.summary
         .expect("the turn can continue below the effective hard limit");
-    assert_eq!(run.requests.len(), 5);
+    assert_eq!(run.requests.len(), 6);
+    assert_compaction_source(&run.requests, 3, "actual-summary-read-oldest");
     let history = run
         .store
         .protocol_event_store()
@@ -2559,8 +2495,8 @@ async fn reasoning_retry_rejects_actual_summary_that_exceeds_gap_safe_projection
     let units = context.automatic_compaction_units_excluding(&HashSet::new());
     assert_eq!(
         units.len(),
-        2,
-        "two completed tool responses; newest user remains raw"
+        3,
+        "two source responses plus the retained result; newest user remains raw"
     );
     let selected_item_ids = flatten_compaction_unit_prefix(&units, 1);
     let preserved_user_messages = bounded_compaction_user_messages(
@@ -2583,12 +2519,12 @@ async fn reasoning_retry_rejects_actual_summary_that_exceeds_gap_safe_projection
             false,
         ));
     let before_request_tokens =
-        ContextWindowTokenStatus::for_request(&run.requests[4], 0).active_context_tokens;
+        ContextWindowTokenStatus::for_request(&run.requests[5], 0).active_context_tokens;
     let local_projected_request_tokens = before_request_tokens
         .saturating_sub(before_context_tokens)
         .saturating_add(after_context_tokens);
     let observed_prompt_gap = budget.saturated_prompt_tokens.saturating_sub(
-        ContextWindowTokenStatus::for_request(&run.requests[2], 0).active_context_tokens,
+        ContextWindowTokenStatus::for_request(&run.requests[3], 0).active_context_tokens,
     );
     assert!(local_projected_request_tokens < working_limit);
     assert!(
@@ -2624,21 +2560,12 @@ async fn successful_initial_compaction_prompt_gap_reaches_commit_gate() {
     config.session.overflow_margin_tokens = 128;
     let working_limit =
         crate::llm::model_policy::ModelPolicy::from_config(&config).working_context_token_limit;
-    let mut second_read = scripted_read_call("success-gap-read-newer");
-    second_read.events.push(LlmEvent::Finished {
-        finish_reason: FinishReason::ToolCall,
-        usage: Some(TokenUsage {
-            prompt_tokens: 43_900,
-            completion_tokens: 100,
-            total_tokens: 44_000,
-            reasoning_tokens: None,
-        }),
-    });
-    let run = original_source(run_scripted_with_control_and_tool(
+    let run = run_scripted_with_control_and_tool(
         config,
         vec![
             scripted_read_call("success-gap-read-oldest"),
-            second_read,
+            scripted_read_call("success-gap-read-newer"),
+            latest_read(Some(62_000)),
             ScriptedResponse {
                 events: vec![
                     LlmEvent::TextDelta(checkpoint.clone()),
@@ -2663,15 +2590,16 @@ async fn successful_initial_compaction_prompt_gap_reaches_commit_gate() {
         Arc::new(LargeReadOutputTool {
             output_chars: 70_000,
         }),
-    ))
+    )
     .await
     .expect("scripted successful-compaction gap run");
 
     run.summary
         .as_ref()
         .expect("the turn continues below the effective hard limit");
-    assert_eq!(run.requests.len(), 4);
-    let compact = &run.requests[2];
+    assert_eq!(run.requests.len(), 5);
+    assert_compaction_source(&run.requests, 3, "success-gap-read-oldest");
+    let compact = &run.requests[3];
     assert!(request_contains_model_call(
         compact,
         "success-gap-read-oldest"
@@ -2684,7 +2612,7 @@ async fn successful_initial_compaction_prompt_gap_reaches_commit_gate() {
         .saturating_sub(ContextWindowTokenStatus::for_request(compact, 0).active_context_tokens);
     assert!(prompt_gap > 0);
     let local_projection =
-        local_request_projection_after_hypothetical_compaction(&run, 3, 2, checkpoint, FINAL_TEXT);
+        local_request_projection_after_hypothetical_compaction(&run, 4, 2, checkpoint, FINAL_TEXT);
     assert!(local_projection < working_limit);
     assert!(
         local_projection.saturating_add(prompt_gap) >= working_limit,
@@ -2718,21 +2646,12 @@ async fn successful_overflow_retry_prompt_gap_reaches_commit_gate() {
     config.session.overflow_margin_tokens = 128;
     let working_limit =
         crate::llm::model_policy::ModelPolicy::from_config(&config).working_context_token_limit;
-    let mut second_read = scripted_read_call("overflow-success-gap-read-newer");
-    second_read.events.push(LlmEvent::Finished {
-        finish_reason: FinishReason::ToolCall,
-        usage: Some(TokenUsage {
-            prompt_tokens: 54_900,
-            completion_tokens: 100,
-            total_tokens: 55_000,
-            reasoning_tokens: None,
-        }),
-    });
-    let run = original_source(run_scripted_internal_with_pending_steers(
+    let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("overflow-success-gap-read-oldest")),
-            ScriptedOutcome::Response(second_read),
+            ScriptedOutcome::Response(scripted_read_call("overflow-success-gap-read-newer")),
+            ScriptedOutcome::Response(latest_read(Some(62_000))),
             ScriptedOutcome::Error(LlmError::ProviderRejected {
                 status: Some(400),
                 code: Some("context_length_exceeded".to_string()),
@@ -2764,18 +2683,19 @@ async fn successful_overflow_retry_prompt_gap_reaches_commit_gate() {
         crate::cli::ReviewDecision::Approved,
         RunControl::new(),
         Some(Arc::new(LargeReadOutputTool {
-            output_chars: 30_000,
+            output_chars: 40_000,
         })),
         false,
-    ))
+    )
     .await
     .expect("scripted successful overflow-retry gap run");
 
     run.summary
         .as_ref()
         .expect("the turn continues below the effective hard limit");
-    assert_eq!(run.requests.len(), 5);
-    let retry = &run.requests[3];
+    assert_eq!(run.requests.len(), 6);
+    assert_compaction_source(&run.requests, 3, "overflow-success-gap-read-oldest");
+    let retry = &run.requests[4];
     assert!(request_contains_model_call(
         retry,
         "overflow-success-gap-read-oldest"
@@ -2789,7 +2709,7 @@ async fn successful_overflow_retry_prompt_gap_reaches_commit_gate() {
     assert!(prompt_gap > 0);
     let local_projection = local_request_projection_after_hypothetical_compaction(
         &run,
-        4,
+        5,
         1,
         CHECKPOINT.to_string(),
         FINAL_TEXT,
@@ -2822,13 +2742,11 @@ async fn compaction_accounts_incomplete_response_usage_before_returning_error() 
         reasoning_tokens: Some(17),
     };
     let budget = compaction_fixture_budget(&config, &["incomplete-compaction-read"], true).await;
-    let run = original_source(run_scripted_internal_with_pending_steers(
+    let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
-            ScriptedOutcome::Response(scripted_read_call_with_total(
-                "incomplete-compaction-read",
-                budget.hard_continuation_total_tokens,
-            )),
+            ScriptedOutcome::Response(scripted_read_call("incomplete-compaction-read")),
+            ScriptedOutcome::Response(latest_read(Some(budget.hard_limit))),
             ScriptedOutcome::Response(ScriptedResponse {
                 events: vec![LlmEvent::Finished {
                     finish_reason: FinishReason::Error,
@@ -2845,7 +2763,7 @@ async fn compaction_accounts_incomplete_response_usage_before_returning_error() 
             output_chars: budget.read_output_chars,
         })),
         false,
-    ))
+    )
     .await
     .expect("scripted incomplete compaction run");
 
@@ -2853,7 +2771,8 @@ async fn compaction_accounts_incomplete_response_usage_before_returning_error() 
         run.summary,
         Err(AgentError::Llm(LlmError::IncompleteResponse { .. }))
     ));
-    assert_eq!(run.requests.len(), 2);
+    assert_eq!(run.requests.len(), 3);
+    assert_compaction_source(&run.requests, 2, "incomplete-compaction-read");
     let goal = run
         .store
         .session_repo()
@@ -2863,8 +2782,8 @@ async fn compaction_accounts_incomplete_response_usage_before_returning_error() 
         .expect("stored goal");
     assert_eq!(
         goal.tokens_used,
-        i64::from(budget.hard_continuation_total_tokens) + 37,
-        "ordinary reported generation plus incomplete compaction 37 are each accounted once"
+        15 + i64::from(budget.hard_limit) + 37,
+        "the initial read, retained read and incomplete compaction are each accounted once"
     );
     let terminal = run
         .store
@@ -3285,13 +3204,11 @@ async fn compaction_does_not_trim_or_retry_a_non_context_provider_failure() {
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["invalid-read"], false).await;
-    let run = original_source(run_scripted_internal_with_pending_steers(
+    let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
-            ScriptedOutcome::Response(scripted_read_call_with_total(
-                "invalid-read",
-                budget.hard_continuation_total_tokens,
-            )),
+            ScriptedOutcome::Response(scripted_read_call("invalid-read")),
+            ScriptedOutcome::Response(latest_read(Some(budget.hard_limit))),
             ScriptedOutcome::Error(LlmError::ProviderRejected {
                 status: Some(400),
                 code: Some("invalid_request".to_string()),
@@ -3307,13 +3224,14 @@ async fn compaction_does_not_trim_or_retry_a_non_context_provider_failure() {
             output_chars: budget.read_output_chars,
         })),
         false,
-    ))
+    )
     .await
     .expect("scripted non-context failure run");
 
     let error = run.summary.expect_err("provider failure must propagate");
     assert!(error.to_string().contains("invalid_request"));
-    assert_eq!(run.requests.len(), 2);
+    assert_eq!(run.requests.len(), 3);
+    assert_compaction_source(&run.requests, 2, "invalid-read");
     assert!(
         !run.events
             .iter()
@@ -3415,10 +3333,11 @@ async fn recoverable_compaction_failure_retains_only_typed_private_diagnostics()
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["private-compaction-read"], false).await;
-    let run = original_source(run_scripted_internal_with_pending_steers(
+    let run = run_scripted_internal_with_pending_steers(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("private-compaction-read")),
+            ScriptedOutcome::Response(latest_read(None)),
             ScriptedOutcome::Error(LlmError::ProviderFailure {
                 failure: crate::llm::ProviderFailure {
                     request_id: request_id.clone(),
@@ -3446,12 +3365,13 @@ async fn recoverable_compaction_failure_retains_only_typed_private_diagnostics()
             output_chars: budget.read_output_chars,
         })),
         false,
-    ))
+    )
     .await
     .expect("recoverable private compaction failure fixture");
     run.summary
         .expect("unchanged below-hard-limit continuation");
-    assert_eq!(run.requests.len(), 3, "no added retry or generation");
+    assert_eq!(run.requests.len(), 4, "no added retry or generation");
+    assert_compaction_source(&run.requests, 2, "private-compaction-read");
     let [diagnostic] = run.compaction_diagnostics.as_slice() else {
         panic!("exactly one failed request must be diagnosed")
     };
@@ -3641,22 +3561,11 @@ async fn cancelled_compaction_does_not_commit_a_partial_checkpoint() {
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
     let budget = compaction_fixture_budget(&config, &["large-read"], false).await;
-    let run = original_source(run_scripted_with_control_and_tool(
+    let run = run_scripted_with_control_and_tool(
         config,
         vec![
-            ScriptedResponse {
-                events: vec![
-                    LlmEvent::ToolCallStart {
-                        call_id: "large-read".to_string(),
-                        tool_name: "read".to_string(),
-                    },
-                    LlmEvent::ToolCallArgsDelta {
-                        call_id: "large-read".to_string(),
-                        delta: "{}".to_string(),
-                    },
-                ],
-                finish_reason: FinishReason::ToolCall,
-            },
+            scripted_read_call("large-read"),
+            latest_read(None),
             ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(
                     "partial checkpoint that must not become durable".to_string(),
@@ -3672,7 +3581,7 @@ async fn cancelled_compaction_does_not_commit_a_partial_checkpoint() {
         Arc::new(LargeReadOutputTool {
             output_chars: budget.read_output_chars,
         }),
-    ))
+    )
     .await
     .expect("scripted cancelled compaction run");
 
@@ -3685,7 +3594,8 @@ async fn cancelled_compaction_does_not_commit_a_partial_checkpoint() {
     budget.assert_rejection_band(run.requests.last().expect("normal continuation"));
 
     run.summary.expect("run continues below the hard limit");
-    assert_eq!(run.requests.len(), 3);
+    assert_eq!(run.requests.len(), 4);
+    assert_compaction_source(&run.requests, 2, "large-read");
     assert!(run.events.iter().any(|event| matches!(
         event,
         RunEvent::RecoverableRuntimeFeedback { feedback, .. }
@@ -4030,18 +3940,22 @@ impl crate::tool::registry::Tool for LargeReadOutputTool {
             name: ToolName::Read,
             effect: crate::tool::ToolEffectPolicy::read(),
             description: "deterministic large read output for compaction tests",
-            input_schema: serde_json::json!({"type": "object"}),
+            input_schema: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}}),
         }
     }
 
     async fn execute(
         &self,
-        _raw_arguments: Value,
+        raw_arguments: Value,
         _ctx: crate::tool::context::ToolContext<'_>,
     ) -> Result<ToolResult, crate::error::ToolError> {
         Ok(ToolResult {
             title: "large read fixture".to_string(),
-            output_text: "x".repeat(self.output_chars),
+            output_text: if raw_arguments["path"] == "latest.txt" {
+                "kept".into()
+            } else {
+                "x".repeat(self.output_chars)
+            },
             metadata: serde_json::json!({"fixture": "large_read"}),
             truncated_output_path: None,
             recorded_changes: Vec::new(),
@@ -4355,7 +4269,15 @@ fn scripted_write_call(call_id: &str) -> ScriptedResponse {
 }
 
 fn scripted_read_call(call_id: &str) -> ScriptedResponse {
-    ScriptedResponse {
+    scripted_read(call_id, "{}", None)
+}
+
+fn scripted_read_call_with_total(call_id: &str, total_tokens: u32) -> ScriptedResponse {
+    scripted_read(call_id, "{}", Some(total_tokens))
+}
+
+fn scripted_read(call_id: &str, arguments: &str, total: Option<u32>) -> ScriptedResponse {
+    let mut response = ScriptedResponse {
         events: vec![
             LlmEvent::ToolCallStart {
                 call_id: call_id.to_string(),
@@ -4363,11 +4285,23 @@ fn scripted_read_call(call_id: &str) -> ScriptedResponse {
             },
             LlmEvent::ToolCallArgsDelta {
                 call_id: call_id.to_string(),
-                delta: "{}".to_string(),
+                delta: arguments.to_string(),
             },
         ],
         finish_reason: FinishReason::ToolCall,
+    };
+    if let Some(total_tokens) = total {
+        response.events.push(LlmEvent::Finished {
+            finish_reason: FinishReason::ToolCall,
+            usage: Some(TokenUsage {
+                prompt_tokens: total_tokens.saturating_sub(100),
+                completion_tokens: 100,
+                total_tokens,
+                reasoning_tokens: None,
+            }),
+        });
     }
+    response
 }
 
 fn scripted_reviewed_shell_call(call_id: &str, command: &str) -> ScriptedResponse {
@@ -5646,11 +5580,11 @@ async fn auto_review_keeps_generation_after_compaction_without_reading_user_text
     config.model.context_window = 68_000;
     config.model.max_output_tokens = 512;
     config.session.overflow_margin_tokens = 128;
-    let budget = compaction_fixture_budget(&config, &["guardian_compaction_read"], false).await;
-    let run = original_source(run_scripted_internal_with_prior_user(
+    let run = run_scripted_internal_with_prior_user(
         config,
         vec![
             ScriptedOutcome::Response(scripted_read_call("guardian_compaction_read")),
+            ScriptedOutcome::Response(latest_read(Some(62_000))),
             ScriptedOutcome::Response(ScriptedResponse {
                 events: vec![LlmEvent::TextDelta(CHECKPOINT.to_string())],
                 finish_reason: FinishReason::Stop,
@@ -5675,15 +5609,16 @@ async fn auto_review_keeps_generation_after_compaction_without_reading_user_text
         crate::cli::ReviewDecision::Approved,
         RunControl::new(),
         Some(Arc::new(LargeReadOutputTool {
-            output_chars: budget.read_output_chars,
+            output_chars: 70_000,
         })),
         false,
         Some(USER_SCOPE.to_string()),
         None,
-    ))
+    )
     .await
     .expect("scripted post-compaction Guardian context run");
     run.summary.expect("completed post-compaction run");
+    assert_compaction_source(&run.requests, 2, "guardian_compaction_read");
 
     let history = run
         .store
@@ -9518,10 +9453,7 @@ async fn run_scripted_internal_with_prior_user_and_api_key_resolver(
         outcomes: Mutex::new(outcomes),
         requests: Arc::clone(&requests),
     });
-    let mut agent = AgentLoop::new(llm, registry, store.clone(), PromptBuilder, tool_services);
-    if ORIGINAL_SOURCE.try_with(|_| ()).is_ok() {
-        agent.retain_recent = false;
-    }
+    let agent = AgentLoop::new(llm, registry, store.clone(), PromptBuilder, tool_services);
     let agent = if let Some(shared_run) = shared_run {
         agent.with_shared_run(shared_run)
     } else {

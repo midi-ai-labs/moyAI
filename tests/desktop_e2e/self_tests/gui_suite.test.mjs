@@ -5,9 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import { GUI_SUITES, parseSuiteArguments, summarizeExecution, suiteDecision, executeSuiteCases, readSealedExecution, runSuite } from "../run_suite.mjs";
-import { createScenario } from "../scenario_registry.mjs";
+import { requireMatchingDesktopHelper } from "../drivers/windows_tauri_host.mjs";
+import { createScenario, scenarioIds } from "../scenario_registry.mjs";
 import { classifyExecution } from "../core/execution.mjs";
-import { verifyGui, GUI_CHECK_STAGES, desktopCompilerArtifact } from "../../../scripts/verify-gui.mjs";
+import { verifyGui, GUI_CHECK_STAGES, desktopCompilerArtifact, desktopTestBinary } from "../../../scripts/verify-gui.mjs";
 
 const tempParent = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../project_sandbox/gui-suite-self-tests");
 async function tempDirectory(prefix) { await mkdir(tempParent, { recursive: true }); return mkdtemp(path.join(tempParent, prefix)); }
@@ -40,7 +41,35 @@ test("default smoke binds existing automatic scenarios without physical provider
     assert.equal(scenario.productOracle, "pass");
     assert.equal(scenario.manualGate, "not_required");
   }
-  for (const id of GUI_SUITES.regression) assert.equal(createScenario(id).id, id);
+  for (const id of GUI_SUITES.regression) {
+    const scenario = createScenario(id);
+    assert.equal(scenario.id, id);
+    for (const name of ["prepare", "execute", "requestGracefulExit", "quiesce", "cleanup"]) {
+      assert.equal(typeof scenario[name], "function", `${id}.${name}`);
+    }
+  }
+});
+
+test("every registered scenario is covered by regression or has a named external requirement", () => {
+  // No self-selected skips. A new case must join a suite or document why it
+  // cannot run with the one isolated Desktop and its bundled fixtures.
+  const needsHubOrRunner = [
+    "hub.join-config-cold", "hub.join-config-warm", "hub.browser-enrollment", "hub.model-propagation",
+    "hub.offline-reset", "hub.join-retry-controls", "settings.initial-setup-hub", "settings.initial-setup-hub-preferences-failure",
+    "settings.shared-work", "settings.shared-work-isolation", "settings.shared-work-continuation",
+    "settings.project-folder-recovery", "settings.device-execution", "onboarding.win-a-to-win-b", "project.four-device-acceptance",
+  ];
+  const needsNativeForeground = ["shell.single-instance", "native-dialog.cancel", "settings.initial-setup-personal", "settings.initial-setup-approve"];
+  const needsNoInstalledHub = ["settings.initial-setup"];
+  const needsPythonAndUv = ["permission.temp-write", "permission.shell-projection-success", "permission.shell-projection-failure"];
+  const needsOperatorInput = [
+    "manual.case1", "manual.case2", "manual.case3", "manual.case4", "manual.case5", "manual.case5_2", "manual.case6", "manual.case7",
+    "manual.suite", "manual.provider-openai-compatible", "manual.provider-lm-studio-thinking",
+    "manual.permission-temp-write-openai-compatible", "manual.permission-temp-write-lm-studio",
+  ];
+  const classified = [...GUI_SUITES.regression, ...needsHubOrRunner, ...needsNativeForeground,
+    ...needsNoInstalledHub, ...needsPythonAndUv, ...needsOperatorInput];
+  assert.deepEqual(classified.sort(), [...scenarioIds].sort());
 });
 
 test("the release suite holds every automatic regression case and the current features", () => {
@@ -148,6 +177,38 @@ test("unexpected suite error leaves failed public report without diagnostic cont
     const report = await readFile(path.join(result.root, "public-summary.json"), "utf8");
     assert.ok(!report.includes("secret-command-content"));
     assert.equal(result.summary.executed_cases, 0);
+  } finally { await removeTemp(parent); }
+});
+
+test("Desktop GUI keeps the built application and uses the installed helper only in a separate layout", async () => {
+  const parent = await tempDirectory("gui-helper-");
+  try {
+    const desktop = path.join(parent, "moyai-desktop.exe");
+    const helper = path.join(parent, "moyai-sandbox.exe");
+    const programFiles = path.join(parent, "Program Files");
+    const installed = path.join(programFiles, "moyAI", "SandboxService", "moyai-sandbox.exe");
+    await mkdir(path.dirname(installed), { recursive: true });
+    const clients = ["moyai-desktop.exe", "moyai.exe", "moyai-cleanup-desktop.exe", "moyai-runner.exe"];
+    for (const name of clients) await writeFile(path.join(parent, name), name);
+    const unavailable = { owner: "environment", code: "desktop-helper-unavailable" };
+    await assert.rejects(requireMatchingDesktopHelper(desktop, "relative"), { owner: "environment", code: "desktop-helper-location" });
+    await writeFile(helper, "built");
+    await assert.rejects(requireMatchingDesktopHelper(desktop, programFiles), unavailable);
+    await assert.rejects(desktopTestBinary(desktop, parent, installed), { code: "ENOENT" });
+    await writeFile(installed, "built");
+    await requireMatchingDesktopHelper(desktop, programFiles);
+    await assert.rejects(requireMatchingDesktopHelper(path.join(parent, "other", "moyai-desktop.exe"), programFiles), unavailable);
+    assert.equal(await desktopTestBinary(desktop, parent, installed), desktop);
+    await writeFile(installed, "installed");
+    await assert.rejects(requireMatchingDesktopHelper(desktop, programFiles), { owner: "environment", code: "desktop-helper-mismatch" });
+    const layout = path.dirname(await desktopTestBinary(desktop, parent, installed));
+    assert.notEqual(layout, parent);
+    await requireMatchingDesktopHelper(path.join(layout, "moyai-desktop.exe"), programFiles);
+    for (const name of clients) assert.equal(await readFile(path.join(layout, name), "utf8"), name);
+    assert.equal(await readFile(path.join(layout, path.basename(helper)), "utf8"), "installed");
+    assert.equal(await readFile(installed, "utf8"), "installed");
+    assert.equal(await readFile(helper, "utf8"), "built");
+    await assert.rejects(desktopTestBinary(desktop, parent, installed), { code: "EEXIST" });
   } finally { await removeTemp(parent); }
 });
 

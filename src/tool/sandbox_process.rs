@@ -961,15 +961,19 @@ mod windows {
     }
 
     fn is_fixed_local_windows_path(path: &camino::Utf8Path) -> bool {
-        let bytes = path.as_str().as_bytes();
-        if bytes.len() < 3
-            || !bytes[0].is_ascii_alphabetic()
-            || bytes[1] != b':'
-            || !matches!(bytes[2], b'\\' | b'/')
-        {
+        use std::path::{Component, Prefix};
+
+        // The Runner saves canonical local folders as \\?\C:\... . Classify the
+        // drive without rewriting the path used for the handle and identity check.
+        let path = path.as_std_path();
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
             return false;
-        }
-        let root = format!("{}:\\", bytes[0] as char);
+        };
+        let drive = match prefix.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) if path.is_absolute() => drive,
+            _ => return false,
+        };
+        let root = format!("{}:\\", drive as char);
         let root = to_wide(root);
         matches!(
             unsafe { GetDriveTypeW(root.as_ptr()) },
@@ -1724,6 +1728,18 @@ mod windows {
         handle: HANDLE,
         label: &camino::Utf8Path,
     ) -> Result<Utf8PathBuf, SandboxExecutionError> {
+        let path = opened_path_wide(handle, label)?;
+        Ok(Utf8PathBuf::from(normalize_windows_identity(
+            &String::from_utf16_lossy(&path[..path.len() - 1]),
+        )))
+    }
+
+    // Keep the extended-length prefix and terminator when passing a pinned
+    // path back to Windows. Only identity comparisons use the normalized form.
+    fn opened_path_wide(
+        handle: HANDLE,
+        label: &camino::Utf8Path,
+    ) -> Result<Vec<u16>, SandboxExecutionError> {
         let needed = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, 0) };
         if needed == 0 {
             return Err(SandboxExecutionError::Initialization(format!(
@@ -1741,9 +1757,8 @@ mod windows {
                 std::io::Error::last_os_error()
             )));
         }
-        Ok(Utf8PathBuf::from(normalize_windows_identity(
-            &String::from_utf16_lossy(&buffer[..written as usize]),
-        )))
+        buffer.truncate(written as usize + 1);
+        Ok(buffer)
     }
 
     fn same_windows_path(left: &camino::Utf8Path, right: &camino::Utf8Path) -> bool {

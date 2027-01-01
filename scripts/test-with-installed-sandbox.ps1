@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Runs the library tests against the installed Windows sandbox service without UAC.
 

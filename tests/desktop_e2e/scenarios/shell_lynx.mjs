@@ -56,6 +56,21 @@ async function observeSurface(cdp) {
     const field = one('${CONTEXT.selector}');
     const remembered = globalThis[Symbol.for('${NODE_KEY}')];
     const dialog = one('${DIALOG}');
+    const links = Array.from(dialog?.querySelectorAll('.settings-nav a') ?? []);
+    const current = links.filter(link => link.getAttribute('aria-current') === 'true');
+    const categories = current.map(link => link.getAttribute('href'));
+    const target = categories.length === 1 && categories[0]?.startsWith('#')
+      ? one('#' + CSS.escape(categories[0].slice(1))) : null;
+    const heading = target?.querySelector('[id="' + CSS.escape(target.getAttribute('aria-labelledby') ?? '') + '"]');
+    const headingRect = measure(heading);
+    const section = dialog?.querySelector('.settings-content')?.contains(target) ? {
+      title: heading?.innerText.trim(),
+      disclosure: document.activeElement?.matches('details > summary')
+        ? document.activeElement.parentElement.open : null,
+      visible: headingRect?.visible && headingRect.center_hit,
+      focus: target.contains(document.activeElement) ? 'section' :
+        current[0] === document.activeElement ? 'link' : 'other',
+    } : null;
     return {
       projection,
       viewport: { width: innerWidth, height: innerHeight },
@@ -74,7 +89,9 @@ async function observeSurface(cdp) {
       send: { ...measure(send), text: send?.textContent.trim() ?? '', enabled: send !== null && !send.disabled },
       stop: measure(one('.run-strip button[data-action="cancel-run"]')),
       drawer: { ...measure(one('.artifact-pane')), collapsed: document.querySelector('.app-frame')?.classList.contains('artifact-collapsed') ?? null },
-      settings: { ...measure(dialog), focused_inside: dialog !== null && dialog.contains(document.activeElement),
+      settings: { ...measure(dialog), categories, section,
+        links: links.map(link => ({ label: link.innerText.trim(), href: link.getAttribute('href') })),
+        scroll_top: dialog?.querySelector(".settings-content")?.scrollTop ?? null, focused_inside: dialog !== null && dialog.contains(document.activeElement),
         field_value: field?.value ?? null, field_active: field !== null && document.activeElement === field,
         same_node: remembered?.node === field,
         dirty: one('.settings-modal .dirty-badge.visible') !== null,
@@ -165,6 +182,61 @@ async function waitForSurface(cdp, label, accept, timeoutMs = 10_000) {
     if (error?.code === "observation-timeout" && !error.evidence?.last_error) throw productFailure(label, error.evidence);
     throw error;
   }
+}
+
+// Check the public links against their destinations. Opening a different
+// section or leaving focus in the previous one is not a successful click.
+const settingsLabels = [
+  "Main（メイン）", "入力の上限・モデル機能", "Sub（サイドチャット）", "Approve（承認）", "メモリ", "権限",
+  "エージェント", "ツール", "ファイル", "詳細設定", "現在のチャット", "ウィンドウ",
+];
+
+export function lynxSectionReady(surface, { href, label }) {
+  const settings = surface.settings;
+  const section = settings?.section;
+  const title = label === "ウィンドウ" ? "画面設定" : label;
+  const focus = label === "メモリ" || label === "現在のチャット" ? "link" : "section";
+  return surface.projection.overlay === "config" && surface.errors === 0
+    && isDeepStrictEqual(settings?.categories, [href])
+    && section?.title === title && section.visible === true && section.focus === focus
+    && settings.dirty === false && settings.close_guard === false && surface.prompt.value === LYNX_LONG_PROMPT;
+}
+
+function settingsLinksComplete(links) {
+  return isDeepStrictEqual(links.map(link => link.label).sort(), [...settingsLabels].sort())
+    && links.every(link => /^#[a-z][a-z0-9-]+$/.test(link.href))
+    && new Set(links.map(link => link.href)).size === links.length;
+}
+
+async function exerciseSettingsLinks(cdp, input, sink, links) {
+  if (!settingsLinksComplete(links)) {
+    throw productFailure("Missing, duplicate or untested Settings categories", { links });
+  }
+  const visited = [];
+  for (const link of links) {
+    const { href } = link;
+    await click(input, locator(`${DIALOG} nav a[href="${href}"]`, { tag: "A", href }), sink);
+    const view = await waitForSurface(cdp, "Settings heading and focus for " + link.label,
+      state => lynxSectionReady(state, link));
+    visited.push({ ...link, ...view.settings.section });
+    if (link.label === "詳細設定") {
+      if (view.settings.section.disclosure !== false) {
+        throw productFailure("Advanced Settings should focus its collapsed summary", view.settings.section);
+      }
+      const identity = { tag: "DETAILS", detailsKey: "settings-advanced-fields" };
+      for (const open of [true, false]) {
+        const afterSequence = (await input.snapshotProbe()).sequence;
+        await input.pressKey("Enter");
+        const probe = assertTrustedProbeSequence(await input.snapshotProbe(afterSequence), {
+          afterSequence, expected: ["keydown", "keyup"].map(type => ({ type, key: "Enter", identity })),
+        });
+        await waitForSurface(cdp, "Enter toggles the focused Advanced Settings disclosure",
+          state => lynxSectionReady(state, link) && state.settings.section.disclosure === open);
+        await sink.record("lynx-advanced-disclosure", { open, probe }, { phase: "executing", owner: OWNER });
+      }
+    }
+  }
+  await sink.record("lynx-settings-links", { visited }, { phase: "executing", owner: OWNER });
 }
 
 async function recordLayout(cdp, sink, label, options) {
@@ -272,11 +344,24 @@ async function rememberNode(cdp, selector) {
   })()`);
 }
 
+// A retained editor moves through a detached render fragment. Only a transient
+// handoff to BODY may settle on the next paint. Never wait out a real edit.
+export function lynxFocusSettling(surface, failures) {
+  return failures.length === 1 && failures[0] === "prompt-focus-changed"
+    && surface.active_element?.tag === "BODY" && surface.prompt?.same_node === true
+    && surface.prompt.active === false && surface.prompt.disabled === false;
+}
+
 async function assertStable(cdp, sink, label, failures) {
   const started = Date.now();
   const observation = await waitForObservation({
     label, timeoutMs: 5000, pollMs: 120, retrySampleErrors: false,
-    sample: () => observeSurface(cdp),
+    sample: async () => {
+      const first = await observeSurface(cdp);
+      if (!lynxFocusSettling(first, failures(first))) return first;
+      await cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+      return observeSurface(cdp);
+    },
     accept: (surface) => {
       const mismatch = failures(surface);
       if (mismatch.length) throw productFailure(label, { failures: mismatch, surface });
@@ -316,7 +401,21 @@ export function createShellLynxScenario() {
         await click(input, SETTINGS, sink);
         await waitForSurface(cdp, "settings dialog opened", (value) => value.projection.overlay === "config" && value.settings.focused_inside);
         await click(input, MODEL_SETTINGS, sink);
-        const settings = await waitForSurface(cdp, "model context focused", (value) => value.settings.field_active);
+        const currentModel = value => value.settings.field_active && value.settings.scroll_top > 0
+          && isDeepStrictEqual(value.settings.categories, ["#settings-model"]);
+        const settings = await waitForSurface(cdp, "model context focused", currentModel);
+        // Clicking an already-current section may produce no scroll event. The
+        // first real wheel gesture must still select the section the user sees.
+        await click(input, MODEL_SETTINGS, sink);
+        await waitForSurface(cdp, "same section stays selected", currentModel);
+        const wheel = await input.scrollContainer(CONTEXT, { containerSelector: ".settings-modal .settings-content", deltaY: -1000 });
+        const top = await waitForSurface(cdp, "scroll to first category", value => value.settings.scroll_top === 0
+          && isDeepStrictEqual(value.settings.categories, ["#settings-provider"])
+          && value.settings.field_value === settings.settings.field_value && value.settings.dirty === false);
+        await sink.record("lynx-settings-scroll", { wheel, top: top.settings }, { phase: "executing", owner: OWNER });
+        await exerciseSettingsLinks(cdp, input, sink, top.settings.links);
+        await click(input, MODEL_SETTINGS, sink);
+        await waitForSurface(cdp, "category link restores model focus", currentModel);
         const originalContext = settings.settings.field_value;
         const editedContext = String(Number(originalContext) + 1);
         await replaceText(cdp, input, CONTEXT, editedContext, sink);

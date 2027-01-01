@@ -115,11 +115,12 @@ async function acquireControl(input, cdp, scope, key, { modelSelect = false } = 
   return { control, locator };
 }
 
-async function revealGlobalEditor(input, scope, locator) {
-  if (scope !== "global") return;
+async function revealEditor(input, scope, locator) {
+  if (scope === "session") return;
+  const containerSelector = scope === "initial" ? `${INITIAL} .initial-setup-content` : `${GLOBAL} .settings-content`;
   let previous = null, stable = 0;
   const settled = await waitForObservation({ label: "Settings focus and selection scroll settles", timeoutMs: 1500, pollMs: 75,
-    retrySampleErrors: false, sample: () => input.observeScrollContainer(locator, `${GLOBAL} .settings-content`),
+    retrySampleErrors: false, sample: () => input.observeScrollContainer(locator, containerSelector),
     accept: value => {
       const geometry = JSON.stringify([value.observation.scroll_top, value.observation.target.rect, value.observation.target.scroll_clip]);
       stable = geometry === previous ? stable + 1 : 1; previous = geometry;
@@ -131,7 +132,7 @@ async function revealGlobalEditor(input, scope, locator) {
   if (geometry.center_in_scroll_clip === false) {
       const start = (await input.snapshotProbe()).sequence;
       const delta = geometry.center.y - (geometry.scroll_clip.top + geometry.scroll_clip.bottom) / 2;
-      const wheel = await input.scrollContainer(locator, { containerSelector: `${GLOBAL} .settings-content`,
+      const wheel = await input.scrollContainer(locator, { containerSelector,
         deltaY: Math.sign(delta) * Math.min(Math.ceil(Math.abs(delta)), 1000) });
       await input.waitForTrustedProbeSequence({ afterSequence: start, expected: [{ type: "wheel",
         identity: wheel.before.observation.container.identity, deltaX: 0, deltaY: wheel.parameters.deltaY, deltaMode: 0 }] });
@@ -151,14 +152,14 @@ async function replace(input, cdp, scope, key, value) {
     const events = probe.events.filter(event => ["keydown", "keyup", "input", "change"].includes(event.type));
     if (!events.length || events.some(event => !event.isTrusted)) throw failure("settings-select-input-untrusted", "Native select did not receive trusted input", { key, probe });
   } else if (control.type === "checkbox") {
-    await revealGlobalEditor(input, scope, { selector: `${SCOPE[scope]} label[for="${control.id}"]`, identity: { tag: "LABEL", configKey: key } });
+    await revealEditor(input, scope, { selector: `${SCOPE[scope]} label[for="${control.id}"]`, identity: { tag: "LABEL", configKey: key } });
     if (control.value !== value) await trustedToggleFocusedSettingsCheckbox(input, locator);
   } else {
     await input.keyDown("Control");
     try { await input.pressKey("a"); } finally { await input.keyUp("Control"); }
     if (value === "") await input.pressKey("Backspace");
     else {
-      await revealGlobalEditor(input, scope, locator);
+      await revealEditor(input, scope, locator);
       const start = (await input.snapshotProbe()).sequence;
       await input.insertText(locator, value);
       assertTrustedTextInsertion(await input.snapshotProbe(start), { afterSequence: start, identity: locator.identity, text: value });

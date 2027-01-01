@@ -540,6 +540,61 @@ async fn import_and_reset_serialize_before_controller_commit_and_reject_stale_ta
 }
 
 #[tokio::test]
+async fn legacy_activation_is_rejected_even_with_current_settings_and_explicit_consent() {
+    let f = Fixture::new().await;
+    let before = f.service.projection_now();
+    let settings = f.service.inner.settings.load().unwrap();
+    for bind in [
+        ReceiverBindSettings::default(),
+        ReceiverBindSettings {
+            bind_ip: Some(std::net::Ipv4Addr::LOCALHOST),
+            port: Some(7443),
+        },
+    ] {
+        assert_eq!(
+            f.service
+                .receiver_with_bind(
+                    true,
+                    PublishTarget::Temp {},
+                    AccessMode::AutoReview,
+                    crate::hub::HubRouteMode::Hub,
+                    true,
+                    true,
+                    true,
+                    bind,
+                    &before.revision,
+                    &before.generation,
+                )
+                .await
+                .err(),
+            Some(DeviceError::SharedWorkRequired)
+        );
+    }
+    assert_eq!(
+        f.service
+            .select(
+                "new-winb".into(),
+                "project".into(),
+                true,
+                &before.revision,
+                &before.generation,
+            )
+            .await
+            .err(),
+        Some(DeviceError::SharedWorkRequired)
+    );
+
+    let saved = f.service.inner.settings.load().unwrap();
+    assert_eq!(saved.receiver, settings.receiver);
+    assert_eq!(saved.selected_peers, settings.selected_peers);
+    let after = f.service.projection_now();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.generation, before.generation);
+    assert!(f.paths.lock().unwrap().is_empty());
+    f.close().await;
+}
+
+#[tokio::test]
 async fn legacy_saved_peer_removal_is_exact_persistent_and_revision_fenced() {
     let f = Fixture::new().await;
     {

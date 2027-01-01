@@ -62,7 +62,7 @@ parallel_tool_calls = false
 [model.extra_body_json]
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = false
@@ -264,7 +264,7 @@ export async function observeProviderTurnSurface(cdp) {
     const prompt = document.querySelector('textarea#prompt');
     const send = document.querySelector('button[data-action="send"]');
     const composer = document.querySelector('section.composer');
-    const permissionDialogs = Array.from(document.querySelectorAll('.permission-confirmation[role="alertdialog"]')).filter(visible);
+    const permissionDialogs = Array.from(document.querySelectorAll('.permission-confirmation[role="alertdialog"][data-permission-id],.permission-card[role="region"][data-permission-id]')).filter(visible);
     let composerRunTarget = null;
     try { composerRunTarget = JSON.parse(composer?.getAttribute('data-run-target') ?? 'null'); }
     catch { composerRunTarget = { parse_error: true }; }

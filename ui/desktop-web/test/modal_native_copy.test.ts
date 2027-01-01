@@ -3,6 +3,7 @@ import test from "node:test";
 import { installGlobalKeyboardShortcuts } from "../src/events.ts";
 import type { ActionContext } from "../src/actions.ts";
 import type { DesktopViewState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { createUiLocalState } from "../src/ui_state.ts";
 
 function withModalKeyboard(run: (fixture: {
@@ -10,7 +11,7 @@ function withModalKeyboard(run: (fixture: {
   press: (key: string, target: ElementFixture, modifiers?: Partial<KeyboardEvent>) => boolean;
 }) => void): void {
   const doc = new DocumentFixture();
-  const state = { overlay: "prompt_review", confirmation_visible: false } as DesktopViewState;
+  const state = desktopState({ overlay: "prompt_review", confirmation_visible: false });
   const context = { uiState: createUiLocalState(), getViewState: () => state,
     getRenderModel: () => { assert.fail("native copying and blocked modal shortcuts must not dispatch product actions"); },
   } as unknown as ActionContext;

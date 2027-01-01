@@ -72,7 +72,8 @@ test("scenario factories share lifecycle contract and separate GUI surfaces", ()
     for (const method of ["prepare", "execute", "requestGracefulExit", "quiesce", "cleanup"]) assert.equal(typeof scenario[method], "function");
   }
   assert.equal(new Set(SETTINGS_CONTROL_PLAN.map(row => row.key)).size, 53);
-  assert.equal(SETTINGS_CONTROL_PLAN.filter(row => row.kind === "enum").reduce((sum, row) => sum + row.options.length, 0), 17);
+  assert.equal(SETTINGS_CONTROL_PLAN.filter(row => row.kind === "enum").reduce((sum, row) => sum + row.options.length, 0), 16);
+  assert.deepEqual(SETTINGS_CONTROL_PLAN.find(row => row.key === "permissions.access_mode").options, ["auto_review", "full_access"]);
   assert.equal(SETTINGS_CONTROL_PLAN.filter(row => row.kind === "boolean").length, 8);
   assert.equal(SESSION_CONTROL_PLAN.length, 6);
 });

@@ -9,6 +9,7 @@ import {
   providerResponsesProgressDecision,
   providerResponsesProgressFixtureConfig,
   providerResponsesProgressTerminalDecision,
+  streamSelectionDecision,
 } from "../scenarios/provider_responses_progress.mjs";
 import { PROVIDER_RESTART_PROMPT } from "../scenarios/provider_restart.mjs";
 
@@ -163,6 +164,15 @@ test("progress oracle accepts a live GUI stream beyond total timeout but rejects
   const closed = structuredClone(sample);
   closed.ledger[0].response_stream.peer_closed_before_terminal = true;
   assert.equal(providerResponsesProgressDecision(closed), "fail");
+});
+
+test("stream growth preserves a real selection on the same answer", () => {
+  const value = { in_answer: true, selected: "PAC", text: "PACED_" };
+  assert.equal(streamSelectionDecision("PACE", value), "pass");
+  assert.equal(streamSelectionDecision("PACED_", value), "pending");
+  for (const change of [{ in_answer: false }, { selected: "" }, { selected: "ACE" }, { text: "PAC" }, { text: "PACEother" }]) {
+    assert.equal(streamSelectionDecision("PACE", { ...value, ...change }), "fail");
+  }
 });
 
 test("terminal oracle requires the exact paced wire, settled GUI, and one host-neutral request", () => {

@@ -281,9 +281,7 @@ impl DesktopController {
         self.loaded_agent_activity_records = None;
         self.durable_agent_activity_refresh_failures = 0;
         self.state.workspace_input = self.app.workspace.cwd.to_string();
-        if let Some(opacity) = self.preferences.window_opacity_percent {
-            self.state.set_window_opacity_percent(opacity);
-        }
+        Self::apply_view_preferences(&mut self.state, &self.preferences);
         self.persist_preferences();
         true
     }

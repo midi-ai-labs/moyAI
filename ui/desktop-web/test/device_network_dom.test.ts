@@ -1,99 +1,84 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { synchronizeDeviceNetworkControls } from "../src/device_network_dom.ts";
-import { renderDeviceArtifacts } from "../src/device_network_artifacts.ts";
+import { renderDeviceNetwork } from "../src/device_network_render.ts";
+import { devicePeerKey, editDeviceNetworkField } from "../src/device_network_state.ts";
 import { deviceUiFixture } from "./device_network_fixture.ts";
 
-// Focused DOM boundary: connected identity, subtree moves, focus and disclosure
-// state are modeled; artifact eligibility comes from the actual renderer.
-function surface(terminal: boolean) {
-  const document = { activeElement: null as NodeFixture | null };
-  class NodeFixture {
-    ownerDocument = document;
-    parent: NodeFixture | null = null;
-    children: NodeFixture[] = [];
-    dataset: Record<string, string> = {};
-    id = "";
-    className = "";
-    open = false;
-    scrollTop = 0;
-    contains(node: NodeFixture | null): boolean { return node === this || this.children.some(child => child.contains(node)); }
-    querySelectorAll(selector: string): NodeFixture[] {
-      const all = this.children.flatMap(child => [child, ...child.querySelectorAll("*")]);
-      if (selector === "*") return all;
-      if (selector === "[data-network-job-id]") return all.filter(node => node.dataset.networkJobId !== undefined);
+function surface(local: ReturnType<typeof deviceUiFixture>) {
+  const html = renderDeviceNetwork(local);
+  const inputs = Array.from(html.matchAll(/<input\b[^>]*data-network-field="([^"]+)"[^>]*>/g), ([markup, field]) => ({
+    tagName: "INPUT", type: "checkbox", field,
+    id: /\bid="([^"]+)"/.exec(markup)?.[1],
+    value: /\bvalue="([^"]+)"/.exec(markup)?.[1]?.replaceAll("&quot;", '"'),
+    checked: /\bchecked\b/.test(markup),
+  }));
+  const ownerDocument = { activeElement: null as (typeof inputs)[number] | null };
+  const member = { hidden: /data-network-visible="member"[^>]*\bhidden\b/.test(html), open: true };
+  const root = {
+    ownerDocument,
+    querySelector: (selector: string) => inputs.find(control => "#" + control.id === selector) ?? null,
+    querySelectorAll(selector: string) {
+      if (selector === "[data-network-field]") return inputs;
+      if (selector === '[data-network-visible="member"]') return [member];
       return [];
-    }
-    querySelector(selector: string): NodeFixture | null {
-      return this.querySelectorAll("*").find(node => selector === `#${node.id}`
-        || selector === `.${node.className}`
-        || (selector === '[data-action="device-network-stop-job"]' && node.dataset.action === "device-network-stop-job")) ?? null;
-    }
-    insertBefore(node: NodeFixture, reference: NodeFixture | null): NodeFixture {
-      node.remove(); node.parent = this; node.adopt(this.ownerDocument);
-      const index = reference === null ? this.children.length : this.children.indexOf(reference);
-      if (index < 0) throw new Error("reference is not a child");
-      this.children.splice(index, 0, node); return node;
-    }
-    private adopt(owner: typeof document): void { this.ownerDocument = owner; for (const child of this.children) child.adopt(owner); }
-    remove(): void {
-      if (!this.parent) return;
-      this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null;
-      if (this.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = null;
-    }
-    focus(): void { this.ownerDocument.activeElement = this; }
+    },
+  } as unknown as HTMLElement;
+  return { root, inputs, ownerDocument, member };
+}
+
+function update(current: ReturnType<typeof surface>, next: ReturnType<typeof surface>) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+  // The selector in this small DOM fixture compares IDs directly.
+  Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: String } });
+  try {
+    synchronizeDeviceNetworkControls(current.root, next.root);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "CSS", previous);
+    else Reflect.deleteProperty(globalThis, "CSS");
   }
-  const create = (parent: NodeFixture) => parent.insertBefore(new NodeFixture(), null);
-  const root = new NodeFixture();
-  const refresh = create(root); refresh.id = "device-network-refresh";
-  const jobs = create(root); jobs.id = "device-network-jobs-list";
-  const row = create(jobs); row.dataset.networkJobId = "outgoing:reference-a";
-  const result = create(row); result.open = true;
-  const summary = create(result);
+}
+
+test("a refresh preserves the focused confirmation and updates the other fields", () => {
   const local = deviceUiFixture();
-  if (terminal) { local.jobs.outgoing[0].state = "interrupted"; local.jobs.outgoing[0].can_stop = false; }
-  let artifacts: NodeFixture | null = null;
-  if (renderDeviceArtifacts(local, "reference-a")) {
-    artifacts = create(row); artifacts.className = "device-network-artifacts";
-    create(artifacts).id = "device-network-artifacts-reference-a";
-  }
-  const stop = create(row); stop.dataset.action = "device-network-stop-job";
-  return { root, jobs, row, result, summary, artifacts, stop, refresh, document };
-}
-function synchronize(current: ReturnType<typeof surface>, next: ReturnType<typeof surface>): void {
-  synchronizeDeviceNetworkControls(current.root as unknown as HTMLElement, next.root as unknown as HTMLElement);
-}
-
-test("a retained running job gains terminal artifact controls without replacing its interaction owners", () => {
-  const current = surface(false); const next = surface(true);
-  current.document.activeElement = current.summary; current.jobs.scrollTop = 320; current.result.scrollTop = 22;
-  synchronize(current, next);
-  assert.equal(current.row.querySelector(".device-network-artifacts"), next.artifacts, "terminal artifact controls are mounted in the existing row");
-  assert.equal(current.jobs.children[0], current.row);
-  assert.equal(current.row.children[0], current.result);
-  assert.equal(current.result.open, true);
-  assert.equal(current.document.activeElement, current.summary);
-  assert.equal(current.jobs.scrollTop, 320); assert.equal(current.result.scrollTop, 22);
-  assert.equal(current.row.children.at(-1), current.stop);
-  assert.equal(current.row.children.length, 3);
+  const current = surface(local);
+  const leave = current.inputs.find(input => input.field === "leave_confirmed")!;
+  assert.equal(leave.checked, false);
+  current.ownerDocument.activeElement = leave;
+  editDeviceNetworkField(local, "leave_confirmed", "", true);
+  update(current, surface(local));
+  assert.equal(current.ownerDocument.activeElement, leave);
+  assert.equal(leave.checked, false);
+  current.ownerDocument.activeElement = null;
+  update(current, surface(local));
+  assert.equal(leave.checked, true);
 });
 
-test("later terminal polls preserve the mounted artifact disclosure and its focused control", () => {
-  const current = surface(true); const artifacts = current.artifacts!;
-  artifacts.open = true; artifacts.scrollTop = 80; current.document.activeElement = artifacts.children[0];
-  for (let index = 0; index < 3; index++) synchronize(current, surface(true));
-  assert.equal(current.row.querySelector(".device-network-artifacts"), artifacts);
-  assert.equal(artifacts.open, true); assert.equal(artifacts.scrollTop, 80);
-  assert.equal(current.document.activeElement, artifacts.children[0]);
-  assert.equal(current.row.children.length, 3);
+test("retained checkboxes keep their exact saved target across a different display order", () => {
+  const local = deviceUiFixture();
+  const peers = local.projection!.peers;
+  for (const peer of peers) peer.selected = true;
+  const key = devicePeerKey(peers[0]);
+  const current = surface(local);
+  const first = current.inputs.find(control => control.value === key)!;
+  const second = current.inputs.find(control => control.value === devicePeerKey(peers[1]))!;
+  assert.ok(first.id && second.id && first.id !== second.id);
+  peers.reverse();
+  editDeviceNetworkField(local, "delete_peer", key, true);
+  update(current, surface(local));
+  assert.equal(first.checked, true);
+  assert.equal(second.checked, false);
 });
 
-test("loss of artifact eligibility removes only that region and moves its focus to refresh", () => {
-  const current = surface(true); current.document.activeElement = current.artifacts!.children[0];
-  synchronize(current, surface(false));
-  assert.equal(current.row.querySelector(".device-network-artifacts"), null);
-  assert.equal(current.document.activeElement, current.refresh);
-  assert.equal(current.jobs.children[0], current.row);
-  assert.equal(current.row.children[0], current.result);
-  assert.equal(current.result.open, true);
+test("a membership change updates visibility without closing the retained disclosure", () => {
+  const local = deviceUiFixture();
+  const current = surface(local);
+  assert.equal(current.member.hidden, false);
+  local.projection!.device_id = null;
+  update(current, surface(local));
+  assert.equal(current.member.hidden, true);
+  assert.equal(current.member.open, true);
+  update(current, surface(deviceUiFixture()));
+  assert.equal(current.member.hidden, false);
+  assert.equal(current.member.open, true);
 });

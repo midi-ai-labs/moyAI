@@ -177,10 +177,10 @@ test("SessionRow and both Stop variants require their admission revision at comp
     turnId: TURN_ID,
     rootEpoch: "1",
   };
+  // @ts-expect-error an admitted Turn Stop always has one concrete canonical session ULID.
   const missingTurnSession: StopMutationTarget = {
     kind: "turn",
     workspacePath: "C:/workspace",
-    // @ts-expect-error an admitted Turn Stop always has one concrete canonical session ULID.
     sessionId: null,
     turnId: TURN_ID,
     admissionRevision: "1",

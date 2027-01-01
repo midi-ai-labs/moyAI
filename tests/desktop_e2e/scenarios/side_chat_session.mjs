@@ -16,6 +16,7 @@ import {
   SCRIPTED_PROVIDER_SIDE_CHAT_SESSION_MAIN_AFTER_CONFIG_RESPONSE as MAIN_AFTER_CONFIG_RESPONSE,
   SCRIPTED_PROVIDER_SIDE_CHAT_SESSION_QUESTION as QUESTION,
   SCRIPTED_PROVIDER_SIDE_CHAT_SESSION_SIDE_RESPONSE as SIDE_RESPONSE,
+  completedCatalogRead,
   createSideChatSessionProviderScript,
   startScriptedProvider,
 } from "../drivers/scripted_provider.mjs";
@@ -61,9 +62,11 @@ function fail(code, evidence) {
 }
 
 export function sideSessionLedgerMatches(ledger, count) {
-  return Number.isInteger(count) && count >= 0 && count <= ROLES.length
-    && Array.isArray(ledger) && ledger.length === count
-    && ledger.every((row, index) => row.method === "POST" && row.pathname === "/v1/responses"
+  if (!Array.isArray(ledger) || !Number.isInteger(count) || count < 0 || count > ROLES.length) return false;
+  // Only opening Settings after the two seed turns enables host-window probes.
+  const turns = ledger.filter((row, index) => index < 2 || !completedCatalogRead(row));
+  return turns.length === count
+    && turns.every((row, index) => row?.method === "POST" && row.pathname === "/v1/responses"
       && row.contract?.role === ROLES[index] && row.contract.pass === true
       && row.contract.consult_system_prompt_marker_present === (ROLES[index] === "side_session_consult")
       && row.contract.consult_system_prompt_marker_exactly_once === (ROLES[index] === "side_session_consult")

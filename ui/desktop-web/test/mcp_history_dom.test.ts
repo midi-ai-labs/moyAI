@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mcpHistoryRegionHasSelection, synchronizeMcpHistorySurface } from "../src/mcp_history_dom.ts";
+import { historyRow } from "./mcp_history_fixture.ts";
+import { renderMcpHistoryOverlay } from "../src/mcp_history_render.ts";
+import { createMcpHistoryUiState, mcpHistoryPresentation } from "../src/mcp_history_state.ts";
 import { dialogFocusTargetIsAvailable } from "../src/dialog_focus.ts";
 
 // A focused DOM fixture: membership, connected node identity and replacement effects
@@ -118,29 +121,36 @@ test("explicit task navigation changes the detail owner and starts its document 
 test("retained MCP controls align native, ARIA and keyboard availability across selection and operation changes", () => {
   const ids = ["mcp-history-export", "mcp-history-refresh", "mcp-history-stop", "mcp-history-next"];
   const stages = [
-    { name: "no selection", disabled: [true, false, true, true] },
-    { name: "running row selected", disabled: [false, false, false, false] },
-    { name: "export pending", disabled: [true, false, true, false] },
-    { name: "completed row", disabled: [false, false, true, false] },
-    { name: "another running row", disabled: [false, false, false, false] },
-    { name: "refresh clears selection", disabled: [true, true, true, true] },
+    { name: "no selection", selected: null, disabled: [true, false, true, true] },
+    { name: "running row selected", selected: historyRow(), disabled: [false, false, false, false] },
+    { name: "export pending", selected: historyRow(), operation: "export" as const, disabled: [true, false, true, false] },
+    { name: "stop pending", selected: historyRow(), operation: "stop" as const, disabled: [true, true, true, false] },
+    { name: "completed row", selected: historyRow({ state: "completed", can_stop: false }), disabled: [false, false, true, false] },
+    { name: "another running row", selected: historyRow({id: "ref-b"}), disabled: [false, false, false, false] },
+    { name: "refresh clears selection", selected: null, pending: true, disabled: [true, true, true, true] },
   ];
-  const controls = (disabled: boolean[]) => {
+  const controls = (stage: typeof stages[number]) => {
     const fixture = surface();
-    const buttons = ids.map((id, index) => {
+    const html = renderMcpHistoryOverlay({
+      ...mcpHistoryPresentation(createMcpHistoryUiState()),
+      rows: stage.selected ? [stage.selected] : [], selectedId: stage.selected?.id ?? null,
+      nextOffset: stage.selected ? 20 : null, operation: stage.operation ?? null, listPending: Boolean(stage.pending),
+    });
+    const buttons = ids.map(id => {
+      const markup = [...html.matchAll(/<button\b[^>]*>/g)].find(([tag]) => tag.includes('id="' + id + '"'))?.[0];
+      assert.ok(markup);
       const button = fixture.element();
       button.id = id;
-      button.disabled = disabled[index];
-      button.setAttribute("aria-disabled", String(button.disabled));
+      button.disabled = /\bdisabled\b/.test(markup);
       fixture.modal.children.push(button);
       return button;
     });
     return { fixture, buttons };
   };
-  const current = controls(stages[0].disabled);
+  const current = controls(stages[0]);
   current.fixture.document.activeElement = current.buttons[1];
   for (const stage of stages) {
-    const next = controls(stage.disabled);
+    const next = controls(stage);
     synchronize(current.fixture, next.fixture);
     current.buttons.forEach((button, index) => {
       assert.equal(current.fixture.modal.querySelector(`#${button.id}`), button, `${stage.name}: retained control identity`);

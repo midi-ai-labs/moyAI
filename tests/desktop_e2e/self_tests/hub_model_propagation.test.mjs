@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { catalogPropagationAccepted } from "../scenarios/hub_model_propagation.mjs";
+import { catalogPropagationAccepted, capturedRequestsMatch } from "../scenarios/hub_model_propagation.mjs";
 
 function pair() {
   const before = { hub_id:"hub-one", settings_revision:"7", catalog:{revision:"10"} };
@@ -52,4 +52,16 @@ test("a role whose choice no longer fits keeps its review unchanged until the us
   const blocked={main:"review_required",side_chat:"review_required",approve:"review_required"};
   assert.equal(catalogPropagationAccepted(before,allBlocked,"11",blocked),true);
   assert.equal(catalogPropagationAccepted(before,{...allBlocked,settings_revision:"8"},"11",blocked),false);
+});
+
+test("an approved turn finishes once on its captured route despite edits to the next model", () => {
+  const row = (role, upstream = "A", content = "current model") =>
+    ({ role, upstream, request: { messages: [{ role: "system", content }] } });
+  const ok = rows => capturedRequestsMatch(rows, "approve", "A", "current model");
+  const pair = [row("main"), row("approve")];
+  assert.equal(ok([...pair, row("main")]), true);
+  assert.equal(ok(pair), false);
+  assert.equal(ok([...pair, row("main", "B")]), false);
+  assert.equal(ok([...pair, row("main", "A", "new model")]), false);
+  assert.equal(ok([...pair, row("main"), row("main")]), false);
 });

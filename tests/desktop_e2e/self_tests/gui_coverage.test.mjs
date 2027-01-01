@@ -30,6 +30,22 @@ test('coverage audit detects additions, removals, empty criteria and duplicate c
   assert.deepEqual(audit.incomplete_cases, ['C01']);
 });
 
+test('a missing action column or state cannot be mistaken for a cross-cutting case', () => {
+  const doc = [
+    '| C01 | `save` | click | saved |',
+    '| C02 | | dirty | click | saved |',
+    '| C03 | `old_action` | dirty | click | saved |',
+    '| X01 | IME | Enter | no early send |',
+    '| X02 | | Escape | dialog closed |',
+  ].join('\n');
+  const audit = auditGuiCoverage(doc, ['save']);
+  assert.deepEqual(audit.incomplete_cases, ['C01', 'C02', 'X02']);
+  assert.deepEqual(audit.unknown_actions, ['old_action']);
+  assert.deepEqual(audit.cases[3], {
+    id: 'X01', actions: [], state: 'IME', operation: 'Enter', expected: 'no early send',
+  });
+});
+
 // Screen text comes from the frontend and from Rust projections. Test files are
 // left out so a label kept alive only by an old assertion still counts as gone.
 async function productText() {
@@ -59,11 +75,11 @@ test('label audit separates current, missing and retired screen text', () => {
     { missing_labels: ['S02: 削除'], retired_labels_present: ['S01: 配信'] });
 });
 
-test('runbook automation references identify current scenarios', async () => {
+test('the GUI runbook and registry agree even for manual and externally gated scenarios', async () => {
   const doc = await readFile(new URL('../MANUAL_GUI_COVERAGE.md', import.meta.url), 'utf8');
-  const references = doc.split(/\r?\n/).filter(line => line.startsWith('自動補助:'))
-    .flatMap(line => [...line.matchAll(/`([a-z][a-z0-9.-]+)`/g)].map(match => match[1]));
-  assert.deepEqual(references.filter(id => !scenarioIds.includes(id)), []);
+  const references = doc.split(/\r?\n/).filter(line => /^(自動補助|手動試験):/.test(line))
+    .flatMap(line => [...line.matchAll(/`([^`]+)`/g)].map(match => match[1]));
+  assert.deepEqual([...new Set(references)].sort(), [...scenarioIds].sort());
 });
 
 test('Hub integration audit lists the registered connection and shared-work scenarios once', async () => {

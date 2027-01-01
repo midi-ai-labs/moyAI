@@ -147,7 +147,7 @@ export function createSharedWorkContinuationScenario(options = {}, folderRecover
         if (!await cdp.evaluate(`document.querySelector('#device-execution details[data-details-key="device-execution-setup"]')?.open`)) await click(setup);
         await chooseFolder(action("device-execution-prepare"), approvedRoot);
         await wait("One-time execution consent shows the chosen parent folder", execution,
-          p => p.review?.access_mode === "default" && sameFixtureFolder(p.review.directory, approvedRoot));
+          p => p.review?.access_mode === "auto_review" && sameFixtureFolder(p.review.directory, approvedRoot));
         state.consent = true; await click(action("device-execution-enable"));
         await wait("This PC's independent Runner is ready", execution, p => p.can_pause && p.review === null, 45000);
         const runner = await state.runner.capture(runtime.desktop_process_id);

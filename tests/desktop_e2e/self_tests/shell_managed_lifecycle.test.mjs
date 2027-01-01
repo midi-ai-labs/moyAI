@@ -16,7 +16,7 @@ test("managed lifecycle configuration admits its sixty-second shell lifetime", (
   const timeout = /^request_timeout_ms = (\d+)$/m.exec(config);
   assert.ok(timeout, "the fixture must declare the effective model deadline");
   assert.ok(Number(timeout[1]) > 60_000, "shell_start must fit within the configured deadline");
-  assert.match(config, /^access_mode = "full_access"$/m);
+  assert.match(config, /^access_mode = "auto_review"$/m);
 });
 
 test("HTTP oracle requires exact identity and observes refusal after owned listener closes", async () => {

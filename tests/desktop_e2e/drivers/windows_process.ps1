@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 param(
   [Parameter(Mandatory)]
-  [ValidateSet("ListDesktop", "Capture", "Profile", "ObserveOwner", "ObserveListeners", "ObserveTreeListeners", "StopOwner", "StopProfile", "MatchProfile")]
+  [ValidateSet("ListDesktop", "Capture", "Profile", "ObserveOwner", "ObserveListeners", "ObserveTreeListeners", "StopOwner", "MatchProfile")]
   [string]$Action,
   [int]$ProcessId = 0,
   [string]$OwnerPath,
@@ -194,29 +194,6 @@ switch ($Action) {
       $stopped = $true
     }
     ConvertTo-Json -InputObject ([ordered]@{ stopped = $stopped; process_id = [int]$owner.process_id }) -Compress -Depth 4
-  }
-  "StopProfile" {
-    if ([string]::IsNullOrWhiteSpace($ExecutionRoot) -or [string]::IsNullOrWhiteSpace($ProfilePath)) { throw "StopProfile requires ExecutionRoot and ProfilePath" }
-    $profile = Assert-ExactChildPath -Root $ExecutionRoot -Candidate $ProfilePath
-    $stopped = [Collections.Generic.HashSet[int]]::new()
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
-    do {
-      $owners = @(Get-ProfileRows -Profile $profile)
-      if ($owners.Count -eq 0) { break }
-      foreach ($owner in $owners) {
-        $live = Get-ValidatedOwner -Owner $owner -AllowExited
-        if ($null -ne $live) {
-          Stop-Process -Id ([int]$live.process_id) -Force -ErrorAction Stop
-          $process = Get-Process -Id ([int]$live.process_id) -ErrorAction SilentlyContinue
-          if ($null -ne $process) { $process.WaitForExit(1000) | Out-Null }
-          $stopped.Add([int]$live.process_id) | Out-Null
-        }
-      }
-      Start-Sleep -Milliseconds 100
-    } while ([DateTime]::UtcNow -lt $deadline)
-    $remaining = @(Get-ProfileRows -Profile $profile)
-    if ($remaining.Count -ne 0) { throw "Profile owners did not converge to zero" }
-    ConvertTo-Json -InputObject ([ordered]@{ stopped_process_ids = @($stopped | Sort-Object); profile = $profile }) -Compress -Depth 4
   }
   "MatchProfile" {
     if ([string]::IsNullOrWhiteSpace($ExecutionRoot) -or [string]::IsNullOrWhiteSpace($ProfilePath)) { throw "MatchProfile requires ExecutionRoot and ProfilePath" }

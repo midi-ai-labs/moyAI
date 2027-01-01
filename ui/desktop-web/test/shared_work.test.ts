@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { renderWorkDetails } from "../src/shared_work_details.ts";
-import { renderSidebar } from "../src/render.ts";
 import test from "node:test";
-import type { ActionContext } from "../src/actions.ts";
-import { refreshSharedWork, sharedWorkAction } from "../src/shared_work_actions.ts";
+import { sharedWorkAction } from "../src/shared_work_actions.ts";
 import { acceptSharedWork, sharedWorkActionEnabled, sharedWorkPresentation } from "../src/shared_work_state.ts";
 import { renderSharedWork, retainSharedWorkSurface } from "../src/shared_work_render.ts";
-import { sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
+import { dispatchShared, sharedContext, sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
 
 test("shared entry explains rejected device enrollment using the existing network reason", () => {
   const local = sharedUiFixture();
@@ -23,9 +21,18 @@ test("a different human generation erases drafts and older snapshots cannot rest
   assert.equal(acceptSharedWork(local, sharedProjection({ revision: "2" })), false);
   assert.equal(local.projection?.principal, null);
 });
-test("project role and selected enabled environment govern input while readers retain observation", () => {
-  const local = sharedUiFixture(); local.title = "run"; local.prompt = "solve"; local.environmentId = "env-a";
-  assert.equal(sharedWorkActionEnabled(sharedWorkPresentation(local), "submit", ""), true);
+test("submission follows project permissions and available environments, without a manual selection", () => {
+  const local = sharedUiFixture();
+  local.prompt = "solve";
+  const status = local.projection!.status!;
+  const canSubmit = () => sharedWorkActionEnabled(sharedWorkPresentation(local), "submit", "");
+  assert.equal(canSubmit(), true);
+  status.environments[0].enabled = false;
+  status.next_environment_before = null;
+  assert.equal(canSubmit(), false);
+  status.next_environment_before = "env-a";
+  assert.equal(canSubmit(), true, "the Hub may have an enabled environment on a later page");
+  status.environments[0].enabled = true;
   local.projection!.projects[0].can_submit = false;
   assert.equal(sharedWorkActionEnabled(sharedWorkPresentation(local), "submit", ""), false);
   assert.equal(sharedWorkActionEnabled(sharedWorkPresentation(local), "detail", "job-a"), true);
@@ -46,27 +53,29 @@ test("continuation requires the Hub capability and sends the selected job revisi
   local.projection!.conversations[0].latest_job_id = "finished-a";
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   let sent: unknown;
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: unknown) => { sent = args; return { ...local.projection, revision: "2" }; } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender: () => {} } as unknown as ActionContext;
     await sharedWorkAction(context, "continue");
     assert.deepEqual(sent, { expectedGeneration: "1", request: { kind: "continue", project_id: "project-a", job_id: "finished-a", expected_revision: 7, prompt: "追加の分析", start_before_ms: null } });
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });
 test("normal chat submits without a total deadline even when an old draft contains one", async () => {
   const local = sharedUiFixture();
-  local.title = "Timed work"; local.prompt = "Run when available"; local.environmentId = "env-a";
+  local.title = "Timed work"; local.prompt = "Run when available";
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   const calls: Record<string, unknown>[] = [];
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: Record<string, unknown>) => {
     calls.push(args); return { ...local.projection, revision: "2", submission_uncertain: true };
   } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender: () => {} } as unknown as ActionContext;
     local.draft.startBefore = "2000-01-01T00:00";
     await sharedWorkAction(context, "submit");
-    assert.equal((calls[0].request as Record<string, unknown>).start_before_ms, null);
-    await sharedWorkAction(context, "retry_submission");
+    assert.deepEqual(calls[0].request, {
+      kind: "submit", project_id: "project-a", title: "", prompt: "Run when available", start_before_ms: null,
+    });
+    await dispatchShared(context, "retry-submission");
     assert.deepEqual(calls[1].request, { kind: "retry_submission" });
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });
@@ -78,6 +87,97 @@ test("new person and new detail clear continuation drafts", () => {
   acceptSharedWork(local, sharedProjection({ revision: "3", generation: "2", principal: null }));
   assert.equal(Object.values(local.draft).join(""), "");
 });
+test("file actions distinguish removing an input, saving a result and importing a reviewed result", async () => {
+  const local = sharedUiFixture(), context = sharedContext(local);
+  const calls: unknown[] = [];
+  const base = { project_id: "project-a", sha256: "a".repeat(64), byte_length: 42,
+    created_at_ms: 1, version: 1, base_sha256: null, purged_at_ms: null };
+  const input = { ...base, id: "input", kind: "input", name: "source.txt", job_id: null };
+  const output = { ...base, id: "result", kind: "artifact", name: "result.txt", job_id: "job-a" };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
+    invoke: async (name: string, args: { request: { kind: string } }) => {
+      calls.push({ name, args });
+      const inputs = args.request.kind === "upload_inputs" ? [input] : [];
+      return { ...local.projection, revision: String(calls.length + 1), inputs };
+    },
+  } } });
+  try {
+    local.projection!.submission_uncertain = true;
+    await dispatchShared(context, "upload-inputs");
+    assert.equal(calls.length, 0);
+    local.projection!.submission_uncertain = false;
+    await dispatchShared(context, "upload-inputs");
+    assert.match(renderSharedWork(local), /data-action="shared-remove-input" data-value="input"/);
+    await dispatchShared(context, "remove-input", "other");
+    await dispatchShared(context, "remove-input", "input");
+    assert.deepEqual(local.projection?.inputs, []);
+    const p = local.projection!;
+    p.selected_job_id = "job-a";
+    p.detail = { id: "job-a", project_id: "project-a", root_id: "job-a", parent_id: null, environment_id: "env-a",
+      title: "納品", input: {}, result: { text: "完了" }, state: "succeeded", awaiting_child_id: null,
+      revision: 1, created_at_ms: 1, updated_at_ms: 2 };
+    p.assets = [output, { ...output, id: "expired", purged_at_ms: 3 }];
+    const html = renderSharedWork(local);
+    for (const action of ["save-asset", "import-asset"]) {
+      assert.ok(html.includes(`data-action="shared-${action}" data-value="result"`));
+      await dispatchShared(context, action, "unknown");
+      await dispatchShared(context, action, "expired");
+      await dispatchShared(context, action, "result");
+    }
+    const expected = [
+      { kind: "upload_inputs", project_id: "project-a" },
+      { kind: "remove_input", project_id: "project-a", asset_id: "input" },
+      { kind: "save_asset", project_id: "project-a", job_id: "job-a", asset_id: "result", import: false },
+      { kind: "save_asset", project_id: "project-a", job_id: "job-a", asset_id: "result", import: true },
+    ];
+    assert.deepEqual(calls, expected.map(request => ({ name: "shared_work_command", args: { expectedGeneration: "1", request } })));
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else delete (globalThis as Record<string, unknown>).window;
+  }
+});
+
+test("reconnect, checking assignments and opening the management page follow different PC states", async () => {
+  const local = sharedUiFixture(), context = sharedContext(local);
+  const calls: string[] = [];
+  const requests: unknown[] = [];
+  const pending = sharedProjection({ principal: null, connected: true, selected_project_id: null, projects: [], status: null });
+  local.projection = { ...pending, connected: false, enrollment: "disconnected" };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
+    invoke: async (name: string, args: unknown) => {
+      calls.push(name);
+      if (name === "shared_work_command") requests.push(args);
+      return { ...pending, revision: String(calls.length + 1) };
+    },
+  } } });
+  try {
+    assert.match(renderSharedWork(local), /data-action="shared-reconnect"/);
+    await dispatchShared(context, "open-management");
+    await dispatchShared(context, "refresh");
+    await dispatchShared(context, "reconnect");
+    assert.deepEqual(calls, ["device_network_refresh", "shared_work_projection", "shared_work_projection", "shared_work_command"]);
+    assert.match(renderSharedWork(local), /data-action="shared-refresh"/);
+    await dispatchShared(context, "refresh");
+    local.projection = sharedProjection({ revision: "7" });
+    await dispatchShared(context, "reconnect");
+    await dispatchShared(context, "open-management");
+    assert.doesNotMatch(renderSharedWork(local), /data-action="shared-open-management"/);
+    local.projection.principal!.administrator = true;
+    assert.match(renderSharedWork(local), /data-action="shared-open-management"/);
+    await dispatchShared(context, "open-management");
+    assert.deepEqual(requests, [
+      { expectedGeneration: "1", request: { kind: "refresh" } },
+      { expectedGeneration: "1", request: { kind: "refresh" } },
+      { expectedGeneration: "1", request: { kind: "open_management" } },
+    ]);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else delete (globalThis as Record<string, unknown>).window;
+  }
+});
+
 test("file controls accept only projected assets and continued receipts block another submission", () => {
   const local = sharedUiFixture();
   assert.equal(sharedWorkActionEnabled(sharedWorkPresentation(local), "save-asset", "not-owned"), false);
@@ -105,7 +205,7 @@ test("shared surface shows restricted occupancy only as a count and escapes retu
 });
 test("uncertain submission has an independent retry control and blocks a new draft submission", () => {
   const local = sharedUiFixture(); local.projection!.submission_uncertain = true;
-  local.title = "changed"; local.prompt = "changed"; local.environmentId = "env-a";
+  local.title = "changed"; local.prompt = "changed";
   assert.equal(sharedWorkActionEnabled(sharedWorkPresentation(local), "submit", ""), false);
   assert.equal(sharedWorkActionEnabled(sharedWorkPresentation(local), "retry-submission", ""), true);
   assert.match(renderSharedWork(sharedWorkPresentation(local)), /data-action="shared-retry-submission"/);
@@ -158,19 +258,19 @@ test("an actionable child approval is visible from its parent conversation and o
 
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   let sent: unknown;
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: unknown) => {
     sent = args; return { ...local.projection, revision: "2" };
   } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender: () => {} } as unknown as ActionContext;
-    await sharedWorkAction(context, "inbox_open", "notice-child");
+    await dispatchShared(context, "inbox-open", "notice-child");
     assert.deepEqual(sent, { expectedGeneration: "1", request: { kind: "inbox_open", notification_id: "notice-child" } });
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });
 test("retaining an active draft synchronizes native and accessible button availability together", () => {
   const attributes = new Map([["aria-disabled", "true"]]);
-  const button = { dataset: { action: "shared-submit" }, disabled: true, textContent: "送信", setAttribute: (name: string, value: string) => attributes.set(name, value) };
-  const replacement = { dataset: { action: "shared-submit" }, disabled: false, textContent: "送信", getAttribute: () => "false" };
+  const button = { dataset: { action: "send" }, disabled: true, textContent: "送信", setAttribute: (name: string, value: string) => attributes.set(name, value) };
+  const replacement = { dataset: { action: "send" }, disabled: false, textContent: "送信", getAttribute: () => "false" };
   const region = { contains: () => true, isEqualNode: () => false, querySelectorAll: (selector: string) => selector.startsWith("button") ? [button] : [] };
   const nextRegion = { dataset: { sharedRegion: "draft" }, querySelector: () => replacement, querySelectorAll: (selector: string) => selector.startsWith("button") ? [replacement] : [] };
   const current = { dataset: { sharedOwner: "same-person" }, querySelector: () => region };
@@ -236,17 +336,17 @@ test("expired child reconfirmation sends only the currently projected origin tar
       controller_device_id:"WinA",controller_device_label:"WinA",execution_device_id:"WinB",execution_device_label:"WinB"} };
   const original = Object.getOwnPropertyDescriptor(globalThis,"window");
   const calls: Record<string,unknown>[] = [];
+  const context = sharedContext(local);
   Object.defineProperty(globalThis,"window",{configurable:true,value:{__TAURI_INTERNALS__:{invoke:async (_name:string,args:Record<string,unknown>) => {
     calls.push(args);return {...local.projection,revision:"2"};
   }}}});
   try {
-    const context = {uiState:{sharedWork:local},getViewState:()=>({overlay:"none",hub_project_open:true}),rerender:()=>{}} as unknown as ActionContext;
-    await sharedWorkAction(context,"reconfirm_approval","stale-id");
+    await dispatchShared(context, "reconfirm-approval","stale-id");
     assert.equal(calls.length,0);
-    await sharedWorkAction(context,"reconfirm_approval","expired-a");
+    await dispatchShared(context, "reconfirm-approval","expired-a");
     assert.deepEqual(calls[0],{expectedGeneration:"1",request:{kind:"reconfirm_approval",project_id:"project-a",job_id:"child-b",approval_id:"expired-a"}});
     local.projection!.approval!.can_reconfirm = false;
-    await sharedWorkAction(context,"reconfirm_approval","expired-a");
+    await dispatchShared(context, "reconfirm-approval","expired-a");
     assert.equal(calls.length,1);
   } finally {if(original) Object.defineProperty(globalThis,"window",original);else delete (globalThis as Record<string,unknown>).window;}
 });

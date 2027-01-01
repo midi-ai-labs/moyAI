@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { wireEvents } from "../src/events.ts";
 import type { ActionContext } from "../src/actions.ts";
-import type { DesktopViewState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { createUiLocalState } from "../src/ui_state.ts";
 
 class SearchInput {
@@ -45,11 +45,12 @@ async function withSearchInput(run: (f: ReturnType<typeof fixture>) => Promise<v
 
 function fixture() {
   const f = {
-    current: { overlay: "command_palette", workspace_path: "C:/original",
+    current: desktopState({ overlay: "command_palette", workspace_path: "C:/original",
       draft_target: { workspacePath: "C:/original", sessionId: null, ownerGeneration: "1" },
-      project_rows: [{ project_id: "project-a" }], selected_project_index: 0,
-      side_chat: { owner_session_id: null, chat_id: null },
-    } as DesktopViewState,
+      project_rows: [{ project_id: "project-a", path: "C:/original", label: "A" }], selected_project_index: 0,
+      session_rows: [], selected_session_index: -1,
+      side_chat: { ...desktopState().side_chat, owner_session_id: null, chat_id: null },
+    }),
     local: new SearchInput(), session: new SearchInput(), nextTimer: 0,
     timers: new Map<number, () => void>(), calls: [] as Array<{ name: string; args: Record<string, unknown> }>,
     context: null as unknown as ActionContext,
@@ -91,7 +92,7 @@ test("session search remains usable without a palette and drops a changed projec
     f.current = { ...f.current, overlay: "none" };
     f.session.input("first"); await f.flush();
     f.session.input("obsolete");
-    f.current = { ...f.current, project_rows: [{ project_id: "project-b" }] } as DesktopViewState;
+    f.current = { ...f.current, project_rows: [{ project_id: "project-b", path: "C:/original", label: "B" }] };
     await f.flush();
     assert.deepEqual(f.calls, [{ name: "set_session_search", args: {
       text: "first", expectedTarget: { workspacePath: "C:/original", projectId: "project-a" },

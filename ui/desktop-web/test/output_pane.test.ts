@@ -7,7 +7,8 @@ import {
   DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
   type DesktopRenderLocalPresentation,
 } from "../src/render_projection.ts";
-import type { DesktopViewState, DesktopWebState } from "../src/types.ts";
+import type { DesktopViewState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { createUiLocalState, setArtifactPaneCollapsed } from "../src/ui_state.ts";
 
 function useOutputPane(mode: "output" | "agents" = "output"): DesktopRenderLocalPresentation {
@@ -21,32 +22,9 @@ function useOutputPane(mode: "output" | "agents" = "output"): DesktopRenderLocal
   };
 }
 
-function outputState(): DesktopWebState {
+function outputState(): DesktopViewState {
   const artifactPath = "C:/workspace/深い&folder/<report>.md";
-  return {
-    draft_target: { workspacePath: "C:/workspace", sessionId: "session-a", ownerGeneration: "1" },
-    side_chat: {
-      configured: false,
-      deleting: false,
-      chat_id: null,
-      owner_session_id: "session-a",
-      model: "",
-      system_prompt: "",
-      base_url: "",
-      status: "idle",
-      phase: "idle",
-      last_error: "",
-      generation: "0",
-      draft_text: "",
-      draft_quote: null,
-      draft_revision: "0",
-      context_scope: "owner_session",
-      context_as_of_append_position: null,
-      context_truncated: false,
-      messages: [],
-      can_send: false,
-      can_cancel: false,
-    },
+  return desktopState({
     navigation_admission_open: true,
     busy: true,
     agent_tree_active: true,
@@ -70,7 +48,7 @@ function outputState(): DesktopWebState {
         { step: "GUIを確認する", status: "pending" },
       ],
     },
-  } as DesktopWebState;
+  }, "session-a");
 }
 
 test("output pane uses one document-flow scroll owner with semantic ordered sections", () => {
@@ -105,7 +83,7 @@ test("output pane uses one document-flow scroll owner with semantic ordered sect
 
 test("running output routes to an existing conversation detail without requiring completion", () => {
   const state = outputState();
-  state.transcript_rows = [{ row_kind: "work_summary_running", title: "実行履歴", body: "確認中", file_changes: [] }];
+  state.transcript_rows = [{ row_kind: "work_summary_running", step: "1", title: "実行履歴", body: "確認中", file_changes: [] }];
   const html = renderArtifactPane(state, useOutputPane());
   assert.match(html, /<button[^>]*data-action="jump-history-anchor"[^>]*data-history-target="[^"]+">会話履歴で詳細を開く<\/button>/);
 });
@@ -131,7 +109,7 @@ test("Sub Agent inspector keeps its independent pane contract", () => {
 
 test("the topbar keeps a visible responsive route to the right pane", () => {
   const local = useOutputPane();
-  const state = {
+  const state = desktopState({
     selected_project_index: -1,
     selected_session_title: "Session",
     status_detail: "",
@@ -140,12 +118,11 @@ test("the topbar keeps a visible responsive route to the right pane", () => {
     navigation_admission_open: true,
     navigation_loading: false,
     background_mutation_pending: false,
-    config_draft: { access_mode_mutation_enabled: true },
     access_label: "auto_review",
     provider_label: "LM Studio",
     model_label: "model",
     workspace_path: "C:/workspace",
-  } as DesktopViewState;
+  });
 
   const expanded = renderTopbar(state, local);
   assert.match(expanded, /class="top-button output-toggle"/);

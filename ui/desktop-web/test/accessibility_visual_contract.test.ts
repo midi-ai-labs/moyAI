@@ -3,11 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { renderComposer, renderOverlay, renderTitlebar, synchronizeTitlebarMenuState } from "../src/render.ts";
-import type { DesktopViewState } from "../src/types.ts";
-
-function viewState(fields: Record<string, unknown>): DesktopViewState {
-  return { status_message: "", config_draft: { external_owner_mutation_open: true }, ...fields } as unknown as DesktopViewState;
-}
+import { desktopState as viewState } from "./desktop_state_fixture.ts";
 
 function elementWith(html: string, attribute: string, value: string): string {
   const match = html.match(new RegExp(`<[^>]+${attribute}="${value}"[^>]*>`));
@@ -118,7 +114,6 @@ test("provider connection profile and prompt review controls expose accessible f
     overlay: "provider",
     provider_selected_model_summary: [],
     provider_status: { kind: "idle", title: "待機中", hint: "", details: "" },
-    startup: { initial_setup_required: false, action_overlay: "none" },
     provider_base_url: "http://127.0.0.1:1234",
     provider_profile: "openai_compatible",
     provider_api_key_env: "",
@@ -129,13 +124,11 @@ test("provider connection profile and prompt review controls expose accessible f
     provider_catalog_profile: null,
     provider_catalog_api_key_env: null,
     provider_context_window: "32768",
-    provider_max_output_tokens: "4096",
     provider_loading: false,
     provider_apply_enabled: false,
     provider_models: [],
     provider_model_ids: [],
     provider_selected_index: -1,
-    config_draft: { external_owner_mutation_open: true },
   }));
   const review = renderOverlay(viewState({
     overlay: "prompt_review",
@@ -193,7 +186,6 @@ test("composer and overlay text entry controls have stable explicit labels", () 
     local_search_results_text: "",
     command_rows: [],
     session_rows: [],
-    config_draft: { dirty: false },
   }));
 
   assert.match(composer, /<label class="sr-only" for="prompt">moyAIへの依頼<\/label>/);
@@ -208,12 +200,12 @@ test("composer and overlay text entry controls have stable explicit labels", () 
 
 test("palette command candidates match the query and retain their original mutation indices", () => {
   const rows = [
-    { name: "build-local", path: "C:/fixture/commands/build.md" },
-    { name: "review-local", path: "C:/fixture/資料/review.md" },
+    { name: "build-local", label: "build-local", path: "C:/fixture/commands/build.md" },
+    { name: "review-local", label: "review-local", path: "C:/fixture/資料/review.md" },
   ];
   const palette = (query: string, results = "") => renderOverlay(viewState({
     overlay: "command_palette", local_search_text: query, local_search_results_text: results,
-    command_rows: rows, session_rows: [], config_draft: { dirty: false },
+    command_rows: rows, session_rows: [],
   }));
   const byName = palette(" REVIEW-LOCAL ");
   assert.doesNotMatch(byName, /<span>\/build-local<\/span>/);
@@ -236,7 +228,8 @@ test("palette command candidates match the query and retain their original mutat
 
 // Rendered motion, shapes, wrapping, focus rings and the narrow layout are
 // measured in the real window by the visual.layout-contract GUI scenario.
-// Contrast stays here because it follows from the colour tokens alone.
+// Check every palette combination here. The live window also exercises
+// the foreground and background that reach the controls after the cascade.
 test("text and primary actions meet normal-text contrast in light and dark", () => {
   const css = readFileSync(new URL("../src/ui.css", import.meta.url), "utf8");
   const [light, dark] = css.split("@media (prefers-color-scheme: dark)");

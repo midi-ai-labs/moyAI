@@ -21,7 +21,7 @@ test("listener observation binds an actual loopback port to the exact captured o
   context.after(async () => {
     await new Promise(resolve => server.close(resolve));
     if (child.connected) child.send("close");
-    if (!await waitForChildExit(child, 5000)) { child.kill(); await waitForChildExit(child, 5000); }
+    assert.equal(await waitForChildExit(child, 5000), true, "listener did not shut down after the close request");
     await unlink(ownerPath); await rmdir(root);
   });
   const owner = await invokeWindowsProcess("Capture", { ProcessId: process.pid });

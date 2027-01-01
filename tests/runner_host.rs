@@ -215,10 +215,28 @@ impl Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
         }
+        // An assertion can fail before shutdown. Ask only this fixture to drain.
+        if !self.id.is_empty() {
+            let _ = Self::base_command(&self.config, &self.data)
+                .args(["shutdown", "--runner", &self.id])
+                .output();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        self._temp.disable_cleanup(true);
+        eprintln!(
+            "Could not confirm Runner {} exited. Kept {}",
+            self.child.id(),
+            self._temp.path().display()
+        );
     }
 }
 
@@ -362,16 +380,41 @@ async fn runner_stop_and_shutdown_drain_a_real_blocked_run() {
     server.abort();
 }
 
-async fn tool_provider(tool: &str, arguments: Value) -> (String, tokio::task::JoinHandle<()>) {
-    let calls = Arc::new(AtomicUsize::new(0));
+#[derive(Default)]
+struct ToolCalls {
+    main: AtomicUsize,
+    reviews: AtomicUsize,
+}
+
+async fn tool_provider(
+    tool: &str,
+    arguments: Value,
+) -> (String, tokio::task::JoinHandle<()>, Arc<ToolCalls>) {
+    let counts = Arc::new(ToolCalls::default());
+    let calls = counts.clone();
     let tool = tool.to_owned();
     // Consume the request before replying so an unread body cannot race the SSE response.
-    let router = axum::Router::new().route("/v1/chat/completions", axum::routing::post(move |axum::Json(_body): axum::Json<Value>| {
+    let router = axum::Router::new().route("/v1/chat/completions", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
         let calls = calls.clone(); let tool = tool.clone(); let arguments = arguments.clone();
         async move {
-            let (delta, finish) = if calls.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
-                (json!({"role":"assistant","tool_calls":[{"index":0,"id":"effect","type":"function","function":{"name":tool,"arguments":arguments.to_string()}}]}), "tool_calls")
-            } else { (json!({"role":"assistant","content":"Effect processed"}), "stop") };
+            let review = body["messages"].as_array().and_then(|messages| messages.last())
+                .filter(|message| message["role"] == "user")
+                .and_then(|message| message["content"].as_str())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .and_then(|value| value.get("tool_request").cloned());
+            let (delta, finish) = if let Some(request) = review {
+                assert_eq!(request, json!({"tool_name":tool,"arguments":arguments}));
+                calls.reviews.fetch_add(1, Ordering::SeqCst);
+                let assessment = json!({"risk_level":"high","rationale":"Require confirmation of this action."});
+                (json!({"role":"assistant","content":assessment.to_string()}), "stop")
+            } else {
+                // Auto-review defers the effect. The third identical request reaches the user.
+                let turn = calls.main.fetch_add(1, Ordering::SeqCst);
+                let request_effect = if tool == "shell" { turn < 3 } else { turn % 2 == 0 };
+                if request_effect {
+                    (json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("effect-{turn}"),"type":"function","function":{"name":tool,"arguments":arguments.to_string()}}]}), "tool_calls")
+                } else { (json!({"role":"assistant","content":"Effect processed"}), "stop") }
+            };
             let chunk = json!({"id":"fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":delta,"finish_reason":null}]});
             let done = json!({"id":"fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":finish}]});
             ([("content-type", "text/event-stream")], format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n"))
@@ -382,20 +425,22 @@ async fn tool_provider(tool: &str, arguments: Value) -> (String, tokio::task::Jo
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    (endpoint, server)
+    (endpoint, server, counts)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Required Runner process gate: set MOYAI_TEST_RUNNER_LIB_EXE to current libtest and run --ignored"]
 async fn separate_local_client_answers_exact_approval_before_the_effect() {
     for decision in ["approve", "deny", "stop"] {
-        let (endpoint, server) = tool_provider("shell", json!({
+        let (endpoint, server, calls) = tool_provider("shell", json!({
             "command":"[System.IO.File]::WriteAllText((Join-Path (Get-Location) 'reviewed.txt'), 'approved') # https://review.invalid/"
         })).await;
         let mut runner = Runner::new(&endpoint);
         let id = Ulid::new().to_string();
         runner.submit(&id, "Create the controlled fixture after approval.");
         let pending = runner.state(&id, "waiting_approval").await;
+        assert_eq!(calls.main.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.reviews.load(Ordering::SeqCst), 1);
         assert!(!runner.workspace.join("reviewed.txt").exists());
         let approval = pending["run"]["approval"]["approval_id"].as_str().unwrap();
         assert!(
@@ -413,6 +458,7 @@ async fn separate_local_client_answers_exact_approval_before_the_effect() {
                 .status
                 .success()
         );
+        assert!(!runner.workspace.join("reviewed.txt").exists());
         runner.value(&[
             "approve",
             "--runner",
@@ -451,7 +497,7 @@ async fn separate_local_client_answers_exact_approval_before_the_effect() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Required Runner process gate: set MOYAI_TEST_RUNNER_LIB_EXE to current libtest and run --ignored"]
 async fn completed_root_keeps_capacity_until_its_managed_process_really_stops() {
-    let (endpoint, server) = tool_provider(
+    let (endpoint, server, _) = tool_provider(
         "shell_start",
         json!({"command":"Start-Sleep -Seconds 120", "timeout_ms":120000}),
     )

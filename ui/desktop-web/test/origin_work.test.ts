@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ActionContext } from "../src/actions.ts";
+import { dispatchAction } from "../src/actions.ts";
+import { actionContext } from "./action_context_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
+import { deviceProjection } from "./device_network_fixture.ts";
+import { turnStopTarget } from "./stop_target_fixture.ts";
 import { createDeviceNetworkUiState, deviceNetworkPresentation } from "../src/device_network_state.ts";
-import { originAllStopEnabled, originAppsStopEnabled, refreshOriginWork, renderOriginWork, stopOriginAll, stopOriginApps, type OriginWorkProjection } from "../src/origin_work.ts";
+import { originAllStopEnabled, originAppsStopEnabled, refreshOriginWork, renderOriginWork, type OriginWorkProjection } from "../src/origin_work.ts";
 
 const target = (sessionId: string) => ({ workspacePath: "C:/workspace", sessionId, ownerGeneration: "4" });
 const origin = (sessionId: string): OriginWorkProjection => ({ origin_session_ref: sessionId,
@@ -12,12 +16,12 @@ const origin = (sessionId: string): OriginWorkProjection => ({ origin_session_re
 
 function contextFixture() {
   const local = createDeviceNetworkUiState();
-  local.projection = { hub_url: "https://hub.test/", device_id: "device-a", enrollment: "active" } as typeof local.projection;
-  let current = target("session-a");
+  local.projection = deviceProjection({ hub_url: "https://hub.test/", device_id: "device-a" });
+  const view = desktopState({ draft_target: target("session-a"), hub_project_open: false }, "session-a");
   let renders = 0;
-  const context = { uiState: { deviceNetwork: local }, getProjection: () => ({ draft_target: current, hub_project_open: false }),
-    rerender: () => { renders++; } } as unknown as ActionContext;
-  return { local, context, select: (id: string) => { current = target(id); }, renders: () => renders };
+  const context = actionContext(view, [], () => { renders++; });
+  context.uiState.deviceNetwork = local;
+  return { local, context, view, select: (id: string) => { view.draft_target = target(id); }, renders: () => renders };
 }
 
 test("late origin lookup cannot attach another chat's apps or overwrite its draft", async () => {
@@ -39,7 +43,7 @@ test("late origin lookup cannot attach another chat's apps or overwrite its draf
 });
 
 test("only exact authorized retained apps can be stopped from the current ordinary chat", async () => {
-  const { local, context } = contextFixture();
+  const { local, context, view } = contextFixture();
   local.originOwner = JSON.stringify(["C:/workspace", "session-a", "4", "https://hub.test/", "device-a"]);
   local.originWork = origin("session-a");
   assert.equal(originAppsStopEnabled(deviceNetworkPresentation(local)), true);
@@ -52,7 +56,11 @@ test("only exact authorized retained apps can be stopped from the current ordina
     assert.equal(name, "origin_work_stop_apps"); sent = args; return { ...origin("session-a"), retained_services: [] };
   } } } });
   try {
-    await stopOriginApps(context);
+    view.hub_project_open = true;
+    await dispatchAction("origin-stop-apps", context, { index: -1, value: "" });
+    assert.equal(sent, undefined);
+    view.hub_project_open = false;
+    await dispatchAction("origin-stop-apps", context, { index: -1, value: "" });
     assert.deepEqual(sent, { expectedTarget: target("session-a"), expectedServiceIds: ["service-a"] });
     assert.equal(local.originWork?.retained_services.length, 0);
     local.originWork = origin("session-a");
@@ -99,13 +107,12 @@ test("assigned and child-waiting origin jobs keep their actual status and whole-
 });
 
 test("all-stop forwards the exact chat, revision and live local Stop target", async () => {
-  const { local, context } = contextFixture();
+  const { local, context, view } = contextFixture();
   local.originOwner = JSON.stringify(["C:/workspace", "session-a", "4", "https://hub.test/", "device-a"]);
   local.originWork = origin("session-a");
-  const stopTarget = { kind: "turn", workspacePath: "C:/workspace", sessionId: "session-a",
-    turnId: "turn-a", admissionRevision: "7", rootEpoch: "2" };
-  context.getProjection = () => ({ draft_target: target("session-a"), hub_project_open: false,
-    can_cancel_run: true, stop_target: stopTarget }) as ReturnType<ActionContext["getProjection"]>;
+  const stopTarget = turnStopTarget({ sessionId: "session-a", turnId: "turn-a", admissionRevision: "7", rootEpoch: "2" });
+  view.can_cancel_run = true;
+  view.stop_target = stopTarget;
   assert.equal(originAllStopEnabled(deviceNetworkPresentation(local)), true);
   const visible = renderOriginWork(deviceNetworkPresentation(local), "session-a", true);
   assert.match(visible, /この会話の実行をすべて停止/);
@@ -118,7 +125,11 @@ test("all-stop forwards the exact chat, revision and live local Stop target", as
     return { ...origin("session-a"), stop_pending: true };
   } } } });
   try {
-    await stopOriginAll(context);
+    view.hub_project_open = true;
+    await dispatchAction("origin-stop-all", context, { index: -1, value: "" });
+    assert.equal(sent, undefined);
+    view.hub_project_open = false;
+    await dispatchAction("origin-stop-all", context, { index: -1, value: "" });
     assert.deepEqual(sent, { expectedTarget: target("session-a"), expectedAdmissionRevision: "7", expectedStopTarget: stopTarget });
     assert.equal(local.originWork?.stop_pending, true);
     assert.equal(originAllStopEnabled(deviceNetworkPresentation(local)), false);

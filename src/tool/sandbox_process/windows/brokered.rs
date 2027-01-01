@@ -622,21 +622,22 @@ fn open_walk_object(
     path: &camino::Utf8Path,
     access: u32,
 ) -> Result<OwnedHandle, SandboxExecutionError> {
-    let wide = to_wide(path.as_str());
-    OwnedHandle::new(
-        unsafe {
-            CreateFileW(
-                wide.as_ptr(),
-                access,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-                null_mut(),
-            )
-        },
-        &format!("sandbox handoff object `{path}` (access 0x{access:x})"),
-    )
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::IntoRawHandle as _;
+
+    // Rust handles extended-length paths. Keep the pin and inspect the entry
+    // itself before following any child, including under a deep tool cache.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(access)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(|error| {
+            SandboxExecutionError::Initialization(format!(
+                "sandbox handoff object `{path}` (access 0x{access:x}): {error}"
+            ))
+        })?;
+    Ok(OwnedHandle(file.into_raw_handle()))
 }
 
 fn checked_walk_object(
@@ -975,9 +976,10 @@ fn apply_handoff_dacl(
     // SetSecurityInfo propagates inheritable ACEs through existing descendants.
     // This legacy file API sets only this pinned, ancestor-pinned directory; its
     // inheritable ACEs apply to future children, not unchecked existing objects.
+    let directory = opened_path_wide(handle, path)?;
     if unsafe {
         windows_sys::Win32::Security::SetFileSecurityW(
-            to_wide(path.as_str()).as_ptr(),
+            directory.as_ptr(),
             DACL_SECURITY_INFORMATION,
             raw,
         )

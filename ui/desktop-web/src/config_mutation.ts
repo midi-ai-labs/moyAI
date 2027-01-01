@@ -133,6 +133,9 @@ export function configCommandValues(
   return values.filter(({ key, text }) => {
     if (!key.startsWith("approve.") && !privateKeys.has(key)) return true;
     if (!draftApplies) return false;
+    // Rust holds an explicit imported Approve section. With no section, the
+    // displayed Main values must not turn into an independent connection.
+    if (key.startsWith("approve.") && !owner.configDraftEditedKeys?.has(key)) return false;
     if (owner.configDraftBaselineValues.get(key) !== text) return true;
     const role = key.split(".")[0];
     const connectionChanged = values.some(value =>

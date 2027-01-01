@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { manualCompletionTargets } from "../fixtures/manual_completion.mjs";
 import test from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -97,12 +98,12 @@ function fakeSession({ clock, workspace = process.cwd(), approval = false, revie
       busy: mode === "approval", post_run_refresh_pending: false, background_mutation_pending: false,
       async_polling_required: false, pending_async_operations: [], run_status_key: mode === "cancelled" ? "cancelled" : "completed",
       task_activity_state: mode === "approval" ? "running" : "idle", composer_submit_mode: "new_request", can_submit: true,
-      draft_target: { sessionId }, run_target: { workspacePath: workspace, sessionId,
-        expectedState: { kind: "idle", latestTurnId: turns[turn], admissionRevision: String(turn) } },
+      ...manualCompletionTargets(sessionId, turns[turn], workspace, String(turn)),
       stop_target: { kind: "turn", workspacePath: workspace, sessionId, turnId: turns[turn], admissionRevision: String(turn) } };
     let visiblePermissionId = null;
     if (mode === "approval") visiblePermissionId = pendingDialogs.length ? pendingDialogs.shift() : p.confirmation_id;
-    return { projection: p, composer: { count: 1, visible: true, run_target: structuredClone(p.run_target) },
+    return { access: "auto_review", label: "代理で承認", mode: false, checked: "false", dialog: false,
+      target: structuredClone(p.draft_target), projection: p, composer: { count: 1, visible: true, run_target: structuredClone(p.run_target) },
       session_usage: { count: 0, visible: false, text: null, title: null, state: null },
       visible_permission_id: visiblePermissionId,
       visible_dialog_count: visiblePermissionId ? 1 : 0, visible_modal_backdrop_count: visiblePermissionId ? 1 : 0,

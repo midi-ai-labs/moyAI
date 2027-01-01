@@ -3,18 +3,17 @@ import test from "node:test";
 import { mcpActivityPresentation, renderMcpActivityStrip, type McpActivityProjection } from "../src/mcp_activity.ts";
 import { renderRunStatusStrip } from "../src/render.ts";
 import { reconcileTaskActivityAnimationEpoch, taskActivityAnimationDelay } from "../src/task_activity_indicator.ts";
-import type { DesktopWebState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { createDesktopRenderModel, DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION, desktopRenderModelChanged } from "../src/render_projection.ts";
-import type { DesktopViewState } from "../src/types.ts";
 
 const activity = (overrides: Partial<McpActivityProjection> = {}): McpActivityProjection => ({
   running: 0, waiting: 0, awaiting_approval: 0, cancelling: 0, unavailable: false, ...overrides,
 });
 
 test("receiver-only work is visible without claiming or stopping the selected Main task", () => {
-  const html = renderRunStatusStrip({
+  const html = renderRunStatusStrip(desktopState({
     task_activity_state: "idle", mcp_activity: activity({ running: 1 }),
-  } as DesktopWebState);
+  }));
   assert.match(html, /MCP実行中/);
   assert.match(html, /mcp-activity-badge/);
   assert.match(html, /data-task-activity="running"/);
@@ -24,11 +23,11 @@ test("receiver-only work is visible without claiming or stopping the selected Ma
 });
 
 test("Main and multiple incoming jobs retain distinct labels and one combined receiver count", () => {
-  const html = renderRunStatusStrip({
+  const html = renderRunStatusStrip(desktopState({
     task_activity_state: "running", can_cancel_run: false, stop_target: null,
     run_active_step: "応答待ち", status_message: "", latest_tool_summary: "",
     mcp_activity: activity({ running: 2, waiting: 1, awaiting_approval: 1, cancelling: 1 }),
-  } as DesktopWebState);
+  }));
   assert.match(html, /<strong>実行中<\/strong>/);
   assert.match(html, /<strong>MCP承認待ち<\/strong>/);
   assert.match(html, /実行中 2件 · 待機 1件 · 承認待ち 1件 · 停止処理中 1件/);
@@ -62,9 +61,9 @@ test("receiver animation survives Main navigation, polling, count and state chan
 });
 
 test("unchanged receiver snapshots do not redraw while count and terminal changes invalidate the view", () => {
-  const model = (revision: string, incoming: McpActivityProjection) => createDesktopRenderModel({
+  const model = (revision: string, incoming: McpActivityProjection) => createDesktopRenderModel(desktopState({
     projection_revision: revision, mcp_activity: incoming,
-  } as DesktopViewState, DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION);
+  }), DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION);
   const running = model("1", activity({ running: 1 }));
   assert.equal(desktopRenderModelChanged(running, model("2", activity({ running: 1 }))), false);
   assert.equal(desktopRenderModelChanged(running, model("3", activity({ running: 2 }))), true);

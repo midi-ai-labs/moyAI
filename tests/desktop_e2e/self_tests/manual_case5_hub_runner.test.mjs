@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { manualCompletionTargets } from "../fixtures/manual_completion.mjs";
 import path from "node:path";
 import test from "node:test";
 import { manualLiveFixtureConfig } from "../drivers/manual_live_session.mjs";
@@ -111,11 +112,11 @@ test("Hub Case5 marks a truncated first page and later pages for closed canonica
 });
 
 function completedSurface() {
-  const target = { sessionId: "01ARZ3NDEKTSV4RRFFQ69G5FAV", expectedState: { kind: "idle", latestTurnId: "01ARZ3NDEKTSV4RRFFQ69G5FAW" } };
-  return { visible_fatal_count: 0, visible_recoverable_error_count: 0, composer: { count: 1, visible: true, run_target: target }, session_usage: { count: 0 },
+  const targets = manualCompletionTargets("01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW");
+  return { visible_fatal_count: 0, visible_recoverable_error_count: 0, composer: { count: 1, visible: true, run_target: structuredClone(targets.run_target) }, session_usage: { count: 0 },
     projection: { hub: { status: "connected", main_mode: "hub", main_confirmation: "confirmed", active_main: null, active_side_chat: null, active_approve: null },
       busy: false, post_run_refresh_pending: false, background_mutation_pending: false, pending_async_operations: [], task_activity_state: "idle", agent_tree_active: false,
-      run_status_key: "completed", run_target: target, draft_target: { sessionId: target.sessionId }, composer_submit_mode: "new_request", can_submit: true,
+      run_status_key: "completed", ...targets, composer_submit_mode: "new_request", can_submit: true,
       confirmation_visible: false, navigation_loading: false, async_polling_required: true } };
 }
 
@@ -129,6 +130,8 @@ test("Hub Case5 allows heartbeat polling only when exact run, Gateway roles and 
   assert.equal(manualCase5HubTerminalReady(active), false);
   const changedOwner = completedSurface(); changedOwner.projection.draft_target.sessionId = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
   assert.equal(manualCase5HubTerminalReady(changedOwner), false);
+  const moved = completedSurface(); moved.projection.draft_target.workspacePath = "other";
+  assert.equal(manualCase5HubTerminalReady(moved), false);
   const staleDom = completedSurface(); staleDom.composer.run_target = null;
   assert.equal(manualCase5HubTerminalReady(staleDom), false);
   assert.equal(manualCase5HubTerminalReady(null), false);

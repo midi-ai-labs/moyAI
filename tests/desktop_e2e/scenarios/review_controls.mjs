@@ -45,14 +45,34 @@ export function createReviewControlsScenario() {
       if(result.ledger.filter(row=>row.route==="responses").length!==1)throw new DesktopE2eError("product","review-duplicate-request","Review produced an unexpected model request count",result);
       const finalRows=result.p.transcript_rows.filter(row=>row.row_kind==="assistant"&&row.body===FINAL);
       if(finalRows.length!==1||!finalRows[0].stable_history_identity)throw new DesktopE2eError("product","review-result-missing","Completed review must contain one canonical result",result);
-      await wait("The canonical review result is visibly rendered",()=>cdp.evaluate(`(() => {
-        const rows=[...document.querySelectorAll('#thread [data-history-identity]')].filter(row=>row.dataset.historyIdentity===${JSON.stringify(finalRows[0].stable_history_identity)});
-        const row=rows.length===1?rows[0]:null, rect=row?.getBoundingClientRect();
-        return Boolean(row?.isConnected&&rect?.width>0&&rect.height>0&&getComputedStyle(row).visibility!=='hidden'&&row.innerText.includes(${JSON.stringify(FINAL)}));
-      })()`),visible=>visible===true);
+      // Choosing a command can leave its palette open over the completed review.
+      // Keep that view as evidence, then read the result from the conversation.
+      if (result.p.overlay === "command_palette") {
+        await captureScenarioScreenshot({cdp,sink,name:"review-uncommitted-palette",owner:OWNER});
+        await input.pressKey("Escape");
+      }
+      const identity = finalRows[0].stable_history_identity;
+      const exposed = await wait("The completed review is visible in the same conversation", async () => {
+        const p = await invokeDesktopCommand(cdp, "desktop_state");
+        const visible = await cdp.evaluate(`(() => {
+          if (document.querySelector('[role="dialog"][aria-modal="true"]')) return false;
+          const rows = [...document.querySelectorAll('#thread [data-history-identity]')]
+            .filter(row => row.dataset.historyIdentity === ${JSON.stringify(identity)});
+          if (rows.length !== 1 || !rows[0].innerText.includes(${JSON.stringify(FINAL)})) return false;
+          const row = rows[0], rect = row.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && getComputedStyle(row).visibility === 'visible'
+            && row.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        })()`);
+        return {target:p.run_target, overlay:p.overlay, status:p.run_status_key, visible};
+      }, view => view.overlay === "none" && view.status === "completed" && view.visible
+        && view.target?.sessionId && view.target.sessionId === result.p.run_target.sessionId
+        && view.target.workspacePath === result.p.run_target.workspacePath);
       await captureScenarioScreenshot({cdp,sink,name:"review-uncommitted-finished",owner:OWNER});
       if(await readFile(path.join(context.paths.workspace,"E2E_REVIEW.txt"),"utf8")!=="Review this one isolated untracked file.\n")throw new Error("Review modified the sentinel");
-      await sink.record("uncommitted-review-control",result,{phase:"executing",owner:OWNER});
+      if (state.provider.requestLedger.filter(row => row.route === "responses").length !== 1) {
+        throw new DesktopE2eError("product", "review-duplicate-request", "Leaving the command palette repeated the review", exposed);
+      }
+      await sink.record("uncommitted-review-control",{...result,exposed},{phase:"executing",owner:OWNER});
       return{acquisition:"pass",oracle:"pass",manual:"pending"};
     },
     async requestGracefulExit(cdp){if(state.input){try{await state.input.cleanup();}catch{state.failures.push("input-cleanup");}state.input=null;}return requestGracefulExit(cdp);},

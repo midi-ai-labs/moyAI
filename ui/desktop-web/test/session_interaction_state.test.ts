@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runFocusFrame } from "./focus_fixture.ts";
 
 import {
   beginNewChatFocusContinuation,
   beginNewProjectSessionFocusContinuation,
   captureSessionInteractionSnapshot,
-  focusThenRestoreSessionPromptInteraction,
-  initiatingTriggerYieldsToComposerFocus,
   newSessionRetryFocusTarget,
   reconcileNewSessionFocusContinuation,
   restoreSessionPromptInteraction,
@@ -43,6 +42,7 @@ class LayoutClampedScrollTarget extends FakeScrollTarget {
 }
 
 class FakePromptTarget extends FakeScrollTarget {
+  isConnected = true;
   selectionStart: number | null = 0;
   selectionEnd: number | null = 0;
   value: string;
@@ -187,7 +187,17 @@ test("pending session focus carries prompt interaction through the navigation po
   });
   assert.notEqual(carried, null);
   restoreSessionPromptInteraction(carried!, settledProjection);
-  focusThenRestoreSessionPromptInteraction(carried!, settledProjection);
+  const dom = { get activeElement() { return settledProjection.focusCalls ? settledProjection : null; } };
+  assert.equal(runFocusFrame(dom, {
+    source: "composer-request", priority: "fallback", claim: { kind: "unowned" },
+    candidates: [{ resolve: () => settledProjection,
+      settle: target => {
+        assert.equal(target, settledProjection);
+        restoreSessionPromptInteraction(carried!, settledProjection);
+      },
+    }],
+    isCurrent: () => projectSelectionFocusPending,
+  }), "focused");
 
   assert.deepEqual(
     {
@@ -275,51 +285,25 @@ test("completed owner-selection mutations request composer focus", () => {
   }
 });
 
-test("only exact new-session initiating controls yield their generic focus snapshot", () => {
-  assert.equal(
-    initiatingTriggerYieldsToComposerFocus({
-      mutationName: "new_project_session",
-      activeAction: "new-project-session",
-      activeFocusKey: "project:project-b:new-session",
-      selectedProjectId: "project-b",
-    }),
-    true,
-  );
-  for (const activeFocusKey of [
-    "quick-chat:new-session",
-    "titlebar-menu:file:new-chat",
-    "palette-action:new-chat",
-    "shortcut-action:new-chat",
-  ]) {
-    assert.equal(initiatingTriggerYieldsToComposerFocus({
-      mutationName: "new_chat",
-      activeAction: "new-chat",
-      activeFocusKey,
-      selectedProjectId: null,
-    }), true, activeFocusKey);
+test("new-session focus ignores unrelated controls and wrong project identities", () => {
+  const element = {};
+  for (const [action, key] of [
+    ["refresh", "quick-chat:new-session"], ["new-chat", null], ["new-chat", "unrelated:new-chat"],
+  ] as const) {
+    assert.equal(beginNewChatFocusContinuation("element", element, 7n, action, key, "owner"), null);
   }
-
-  const mismatches = [
-    { mutationName: "desktop_state", activeAction: "new-project-session", activeFocusKey: "project:project-b:new-session", selectedProjectId: "project-b" },
-    { mutationName: "new_project_session", activeAction: "refresh", activeFocusKey: "project:project-b:new-session", selectedProjectId: "project-b" },
-    { mutationName: "new_project_session", activeAction: "new-project-session", activeFocusKey: "project:project-a:new-session", selectedProjectId: "project-b" },
-    { mutationName: "new_project_session", activeAction: "new-project-session", activeFocusKey: "project:project-b:new-session", selectedProjectId: null },
-    { mutationName: "new_chat", activeAction: "new-chat", activeFocusKey: null, selectedProjectId: null },
-    { mutationName: "new_chat", activeAction: "new-chat", activeFocusKey: "unrelated:new-chat", selectedProjectId: null },
-    { mutationName: "new_chat", activeAction: "new-chat", activeFocusKey: "quick-chat:new-session", selectedProjectId: "project-b" },
-    { mutationName: "new_chat", activeAction: "show-file-menu", activeFocusKey: "quick-chat:new-session", selectedProjectId: null },
-  ];
-  for (const context of mismatches) {
-    assert.equal(
-      initiatingTriggerYieldsToComposerFocus(context),
-      false,
-      "unrelated meaningful focus must retain the generic focus snapshot",
-    );
+  for (const [action, key, project] of [
+    ["refresh", "project:project-b:new-session", "project-b"],
+    ["new-project-session", "project:project-a:new-session", "project-b"],
+    ["new-project-session", "project:project-b:new-session", null],
+  ] as const) {
+    assert.equal(beginNewProjectSessionFocusContinuation(element, 7n, action, key, "owner", project), null);
   }
 });
 
 test("new-chat focus continuation admits every exact visible route and the explicit shortcut", () => {
   const keys = [
+    "sidebar:new-chat",
     "quick-chat:new-session",
     "titlebar-menu:file:new-chat",
     "palette-action:new-chat",
@@ -672,6 +656,39 @@ test("exact new-session errors return BODY focus to retry routes without stealin
     exactRouteTarget: null,
     promptTarget: rerenderedPrompt,
   }), null, "owner drift rejects retry focus");
+});
+
+test("the shared sidebar button can focus only the new draft in the requested project", () => {
+  const element = { dataset: { action: "new-project-session", focusKey: "sidebar:new-chat" } };
+  const begin = () => beginNewProjectSessionFocusContinuation(
+    element, 7n, element.dataset.action, element.dataset.focusKey, "old-owner", "project-a",
+  );
+  assert.equal(beginNewChatFocusContinuation(
+    "element", element, 7n, element.dataset.action, element.dataset.focusKey, "old-owner",
+  ), null);
+  const settled = {
+    mutationName: "new_project_session",
+    currentActiveElement: element,
+    currentFocusUnclaimed: false,
+    currentInteractionGeneration: 7n,
+    selectedProjectId: "project-a",
+    selectedSessionIndex: -1,
+    currentOwner: "new-owner",
+    currentSessionId: null,
+    navigationLoading: false,
+  };
+  const decision = reconcileNewSessionFocusContinuation(begin(), settled);
+  assert.ok(decision.settled);
+  const current = (projectId: string | null) => settledNewSessionFocusContinuationIsCurrent(
+    decision.settled, 7n, projectId, -1, "new-owner", null,
+  );
+  assert.equal(current("project-a"), true);
+  for (const selectedProjectId of [null, "project-b"]) {
+    assert.equal(current(selectedProjectId), false);
+    const switched = reconcileNewSessionFocusContinuation(begin(), { ...settled, selectedProjectId });
+    assert.equal(switched.settled, null);
+    assert.equal(switched.rejected, true);
+  }
 });
 
 test("different-project new session carries its exact target through old-owner and loading projections", () => {

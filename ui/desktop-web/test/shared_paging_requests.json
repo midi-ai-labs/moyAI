@@ -1,0 +1,8 @@
+{
+  "history-next": { "kind": "conversation_history_next", "project_id": "project-a", "conversation_id": "conversation-a" },
+  "detail": { "kind": "detail", "project_id": "project-a", "job_id": "older-job" },
+  "transcript-next": { "kind": "transcript_next", "project_id": "project-a", "job_id": "job-a" },
+  "next-environments": { "kind": "next_environments", "project_id": "project-a" },
+  "inbox-next": { "kind": "inbox_next" },
+  "inbox-latest": { "kind": "inbox_latest" }
+}

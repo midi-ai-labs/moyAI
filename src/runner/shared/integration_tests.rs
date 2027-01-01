@@ -440,6 +440,101 @@ fn fixture_is_guardian_request(request: &Value) -> bool {
         })
 }
 
+// A high-risk assessment defers the first call. Its duplicate is fenced.
+// Only the third identical action reaches the originating PC for a decision.
+fn shared_write_reply(
+    request: &Value,
+    target: &str,
+) -> Result<(Value, &'static str), &'static str> {
+    let command = format!(
+        "[System.IO.File]::AppendAllText((Join-Path (Get-Location) '{target}'), 'approved') # https://review.invalid/"
+    );
+    let mut attempts = 0;
+    for message in request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+    {
+        attempts += 1;
+        if message["tool_call_id"] != format!("shared-write-{attempts}") {
+            return Err("Unexpected or duplicated shared write receipt");
+        }
+        let content = message["content"].as_str().ok_or("Missing tool output")?;
+        let valid = match attempts {
+            1 => content.contains("外部との通信を伴う操作です。"),
+            2 => content.contains("同じ操作は確認済みか、確認中です。"),
+            3 => {
+                content.contains(&format!("Command: {command}")) && content.contains("Exit code: 0")
+            }
+            _ => false,
+        };
+        if !valid
+            || (attempts < 3
+                && (!content.contains("この操作は実行していません。")
+                    || content.contains("Exit code:")))
+        {
+            return Err("Unexpected shared write outcome");
+        }
+    }
+    if attempts == 3 {
+        return Ok((
+            json!({"role":"assistant","content":"Human-approved shared effect completed once"}),
+            "stop",
+        ));
+    }
+    let arguments = json!({"command":command});
+    Ok((
+        json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":format!("shared-write-{}",attempts+1),"type":"function",
+            "function":{"name":"shell","arguments":arguments.to_string()}
+        }]}),
+        "tool_calls",
+    ))
+}
+
+#[test]
+fn shared_write_requires_ordered_deferred_fenced_and_successful_receipts() {
+    let mut request = json!({"messages":[]});
+    let reply = |request: &Value| shared_write_reply(request, "reviewed.txt");
+    let mut first_command = None;
+    for (index, reason) in [
+        "外部との通信を伴う操作です。",
+        "同じ操作は確認済みか、確認中です。",
+        "",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (delta, finish) = reply(&request).unwrap();
+        assert_eq!(finish, "tool_calls");
+        let call = &delta["tool_calls"][0];
+        assert_eq!(call["id"], format!("shared-write-{}", index + 1));
+        let args: Value =
+            serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+        let command = args["command"].as_str().unwrap();
+        assert_eq!(
+            command,
+            first_command
+                .get_or_insert_with(|| command.to_owned())
+                .as_str()
+        );
+        let success = format!("Command: {command}\nExit code: 0");
+        request["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"tool","tool_call_id":call["id"],"content":success}));
+        if index < 2 {
+            assert!(reply(&request).is_err(), "The write took effect too early");
+            request["messages"][index]["content"] =
+                json!(format!("{reason}この操作は実行していません。"));
+        }
+    }
+    assert_eq!(reply(&request).unwrap().1, "stop");
+    request["messages"][2]["tool_call_id"] = json!("shared-write-2");
+    assert!(reply(&request).is_err());
+}
+
 impl Provider {
     async fn start() -> Self {
         let parent_calls = Arc::new(AtomicUsize::new(0));
@@ -461,17 +556,12 @@ impl Provider {
                     let task_text = fixture_task_text(&request);
                     let approval_case = task_text.contains("approval-fixture") || task_text.contains("cancel-fixture");
                     let is_guardian = fixture_is_guardian_request(&request);
-                    let (delta,finish) = if is_guardian || task_text.contains("guardian-handoff-fixture") {
-                        if is_guardian {
-                            assert!(request["tools"].is_null() || request["tools"].as_array().is_some_and(Vec::is_empty));
-                            assert!(request["tool_choice"].is_null());
-                            (json!({"role":"assistant","content":json!({"risk_level":"high","rationale":"WinB側の作業フォルダに確認用ファイルを作成してよいか確認してください。"}).to_string()}),"stop")
-                        } else if request["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool" && message["tool_call_id"] == "guardian-handoff-effect") {
-                            (json!({"role":"assistant","content":"Human-approved shared effect completed once"}),"stop")
-                        } else {
-                            let arguments = json!({"command":"[System.IO.File]::AppendAllText((Join-Path (Get-Location) 'guardian-handoff.txt'), 'approved') # https://review.invalid/"});
-                            (json!({"role":"assistant","tool_calls":[{"index":0,"id":"guardian-handoff-effect","type":"function","function":{"name":"shell","arguments":arguments.to_string()}}]}),"tool_calls")
-                        }
+                    let (delta,finish) = if is_guardian {
+                        assert!(request["tools"].is_null() || request["tools"].as_array().is_some_and(Vec::is_empty));
+                        assert!(request["tool_choice"].is_null());
+                        (json!({"role":"assistant","content":json!({"risk_level":"high","rationale":"WinB側の作業フォルダに確認用ファイルを作成してよいか確認してください。"}).to_string()}),"stop")
+                    } else if task_text.contains("guardian-handoff-fixture") {
+                        shared_write_reply(&request, "guardian-handoff.txt").unwrap()
                     } else if task_text.contains("gateway-interruption-fixture") {
                         released.notified().await;
                         (json!({"role":"assistant","content":"Interrupted response must never become a successful job"}),"stop")
@@ -512,14 +602,8 @@ impl Provider {
                     } else if task_text.contains("paused-parent-fixture") {
                         (json!({"role":"assistant","tool_calls":[{"index":0,"id":"paused-parent-call","type":"function","function":{"name":"shared_delegate","arguments":json!({"environment_id":"solver","title":"Wait for approval","prompt":"cancel-fixture: request the controlled write"}).to_string()}}]}),"tool_calls")
                     } else if approval_case {
-                        let completed = request["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool" && message["tool_call_id"] == "approval-effect");
-                        if completed {
-                            (json!({"role":"assistant","content":"Approval effect completed"}),"stop")
-                        } else {
-                            let target = if task_text.contains("cancel-fixture") { "cancelled.txt" } else { "reviewed.txt" };
-                            let arguments=json!({"command":format!("[System.IO.File]::WriteAllText((Join-Path (Get-Location) '{target}'), 'approved') # https://review.invalid/")});
-                            (json!({"role":"assistant","tool_calls":[{"index":0,"id":"approval-effect","type":"function","function":{"name":"shell","arguments":arguments.to_string()}}]}),"tool_calls")
-                        }
+                        let target = if task_text.contains("cancel-fixture") { "cancelled.txt" } else { "reviewed.txt" };
+                        shared_write_reply(&request, target).unwrap()
                     } else if request["model"] == "fixture-parent" {
                         let step = parents.fetch_add(1,Ordering::SeqCst);
                         if step == 0 {
@@ -865,7 +949,7 @@ async fn real_hub_scenario() {
         );
         models.shutdown().await;
         let settings = config.with_file_name("runner-shared.json");
-        std::fs::write(&settings,serde_json::to_vec_pretty(&json!({"version":1,"hub_id":hub_id,"device_id":identity.device_id,"environments":[{"environment_id":environment,"directory":workspace,"access_mode":"default","allowed_child_environments":children}]})).unwrap()).unwrap();
+        std::fs::write(&settings,serde_json::to_vec_pretty(&json!({"version":1,"hub_id":hub_id,"device_id":identity.device_id,"environments":[{"environment_id":environment,"directory":workspace,"access_mode":"auto_review","allowed_child_environments":children}]})).unwrap()).unwrap();
         workers.push(Worker {
             executable: runner_exe.clone(),
             config,
@@ -1460,37 +1544,7 @@ async fn real_hub_scenario() {
             assert!(!stale.status().is_success());
         }
     }
-    // Exercise Guardian -> existing shared approval -> authenticated Hub -> exact effect.
-    // The fixture restores the on-disk settings even if start/assertion panics; Worker Drop
-    // stops the isolated host. A fresh start after this case restores its effective mode too.
-    workers[1].stop().await;
-    {
-        struct RestoreSettings {
-            path: Utf8PathBuf,
-            original: Vec<u8>,
-        }
-        impl Drop for RestoreSettings {
-            fn drop(&mut self) {
-                if let Err(error) = std::fs::write(&self.path, &self.original) {
-                    eprintln!(
-                        "Could not restore isolated Runner settings {}: {error}",
-                        self.path
-                    );
-                }
-            }
-        }
-        let restore = RestoreSettings {
-            path: workers[1].settings.clone(),
-            original: std::fs::read(&workers[1].settings).unwrap(),
-        };
-        let mut settings: Value = serde_json::from_slice(&restore.original).unwrap();
-        assert_eq!(settings["environments"][0]["access_mode"], "default");
-        settings["environments"][0]["access_mode"] = json!("auto_review");
-        std::fs::write(&restore.path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
-        workers[1].start().await;
-        // The running host captured its mapping at startup. Keep no temporary mode on disk.
-        std::fs::write(&restore.path, &restore.original).unwrap();
-    }
+    // Repeated requests must reach the originating PC through the authenticated Hub.
     let handoff_request_start = provider.requests.lock().unwrap().len();
     let handoff = shared_post(http,&url,token,"jobs",json!({"request_id":"guardian-handoff-request","project_id":"project","environment_id":"solver","title":"Guardian human confirmation","input":{"version":1,"prompt":"guardian-handoff-fixture: create the controlled file after confirmation"},"descendant_budget":0})).await;
     let handoff_id = handoff["id"].as_str().unwrap();
@@ -1498,11 +1552,7 @@ async fn real_hub_scenario() {
     let handoff_approval_id = handoff_approval["id"].as_str().unwrap();
     let handoff_details = handoff_approval["request"]["details"].to_string();
     assert!(
-        handoff_details.contains("代理承認からの確認"),
-        "{handoff_approval}"
-    );
-    assert!(
-        handoff_details.contains("WinB側の作業フォルダ"),
+        handoff_details.contains("同じ操作を続けて3回求めています。"),
         "{handoff_approval}"
     );
     assert!(
@@ -1547,8 +1597,8 @@ async fn real_hub_scenario() {
         .unwrap();
         assert_eq!(
             handoff_requests.len(),
-            3,
-            "One task request, one Guardian review, one continuation"
+            5,
+            "Three attempts, one Guardian review and one continuation"
         );
         assert_eq!(
             handoff_requests
@@ -1562,8 +1612,8 @@ async fn real_hub_scenario() {
                 .iter()
                 .filter(|request| fixture_task_text(request).contains("guardian-handoff-fixture"))
                 .count(),
-            2,
-            "The assignment reaches the task and continuation, while Guardian reviews only the effect"
+            4,
+            "Only the task requests carry the assignment"
         );
     }
     workers[1].stop().await;
@@ -1812,18 +1862,7 @@ async fn real_hub_scenario() {
     // second response is held so cancellation crosses a live managed process.
     let active_stop = shared_post(http,&url,token,"jobs",json!({"request_id":"shared-active-stop","project_id":"project","environment_id":"solver","title":"Stop an active managed server","input":{"version":1,"prompt":"shared-active-stop-fixture: start a finite preview, then wait"},"descendant_budget":0})).await;
     let active_stop_id = active_stop["id"].as_str().unwrap();
-    let approval = wait_approval(http, &url, token, active_stop_id).await;
-    shared_post(
-        http,
-        &url,
-        token,
-        &format!(
-            "jobs/{active_stop_id}/approvals/{}/decision",
-            approval["id"].as_str().unwrap()
-        ),
-        json!({"decision":"approve"}),
-    )
-    .await;
+    // A local finite preview runs under workspace protection without prompting.
     let active_requests = || {
         provider
             .requests
@@ -1882,18 +1921,6 @@ async fn real_hub_scenario() {
     // conversation queued until the exact process drains and ServiceStopped lands.
     let retained = shared_post(http,&url,token,"jobs",json!({"request_id":"shared-retained-stop","project_id":"project","environment_id":"solver","title":"Keep a finite preview","input":{"version":1,"prompt":"shared-retained-stop-fixture: keep this finite preview available"},"descendant_budget":0})).await;
     let retained_id = retained["id"].as_str().unwrap();
-    let approval = wait_approval(http, &url, token, retained_id).await;
-    shared_post(
-        http,
-        &url,
-        token,
-        &format!(
-            "jobs/{retained_id}/approvals/{}/decision",
-            approval["id"].as_str().unwrap()
-        ),
-        json!({"decision":"approve"}),
-    )
-    .await;
     let retained_job = wait_job(http, &url, token, retained_id, "succeeded").await;
     let retained_service_id = retained_job["result"]["retained_service"]["service_id"]
         .as_str()

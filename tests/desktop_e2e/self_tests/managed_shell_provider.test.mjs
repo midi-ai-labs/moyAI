@@ -45,7 +45,7 @@ function continuationRequest(state = "running") {
     }) },
   }] }, { role: "tool", tool_call_id: SCRIPTED_PROVIDER_MANAGED_SHELL_CALL_ID,
     content: JSON.stringify({ process_id: processId, state, command: options.command,
-      workdir: options.workdir, timeout_ms: 60_000, sandbox: "unrestricted",
+      workdir: options.workdir, timeout_ms: 60_000, sandbox: "workspace_write(writable_roots=1, read_only_roots=0, effect_temp=per_effect)",
       pid: state === "starting" ? null : 4321,
       started_at: state === "starting" ? null : "2026-09-11T03:04:05.123Z",
       finished_at: null, elapsed_ms: null, readiness: "not_checked", success: null,
@@ -144,7 +144,7 @@ test("managed shell script rejects failed, terminal, inferred, mismatched, and e
   const observations = [
     { process_id: "1234" }, { state: "completed" }, { state: "failed" },
     { timeout_ms: 1 }, { readiness: "ready" }, { success: true }, { result: {} },
-    { output_available: true }, { error: "start failed" },
+    { output_available: true }, { error: "start failed" }, { sandbox: "unrestricted" }, { command: "Get-Date" },
   ];
   const mutations = observations.map((patch) => (body) => {
     body.messages[3].content = JSON.stringify({ ...JSON.parse(body.messages[3].content), ...patch });

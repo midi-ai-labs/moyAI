@@ -982,6 +982,23 @@ async fn workspace_replacement_keeps_the_process_publish_owner_and_fixed_target(
 }
 
 #[tokio::test]
+async fn workspace_switch_preserves_disabled_next_prompt() {
+    let (temp, _, mut controller) = empty_access_test_controller().await;
+    controller.set_next_prompt_enabled(false).unwrap();
+    let root = Utf8PathBuf::from_path_buf(temp.path().join("another-workspace")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let app = AppBootstrap::rebuild_for_directory_with_process_runtime(
+        &root,
+        controller.app.process_runtime.clone(),
+    )
+    .await
+    .unwrap();
+    let snapshot = load_snapshot_for_selection(&app, None).await.unwrap();
+    assert!(controller.replace_workspace_from_load(WorkspaceLoadResult { app, snapshot }));
+    assert!(!controller.next_web_state().unwrap().next_prompt_enabled);
+}
+
+#[tokio::test]
 async fn stale_session_navigation_cannot_replace_a_newer_workspace_with_reused_request_id() {
     let (temp, project_root, mut controller) = empty_access_test_controller().await;
     controller.state.hub_connection = Some(crate::hub::HubConnection::new(

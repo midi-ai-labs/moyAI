@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { manualCompletionTargets } from "../fixtures/manual_completion.mjs";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { createManualSuiteControlsScenario, MANUAL_SUITE_CONTROL_TURNS, manualSuiteControlsFixtureConfig,
+import { createManualSuiteControlsScenario, MANUAL_SELECTION, MANUAL_SUITE_CONTROL_TURNS, manualSuiteControlsFixtureConfig,
   manualSuiteControlsProviderFailures, manualSuiteControlsTurnFailures, manualSuiteControlsSelectionFailures,
   manualSuiteControlsTranscriptFailures, refreshManualSuiteControls } from "../scenarios/manual_suite_controls.mjs";
 import { manualSuiteFixtureFields } from "../scenarios/manual_suite.mjs";
@@ -8,17 +10,16 @@ import { assertTrustedProbeSequence } from "../drivers/webview_input.mjs";
 
 const session = "01ARZ3NDEKTSV4RRFFQ69G5FAV", turn = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 function terminal(expected) {
-  const target = { workspacePath: "C:/fixture/A", sessionId: session, expectedState: { kind: "idle", latestTurnId: turn } };
+  const targets = manualCompletionTargets(session, turn, "C:/fixture/A");
   const row = { session_id: session, title: expected.prompt, label: `${expected.prompt} [完了] ${session.slice(0, 8)}`, short_id: session.slice(0, 8) };
   return { projection: { busy: false, confirmation_visible: false, post_run_refresh_pending: false, background_mutation_pending: false,
     async_polling_required: false, pending_async_operations: [], run_status_key: "completed", task_activity_state: "idle",
     overlay: "none", navigation_loading: false,
-    composer_submit_mode: "new_request", can_submit: true, workspace_path: "C:/fixture/A", run_target: target,
-    draft_target: { workspacePath: "C:/fixture/A", sessionId: session }, session_rows: [row], selected_session_index: 0,
+    composer_submit_mode: "new_request", can_submit: true, ...targets, session_rows: [row], selected_session_index: 0,
     selected_session_title: `${row.title} ${row.short_id}`, current_session_label: row.title,
     transcript_rows: [{ row_kind: "user", body: expected.prompt }, { row_kind: "assistant", body: expected.responseText }] },
     selected_navigation: [{ action: "session", focus_key: `session:${session}:select`, visible: true }],
-    composer: { count: 1, visible: true, run_target: target }, session_usage: { count: 0, visible: false },
+    composer: { count: 1, visible: true, run_target: structuredClone(targets.run_target) }, session_usage: { count: 0, visible: false },
     visible_fatal_count: 0, visible_recoverable_error_count: 0 };
 }
 
@@ -45,10 +46,16 @@ test("terminal predicate rejects history carried from the first workspace and wr
   assert.ok(manualSuiteControlsTurnFailures(value, expected, "C:/fixture/A").includes("assistant-history"));
 });
 
-test("exact two response requests reject extra turn, readiness request and rejected wire", () => {
+test("two independent turns require exactly one matching verification request for B", () => {
   const row = sequence => ({ sequence, route: "responses", method: "POST", pathname: "/v1/responses", response_status: 200, response_phase: "completed", contract: { pass: true } });
-  assert.deepEqual(manualSuiteControlsProviderFailures([row(1), row(2)], 2), []);
-  assert.ok(manualSuiteControlsProviderFailures([row(1), row(2), row(3)], 2).includes("request-count"));
+  const selection = row(3);
+  selection.contract.input_text_sha256 = createHash("sha256").update(MANUAL_SELECTION.prompt).digest("hex");
+  assert.deepEqual(manualSuiteControlsProviderFailures([row(1)], 1), []);
+  assert.ok(manualSuiteControlsProviderFailures([row(1), selection], 1).includes("request-count"));
+  assert.deepEqual(manualSuiteControlsProviderFailures([row(1), row(2), selection], 2), []);
+  assert.ok(manualSuiteControlsProviderFailures([row(1), row(2)], 2).includes("request-count"));
+  assert.ok(manualSuiteControlsProviderFailures([row(1), row(2), row(3)], 2).includes("verification-input"));
+  assert.ok(manualSuiteControlsProviderFailures([row(1), row(2), selection, row(4)], 2).includes("request-count"));
   assert.ok(manualSuiteControlsProviderFailures([row(1), row(2), { sequence: 3, route: "docling_readiness", method: "GET", pathname: "/ready", response_status: 200, response_phase: "completed" }], 2).includes("request-3"));
   assert.ok(manualSuiteControlsProviderFailures([{ ...row(1), contract: { pass: false } }], 1).includes("request-1"));
 });

@@ -1,7 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { focusFailures, motionFailures, narrowFailures, staticFailures } from "../scenarios/visual_layout_contract.mjs";
+import { focusFailures, motionFailures, paletteFailures, narrowFailures, staticFailures } from "../scenarios/visual_layout_contract.mjs";
+
+test("both visible themes preserve selection and use readable foregrounds on actual surfaces", () => {
+  const text = "選択中の下書き";
+  const sample = { matches: true, text, start: text.length - 1, end: text.length, focused: true, same_node: true,
+    pairs: { prompt: [0, 1], send: [1, 0], settings: [0, 1], output: [0, 1] } };
+  assert.deepEqual(paletteFailures(sample, "light"), []);
+  const dark = { ...sample, pairs: { prompt: [1, 0], send: [0, 1], settings: [1, 0], output: [1, 0] } };
+  assert.deepEqual(paletteFailures(dark, "dark"), []);
+  assert.ok(paletteFailures(sample, "dark").includes("prompt-scheme"));
+  for (const change of [{ start: 0 }, { end: 0 }, { text: "changed" }, { focused: false }, { same_node: false }]) {
+    assert.deepEqual(paletteFailures({ ...sample, ...change }, "light"), ["draft-or-selection-lost"]);
+  }
+  assert.deepEqual(paletteFailures({ ...sample, pairs: { ...sample.pairs, settings: [0.4, 0.5], send: null } }, "light"),
+    ["send-not-painted", "settings-contrast"]);
+});
 
 const motion = (overrides = {}) => ({ motion: { selected_running: "moyai-task-activity-running", background_running: "none",
   finalizing: "moyai-task-activity-finalizing", attention_iterations: "infinite", button_transition_s: 0.12, ...overrides } });

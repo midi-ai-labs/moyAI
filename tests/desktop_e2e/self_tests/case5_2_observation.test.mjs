@@ -137,12 +137,12 @@ test("Case5_2 timeout command mismatch still removes its probe and does not clai
   assert.equal(current.removed(), true);
 });
 
-test("Case5_2 timeout uses the visible permission Stop for its exact Main owner", async () => {
+test("Case5_2 timeout uses Main Stop for its exact local permission owner", async () => {
   const current = execution({ main: true, permission: true });
   await current.run();
   assert.deepEqual(current.clicks, ["cancel-run"]);
-  assert.equal(current.locators[0].selector, '.permission-confirmation[data-permission-id="3"] button[data-action="cancel-run"][data-permission-action]');
-  assert.equal(current.locators[0].identity.focusKey, "permission:3:stop");
+  assert.equal(current.locators[0].selector, 'section.run-strip button[data-action="cancel-run"].run-stop-button[aria-label="メインチャットを停止"]');
+  assert.deepEqual(current.locators[0].identity, { tag: "BUTTON", action: "cancel-run" });
   assert.deepEqual(current.calls[0].args.expectedTarget, current.before.stop_target);
   assert.equal(current.removed(), true);
 });

@@ -7,7 +7,7 @@ import { normalizeSemanticLocator } from "../drivers/webview_input.mjs";
 import { chatToolContinuationClosedStoreReady, providerChatToolContinuationFixtureConfig } from "../scenarios/provider_chat_tool_continuation.mjs";
 import { createShellProjectionAccuracyScenario, shellProjectionAccuracyCall, shellProjectionAccuracyFixture,
   shellProjectionAccuracyFailures, shellProjectionCanonicalEvidence, shellProjectionColdEvidenceFailures,
-  shellProjectionExportFailures, shellProjectionHasSgr, shellProjectionPermissionDecision, shellProjectionPermissionFailures,
+  shellProjectionExportFailures, shellProjectionHasSgr, shellProjectionPermissionFailures,
   shellProjectionSummaryTarget, shellProjectionVisibleFailures, SHELL_PROJECTION_FIXTURE_NAME } from "../scenarios/shell_projection_accuracy.mjs";
 
 const SESSION = "01ARZ3NDEKTSV4RRFFQ69G5FAV", TURN = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -17,7 +17,7 @@ const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 const modes = ["success", "failure"];
 
 function ledger(held) {
-  return ["chat_tool_initial", "chat_continuation"].map((role, index) => ({ route: "chat_completions", method: "POST",
+  const pair = ["chat_tool_initial", "chat_continuation"].map((role, index) => ({ route: "chat_completions", method: "POST",
     pathname: "/v1/chat/completions", query_present: false, response_phase: index === 1 && held ? "held" : "completed",
     response_status: index === 1 && held ? null : 200, contract: {
       pass: true, role, model_matches: true, top_level_keys_match: true, stream_true: true, include_usage_true: true,
@@ -28,6 +28,11 @@ function ledger(held) {
         assistant_content_absent: index === 1, current_time_call_matches: index === 1, tool_output_shape_matches: index === 1,
         tool_output_size_bytes: index === 1 ? 700 : null, tool_output_sha256: index === 1 ? HASH : null },
     } }));
+  const review = { ...pair[0], contract: { role: "guardian_review", pass: true, role_evidence: { payload: {
+    pass: true, tool_request_matches: true, execution_facts_match: true, action_evidence_matches: true,
+    history_absent: true, targets_only_cwd_and_executables: true,
+  } } } };
+  return [pair[0], review, pair[1]];
 }
 
 function sample(mode, phase = "held") {
@@ -58,16 +63,6 @@ function sample(mode, phase = "held") {
     visible_fatal_count: 0, visible_recoverable_error_count: 0, visible_validation_error_count: 0 } };
 }
 
-function pending(mode) {
-  const call = shellProjectionAccuracyCall(context, mode), p = sample(mode).surface.projection;
-  Object.assign(p, { confirmation_visible: true, confirmation_id: "41", confirmation: {
-    outside_workspace: false, risks: ["external connection/setup", "unclassified dynamic/indirect shell construct"], targets: [context.paths.workspace, "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"],
-    details: [`Command: ${call.arguments.command}`] } });
-  return { ledger: ledger(true).slice(0, 1), surface: { projection: p, errors: 0,
-    dialog: { count: 1, id: "41", visible: true, busy: false, command: call.arguments.command,
-      buttons: ["approve-permission", "abort-permission"].map(action => ({ action, visible: true, enabled: true })) } } };
-}
-
 function canonical(mode) {
   const success = mode === "success", call = shellProjectionAccuracyCall(context, mode);
   const color = success ? 32 : 31, marker = success ? "SGR_STDOUT_OK" : "SGR_STDERR_FAIL", stream = success ? "Stdout" : "Stderr";
@@ -76,7 +71,7 @@ function canonical(mode) {
   { id: ASSISTANT, session_id: SESSION, turn_id: TURN, sequence_no: 2, payload_json: JSON.stringify({
     kind: "tool_output", call_id: CALL, status: "completed", success,
     output_text: `Command: ${call.arguments.command}\n\nExit code: ${success ? 0 : 1}\n\n${stream}:\n\u001b[${color}m${marker}\u001b[0m`,
-    metadata: { success, tool_metadata: { success, exit_code: success ? 0 : 1, effect_started: true, sandbox: "unrestricted" } } }) }];
+    metadata: { success, tool_metadata: { success, exit_code: success ? 0 : 1, effect_started: true, cleanup_failed: false, sandbox: "workspace_write(network=reviewed)" } } }) }];
 }
 
 function display(mode) {
@@ -118,63 +113,37 @@ test("the two scripted fixtures retain exact ranges and quoted Move data without
     assert.equal(scenario.databaseRequired, true);
     for (const method of ["prepare", "execute", "quiesce", "cleanup", "requestGracefulExit"]) assert.equal(typeof scenario[method], "function");
   }
-  assert.match(providerChatToolContinuationFixtureConfig("http://127.0.0.1:1234"), /access_mode = "default"/u);
+  assert.match(providerChatToolContinuationFixtureConfig("http://127.0.0.1:1234"), /access_mode = "auto_review"/u);
   assert.throws(() => createShellProjectionAccuracyScenario("unknown"));
 });
 
-test("public permission intent drops false outside and Move risks while retaining uv and dynamic review risks", () => {
+test("reviewed shell excludes invented path targets and human decisions on a clean automatic review", () => {
   for (const mode of modes) {
     const call = shellProjectionAccuracyCall(context, mode);
-    assert.deepEqual(shellProjectionPermissionFailures(pending(mode), call), []);
+    assert.deepEqual(call.expectedPermissionRisks, ["external_connection", "unclassified_shell"]);
+    const held = { ledger: ledger(true), surface: { errors: 0, dialog: { count: 0 },
+      projection: { confirmation_visible: false, confirmation_id: null } } };
+    assert.deepEqual(shellProjectionPermissionFailures(held), []);
     for (const mutate of [
-      value => { value.surface.projection.confirmation.outside_workspace = true; },
-      value => { value.surface.projection.confirmation.risks.push("move"); },
-      value => { value.surface.projection.confirmation.risks = []; },
-      value => { value.surface.projection.confirmation.risks.shift(); },
-      value => { value.surface.projection.confirmation.risks.pop(); },
-      value => { value.surface.projection.confirmation.targets.push("M:\\SOFTWARE"); },
-      value => { value.surface.projection.confirmation.targets = []; },
-      value => { value.surface.projection.confirmation.details = ["Command: some other operation"]; },
-      value => { value.surface.dialog.id = "42"; },
-      value => { value.surface.dialog.buttons[0].enabled = false; },
-      value => { value.ledger.push(ledger(true)[1]); },
-    ]) { const value = pending(mode); mutate(value); assert.ok(shellProjectionPermissionFailures(value, call).length); }
-  }
-});
-
-test("valid Rust permission waits for same-ID DOM settlement without hiding bad metadata or approving a wrong dialog", () => {
-  for (const mode of modes) {
-    const call = shellProjectionAccuracyCall(context, mode);
-    // The first actual GUI failure observed this gap: authoritative confirmation
-    // already exists, while the ordinary renderer still has no dialog node.
-    const lagging = pending(mode);
-    lagging.surface.dialog = { count: 0, id: null, visible: false, busy: false, command: null, text: null, buttons: [] };
-    assert.ok(shellProjectionPermissionFailures(lagging, call).length);
-    assert.equal(shellProjectionPermissionDecision(lagging, call), "pending");
-    const hidden = pending(mode);
-    hidden.surface.dialog.visible = false;
-    hidden.surface.dialog.buttons.forEach(button => { button.visible = false; });
-    assert.equal(shellProjectionPermissionDecision(hidden, call), "pending");
-    const busy = pending(mode); busy.surface.dialog.busy = true;
-    assert.equal(shellProjectionPermissionDecision(busy, call), "pending");
-    const settled = pending(mode), unchanged = structuredClone(settled);
-    assert.equal(shellProjectionPermissionDecision(settled, call), "pass");
-    assert.deepEqual(settled, unchanged);
-    for (const mutate of [
-      value => { value.surface.projection.confirmation.outside_workspace = true; },
-      value => { value.surface.projection.confirmation.risks.push("move"); },
-      value => { value.surface.projection.confirmation.targets.push("M:\\SOFTWARE"); },
-      value => { value.surface.projection.confirmation.details = ["Command: other operation"]; },
-      value => { value.surface.projection.run_target.expectedState.admissionRevision = "invalid"; },
-      value => { value.ledger.push(ledger(true)[1]); },
+      value => { value.ledger.splice(1, 1); },
+      value => { value.ledger.reverse(); },
+      value => { value.ledger.push(value.ledger[1]); },
+      value => { value.ledger[1].contract.pass = false; },
+      value => { value.ledger[1].contract.role_evidence.payload.targets_only_cwd_and_executables = false; },
+      value => { value.ledger[1].contract.role_evidence.payload.execution_facts_match = false; },
+      value => { value.ledger[1].contract.role_evidence.payload.history_absent = false; },
       value => { value.surface.errors = 1; },
-    ]) { const value = structuredClone(lagging); mutate(value); assert.equal(shellProjectionPermissionDecision(value, call), "fail"); }
-    for (const mutate of [
-      value => { value.surface.dialog.id = "42"; value.surface.dialog.visible = false; },
-      value => { value.surface.dialog.count = 2; },
-      value => { value.surface.dialog.command = "other operation"; },
-      value => { value.surface.dialog.buttons[0].enabled = false; },
-    ]) { const value = pending(mode); mutate(value); assert.equal(shellProjectionPermissionDecision(value, call), "fail"); }
+      value => { value.surface.dialog.count = 1; },
+      value => { value.surface.projection.confirmation_visible = true; },
+      value => { value.surface.projection.confirmation_id = "1"; },
+    ]) {
+      const altered = structuredClone(held);
+      mutate(altered);
+      assert.ok(shellProjectionPermissionFailures(altered).length);
+    }
+    for (const expectedPermissionRisks of [[], ["unknown"], ["network", "network"]]) {
+      assert.throws(() => createChatToolContinuationProviderScript({ call: { ...call, expectedPermissionRisks } }));
+    }
   }
 });
 
@@ -189,7 +158,7 @@ test("held, terminal and cold projections require the correct result, count and 
       value => { value.surface.projection.transcript_rows.find(row => row.row_kind.startsWith("work_summary")).body += " \u001b[32mleaked\u001b[0m"; },
       value => { value.surface.projection.tool_status_text += " [31;1m orphan"; },
       value => { value.surface.thread_text += " \u009b0m leaked"; },
-      value => { value.ledger[1].contract.role_evidence.tool_output_size_bytes = 2049; },
+      value => { value.ledger[2].contract.role_evidence.tool_output_size_bytes = 2049; },
       value => { value.ledger.push(structuredClone(value.ledger[1])); },
     ]) { const value = sample(mode, phase); mutate(value); assert.ok(shellProjectionAccuracyFailures(value, options).length); }
     if (phase !== "held") {
@@ -258,6 +227,8 @@ test("the canonical completed output retains original SGR bytes and truthful ope
       p => { p.success = !p.success; },
       p => { p.status = "failed"; },
       p => { p.metadata.tool_metadata.effect_started = false; },
+      p => { p.metadata.tool_metadata.cleanup_failed = true; },
+      p => { p.metadata.tool_metadata.sandbox = "unrestricted"; },
       p => { p.metadata.tool_metadata.exit_code = 7; },
       p => { p.call_id = USER; },
     ]) { const value = canonical(mode), output = JSON.parse(value[1].payload_json); mutate(output); value[1].payload_json = JSON.stringify(output);

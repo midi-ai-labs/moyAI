@@ -3,6 +3,7 @@ import path from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 
 import { waitForObservation } from "../core/deadline.mjs";
+import { prepareManualModes } from "../drivers/manual_live_session.mjs";
 import { expectedConfigCommandValues } from "../core/config_command_values.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
 import { case52RestartContinuityFailures } from "../case5_2_predicates.mjs";
@@ -214,7 +215,7 @@ supports_images = false
 parallel_tool_calls = false
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = false
@@ -1244,6 +1245,10 @@ export function createProviderConnectionLiveScenario(rawOptions = {}) {
           code: "provider-live-restored-preferences-close-failed",
           message: "restored Preferences did not return to the interactive composer",
         });
+        const checkModes = await prepareManualModes({
+          driver: restarted.driver, input: secondInput, sink, owner: OWNER, stem: "provider-live",
+          options: { accessMode: "auto_review", formalVerification: false },
+        });
         const promptInput = await trustedReplaceText({
           cdp: restarted.driver,
           input: secondInput,
@@ -1264,6 +1269,7 @@ export function createProviderConnectionLiveScenario(rawOptions = {}) {
           code: "provider-live-prompt-not-ready",
           message: "trusted GUI input did not produce a submit-ready current_time prompt",
         });
+        await checkModes();
         const send = await trustedClick(secondInput, SEND);
         const terminal = await waitForProductStage({
           label: "OpenAI-compatible current_time terminal",

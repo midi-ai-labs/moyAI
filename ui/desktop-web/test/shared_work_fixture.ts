@@ -1,4 +1,7 @@
 import { createSharedWorkUiState, type SharedWorkProjection } from "../src/shared_work_state.ts";
+import { actionContext } from "./action_context_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
+import { dispatchAction, type ActionContext } from "../src/actions.ts";
 export function sharedProjection(overrides: Partial<SharedWorkProjection> = {}): SharedWorkProjection {
   return { revision: "1", generation: "1", connected: true, hub_url: "https://hub.test:8443", enrollment: "active", enrollment_error: null,
     principal: { user_id: "user-a", display_name: "利用者 A", administrator: false }, expires_at_ms: 9_999_999_999_999,
@@ -8,6 +11,17 @@ export function sharedProjection(overrides: Partial<SharedWorkProjection> = {}):
     detail: null, approval: null, observed_at_ms: 1, error: null, submission_uncertain: false, submission_storage_error: null,
     inputs: [], assets: [], transcript: null, conversation_history: null, inbox: null, feedback: null, ...overrides };
 }
+export function sharedContext(local: ReturnType<typeof createSharedWorkUiState>) {
+  const context = actionContext(desktopState({ overlay: "none", hub_project_open: true }));
+  context.uiState.sharedWork = local;
+  return context;
+}
+
+export async function dispatchShared(context: ActionContext, action: string, value = "") {
+  const id = "shared-" + action;
+  if (!await dispatchAction(id, context, { index: -1, value })) throw new Error("unknown action " + id);
+}
+
 export function sharedUiFixture() {
   const local = createSharedWorkUiState(); local.projection = sharedProjection(); return local;
 }

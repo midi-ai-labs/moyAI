@@ -27,8 +27,10 @@ import {
   providerEditorReady,
   savedPreferencesReady,
   savedPrivateConnectionReady,
+  waitForProductStage,
   settingsTriggerRestoredShellReady,
   settingsPreferencesFixtureConfig,
+  settingsNetworkMatches,
   shellReadyForSettingsDrag,
   shellReadyForPreferences,
   smallSettingsEditorWithinViewport,
@@ -40,6 +42,20 @@ import {
   trustedToggleFocusedSettingsCheckbox,
   trustedTypeFocusedSettingsText,
 } from "../scenarios/settings_preferences.mjs";
+
+test("preferences allow only successful unauthenticated metadata reads after configuration", () => {
+  const configured = { projection: { approve_model_configured: true } };
+  const catalog = { method: "GET", pathname: "/v1/models", route: "models", query_present: false,
+    request_headers: { authorization: null }, body: null, response_phase: "completed", response_status: 200 };
+  assert.equal(settingsNetworkMatches({}, [catalog]), false);
+  assert.equal(settingsNetworkMatches(configured, [catalog]), true);
+  assert.equal(settingsNetworkMatches(configured, [catalog, { ...catalog,
+    route: "lm_studio_models", pathname: "/credential-clear-side_chat/api/v1/models" }]), true);
+  for (const change of [{ body: {} }, { response_status: 404 }, { method: "POST" }, { query_present: true },
+    { pathname: "/other/v1/models" }, { request_headers: { authorization: "unexpected" } }]) {
+    assert.equal(settingsNetworkMatches(configured, [catalog, { ...catalog, ...change }]), false);
+  }
+});
 
 test("category navigation requires complete compact editors inside the actual scroll viewport", () => {
   const editor = {
@@ -226,7 +242,6 @@ function projection(overrides = {}) {
       { key: "model.api_key_env", value: SETTINGS_PROVIDER_API_KEY_ENV },
       { key: "model.context_window", value: PROVIDER_CONTEXT_AFTER },
       { key: "model.system_prompt", value: MAIN_SYSTEM_PROMPT_MARKER },
-      { key: "model.max_output_tokens", value: "32768" },
       { key: "model.request_timeout_ms", value: "30000" },
       { key: "model.connect_timeout_ms", value: "1000" },
       { key: "model.max_retries", value: "0" },
@@ -245,7 +260,6 @@ function projection(overrides = {}) {
     provider_profile: SETTINGS_PROVIDER_PROFILE,
     provider_api_key_env: SETTINGS_PROVIDER_API_KEY_ENV,
     provider_context_window: PROVIDER_CONTEXT_BEFORE,
-    provider_max_output_tokens: "32768",
     provider_model_ids: ["moyai-e2e-scripted"],
     provider_selected_index: 0,
     ...overrides,
@@ -621,6 +635,22 @@ test("the actual connection regression restores an empty API by omission and a n
       }
     }
   }
+});
+
+test("a failed settings write ends the observation before comparing the previous connection", async () => {
+  const surface = cleanSurface();
+  surface.projection.status_message = "config save failed: access denied (os error 5)";
+  let samples = 0;
+  await assert.rejects(waitForProductStage({
+    label: "save fixture",
+    sample: async () => { samples += 1; return { surface, ledger: [] }; },
+    decide: () => assert.fail("a refused write does not establish a saved connection"),
+    code: "settings-private-connection-save-mismatch",
+    message: "unexpected comparison",
+  }), error => error.code === "settings-config-save-failed"
+    && error.evidence.status_message === surface.projection.status_message
+    && error.evidence.config_generation === surface.projection.config_target.configGeneration);
+  assert.equal(samples, 1);
 });
 
 test("private connection save requires both persisted and visible values, a new generation and zero requests", () => {

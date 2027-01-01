@@ -10,7 +10,6 @@ export const SCRIPTED_PROVIDER_MODEL_ID = "e2e/scripted-responses";
 export const SCRIPTED_PROVIDER_PROMPT = "return only MAIN_OK";
 export const SCRIPTED_PROVIDER_RESPONSE = "MAIN_OK";
 export const SCRIPTED_PROVIDER_MAX_BODY_BYTES = 1_048_576;
-export const SCRIPTED_PROVIDER_MAX_OUTPUT_TOKENS = 1_024;
 export const SCRIPTED_PROVIDER_MAX_TURNS = 64;
 export const SCRIPTED_PROVIDER_AGENT_INTERRUPT_KIND = "agent_interrupt";
 export const SCRIPTED_PROVIDER_AGENT_INTERRUPT_MAX_RESPONSES = 3;
@@ -287,6 +286,15 @@ function toolErrorRecoveryScript(value) {
   });
 }
 
+function validatePermissionRisks(risks) {
+  if (risks !== undefined && (!Array.isArray(risks)
+    || risks.some(risk => !["destructive_delete", "move_or_rename", "network", "external_connection",
+      "configured_local_service", "protected_workspace_authority", "external_mutation", "external_destructive_operation", "unclassified_shell"].includes(risk))
+    || new Set(risks).size !== risks.length)) {
+    throw new TypeError("script.expectedPermissionRisks must be an exact unique list of permission risk codes");
+  }
+}
+
 function permissionRestartGuardianScript(value) {
   const expectedKeys = [
     "apiMode",
@@ -299,6 +307,7 @@ function permissionRestartGuardianScript(value) {
     "taskPrompt",
   ];
   if (Object.hasOwn(value, "guardianDecision")) expectedKeys.push("guardianDecision");
+  if (Object.hasOwn(value, "expectedComment")) expectedKeys.push("expectedComment");
   if (Object.hasOwn(value, "expectedPermissionRisks")) expectedKeys.push("expectedPermissionRisks");
   if (!exactKeys(value, expectedKeys)
     || value.kind !== SCRIPTED_PROVIDER_PERMISSION_RESTART_GUARDIAN_KIND) {
@@ -310,12 +319,10 @@ function permissionRestartGuardianScript(value) {
   if (value.guardianDecision !== undefined && !["allow", "ask_user", "deny"].includes(value.guardianDecision)) {
     throw new TypeError("script.guardianDecision must be allow, ask_user, or deny");
   }
-  if (value.expectedPermissionRisks !== undefined && (!Array.isArray(value.expectedPermissionRisks)
-    || value.expectedPermissionRisks.some(risk => !["destructive_delete", "move_or_rename", "network", "external_connection",
-      "configured_local_service", "protected_workspace_authority", "external_mutation", "external_destructive_operation", "unclassified_shell"].includes(risk))
-    || new Set(value.expectedPermissionRisks).size !== value.expectedPermissionRisks.length)) {
-    throw new TypeError("script.expectedPermissionRisks must be an exact unique list of permission risk codes");
+  if (value.expectedComment !== undefined && !repeatsForHumanReview(value)) {
+    throw new TypeError("A comment requires the repeated human review scenario");
   }
+  validatePermissionRisks(value.expectedPermissionRisks);
   return Object.freeze({
     kind: value.kind,
     apiMode: value.apiMode,
@@ -326,6 +333,7 @@ function permissionRestartGuardianScript(value) {
     justification: nonEmptyString(value.justification, "script.justification"),
     responseText: nonEmptyString(value.responseText, "script.responseText"),
     ...(value.guardianDecision === undefined ? {} : { guardianDecision: value.guardianDecision }),
+    ...(value.expectedComment === undefined ? {} : { expectedComment: nonEmptyString(value.expectedComment, "script.expectedComment") }),
     ...(value.expectedPermissionRisks === undefined ? {} : { expectedPermissionRisks: Object.freeze([...value.expectedPermissionRisks]) }),
   });
 }
@@ -351,6 +359,13 @@ function chatToolContinuationScript(value) {
   const call = value.call;
   const callKeys = ["prompt", "name", "arguments", "outputMarker", "responseText"];
   if (Object.hasOwn(call ?? {}, "outputMaxBytes")) callKeys.push("outputMaxBytes");
+  if (Object.hasOwn(call ?? {}, "expectedPermissionRisks")) {
+    callKeys.push("expectedPermissionRisks");
+    validatePermissionRisks(call.expectedPermissionRisks);
+    if (call.name !== "shell" || !call.expectedPermissionRisks?.length) {
+      throw new TypeError("a reviewed Chat call requires shell and explicit risks");
+    }
+  }
   if (!exactKeys(call, callKeys)
     || !/^[a-z][a-z0-9_]{1,63}$/.test(call.name ?? "")
     || call.arguments === null || typeof call.arguments !== "object" || Array.isArray(call.arguments)
@@ -363,6 +378,7 @@ function chatToolContinuationScript(value) {
     prompt: nonEmptyString(call.prompt, "call.prompt"), name: call.name,
     arguments: structuredClone(call.arguments), outputMarker: nonEmptyString(call.outputMarker, "call.outputMarker"),
     responseText: nonEmptyString(call.responseText, "call.responseText"),
+    ...(call.expectedPermissionRisks ? { expectedPermissionRisks: Object.freeze([...call.expectedPermissionRisks]) } : {}),
     ...(Object.hasOwn(call, "outputMaxBytes") ? { outputMaxBytes: call.outputMaxBytes } : {}),
   }) });
 }
@@ -470,13 +486,13 @@ function scriptedResponseMaximum(script) {
     return SCRIPTED_PROVIDER_TOOL_ERROR_RECOVERY_MAX_RESPONSES;
   }
   if (script?.kind === SCRIPTED_PROVIDER_PERMISSION_RESTART_GUARDIAN_KIND) {
-    return SCRIPTED_PROVIDER_PERMISSION_RESTART_GUARDIAN_MAX_RESPONSES;
+    return SCRIPTED_PROVIDER_PERMISSION_RESTART_GUARDIAN_MAX_RESPONSES + (repeatsForHumanReview(script) ? 2 : 0);
   }
   if (script?.kind === SCRIPTED_PROVIDER_PERMISSION_TEMP_WRITE_KIND) {
     return SCRIPTED_PROVIDER_PERMISSION_TEMP_WRITE_MAX_RESPONSES;
   }
   if (script?.kind === SCRIPTED_PROVIDER_CHAT_TOOL_CONTINUATION_KIND) {
-    return SCRIPTED_PROVIDER_CHAT_TOOL_CONTINUATION_MAX_RESPONSES;
+    return SCRIPTED_PROVIDER_CHAT_TOOL_CONTINUATION_MAX_RESPONSES + (script.call?.expectedPermissionRisks ? 1 : 0);
   }
   if (script?.kind === SCRIPTED_PROVIDER_MANAGED_SHELL_KIND) {
     return SCRIPTED_PROVIDER_MANAGED_SHELL_MAX_RESPONSES;
@@ -530,6 +546,7 @@ export function createPermissionRestartGuardianProviderScript({
   justification,
   responseText,
   guardianDecision,
+  expectedComment,
   expectedPermissionRisks,
 } = {}) {
   return permissionRestartGuardianScript({
@@ -542,6 +559,7 @@ export function createPermissionRestartGuardianProviderScript({
     justification,
     responseText,
     ...(guardianDecision === undefined ? {} : { guardianDecision }),
+    ...(expectedComment === undefined ? {} : { expectedComment }),
     ...(expectedPermissionRisks === undefined ? {} : { expectedPermissionRisks }),
   });
 }
@@ -1032,6 +1050,16 @@ function readToolsContract(tools) {
   };
 }
 
+// Settings and automatic context-window discovery can read the model catalog.
+// Never classify an inference, a credential-bearing request or a failed probe as a read.
+export function completedCatalogRead(row, base = "") {
+  const endpoint = row?.route === "models" ? "/v1/models"
+    : row?.route === "lm_studio_models" ? "/api/v1/models" : null;
+  return endpoint !== null && row.method === "GET" && row.pathname === base + endpoint
+    && row.query_present === false && row.request_headers?.authorization === null
+    && row.body === null && row.response_phase === "completed" && row.response_status === 200;
+}
+
 function writeToolSchemaPass(tool) {
   const parameters = tool?.parameters;
   const properties = parameters?.properties;
@@ -1043,10 +1071,9 @@ function writeToolSchemaPass(tool) {
     && exactKeys(parameters, ["properties", "required", "type"])
     && parameters.type === "object"
     && Array.isArray(parameters.required)
-    && JSON.stringify(parameters.required) === JSON.stringify(["path", "content"])
-    && exactKeys(properties, ["content", "path"])
-    && properties.path?.type === "string"
-    && properties.content?.type === "string";
+    && JSON.stringify(parameters.required) === JSON.stringify(["path"])
+    && exactKeys(properties, ["content", "copy_from", "path", "purpose"])
+    && Object.values(properties).every(field => field?.type === "string");
 }
 
 function writeToolsContract(tools) {
@@ -1303,6 +1330,10 @@ function chatToolContinuationRole(body, script) {
 }
 
 function chatToolContinuationRequestContract(body, modelId, script) {
+  if (script.call?.expectedPermissionRisks
+    && exactChatTextMessage(body?.messages?.[0], "system")?.includes("independent permission guardian")) {
+    return permissionRestartGuardianChatRequestContract(body, modelId, script);
+  }
   const model = typeof body?.model === "string" ? body.model : null;
   const topLevelKeys = body !== null && typeof body === "object" && !Array.isArray(body)
     ? Object.keys(body).sort()
@@ -1376,6 +1407,7 @@ function managedShellRequestContract(body, modelId, script) {
   const observedStart = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(observed?.process_id ?? "")
     && ["starting", "running"].includes(observed?.state)
     && observed?.timeout_ms === script.timeoutMs && observed?.readiness === "not_checked"
+    && observed?.command === script.command && observed?.sandbox?.startsWith?.("workspace_write(") === true
     && observed?.success === null && observed?.result === null && observed?.error === null
     && observed?.output_available === false;
   const role = system?.trim() && promptMatches
@@ -2282,47 +2314,46 @@ function permissionRestartGuardianExpected(script) {
   };
 }
 
+function repeatsForHumanReview(script) {
+  return script.apiMode === "responses" && script.guardianDecision === "ask_user";
+}
+
 function permissionRestartGuardianMainRole(body, script) {
   const input = Array.isArray(body?.input) ? body.input : [];
   const expected = permissionRestartGuardianExpected(script);
   const seedUser = exactInputText(input[0]);
   const seedAssistant = exactOutputText(input[1]);
   const taskUser = exactInputText(input[2]);
-  const call = input[3];
-  const output = input[4];
   const seed = input.length === 1 && seedUser === script.seedPrompt;
-  const toolInitial = input.length === 3
-    && seedUser === script.seedPrompt
-    && seedAssistant === script.seedResponseText
+  const task = seedUser === script.seedPrompt && seedAssistant === script.seedResponseText
     && taskUser === script.taskPrompt;
-  const callMatches = exactKeys(call, ["arguments", "call_id", "name", "type"])
-    && call.type === "function_call"
-    && call.call_id === PERMISSION_RESTART_GUARDIAN_SHELL_CALL_ID
-    && call.name === "shell"
-    && call.arguments === expected.shellArguments;
-  const toolOutput = exactKeys(output, ["call_id", "output", "type"])
-    && output.type === "function_call_output"
-    && output.call_id === PERMISSION_RESTART_GUARDIAN_SHELL_CALL_ID
-    && typeof output.output === "string"
-    && output.output.trim().length > 0
-    ? output.output
-    : null;
-  const outputMatches = toolOutput !== null
-    && toolOutput.includes(`Command: ${script.command}`)
-    && toolOutput.includes("Exit code: 0");
-  const continuation = input.length === 5
-    && seedUser === script.seedPrompt
-    && seedAssistant === script.seedResponseText
-    && taskUser === script.taskPrompt
-    && callMatches
-    && outputMatches;
-  const role = seed
-    ? "guardian_seed"
-    : toolInitial
-      ? "guardian_tool_initial"
-      : continuation
-        ? "guardian_continuation"
-        : null;
+  const repeat = repeatsForHumanReview(script);
+  const count = (input.length - 3) / 2;
+  const pairs = Number.isInteger(count) && count > 0 && count <= (repeat ? 3 : 1)
+    ? Array.from({ length: count }, (_, i) => {
+      const call = input[3 + i * 2], output = input[4 + i * 2];
+      const id = PERMISSION_RESTART_GUARDIAN_SHELL_CALL_ID + (i ? `_${i + 1}` : "");
+      const matches = exactKeys(call, ["arguments", "call_id", "name", "type"])
+        && call.type === "function_call" && call.call_id === id
+        && call.name === "shell" && call.arguments === expected.shellArguments;
+      const text = exactKeys(output, ["call_id", "output", "type"])
+        && output.type === "function_call_output" && output.call_id === id
+        && typeof output.output === "string" && output.output.trim() ? output.output : null;
+      // The first refusal is reviewed. The second identical action is fenced.
+      const reason = i === 0 ? "外部との通信を伴う操作です。" : i === 1 ? "同じ操作は確認済みか、確認中です。"
+        : `利用者からのコメント（実行は許可されていません）: ${script.expectedComment}`;
+      const correct = text !== null && (repeat && (i < 2 || script.expectedComment)
+        ? text.includes(reason) && text.includes("この操作は実行していません。") && !text.includes("Exit code:")
+        : text.includes(`Command: ${script.command}`) && text.includes("Exit code: 0"));
+      return { matches, text, correct };
+    }) : [];
+  const callMatches = pairs.length > 0 && pairs.every(pair => pair.matches);
+  const outputMatches = pairs.length > 0 && pairs.every(pair => pair.correct);
+  const toolOutput = pairs.at(-1)?.text ?? null;
+  let role = seed ? "guardian_seed" : task && count === 0 ? "guardian_tool_initial" : null;
+  if (task && callMatches && outputMatches) {
+    role = repeat && count < 3 ? ["guardian_retry", "guardian_repeat"][count - 1] : "guardian_continuation";
+  }
   return {
     role,
     evidence: {
@@ -2382,8 +2413,8 @@ export function permissionGuardianShellPayloadContract(payload, argumentsJson, e
   const factsMatch = exactKeys(facts, ["access", "outside_workspace", "process_sandbox_after_approval",
     "risks", "targets", "workspace_root"])
     && facts.access === "shell"
-    && facts.outside_workspace === true
-    && facts.process_sandbox_after_approval === "unrestricted"
+    && facts.outside_workspace === false
+    && facts.process_sandbox_after_approval === "workspace_write"
     && absolutePath(facts.workspace_root)
     && Array.isArray(facts.targets)
     && facts.targets.length > 0
@@ -2416,6 +2447,8 @@ export function permissionGuardianShellPayloadContract(payload, argumentsJson, e
     explanations_absent: explanationsAbsent,
     tool_request_matches: actionMatches,
     execution_facts_match: factsMatch,
+    targets_only_cwd_and_executables: factsMatch && facts.targets.every(target =>
+      [evidence?.cwd, ...(Array.isArray(candidates) ? candidates : [])].some(path => pathIdentity(path) === pathIdentity(target))),
     action_evidence_matches: evidenceMatches,
     action_evidence_checks: actionEvidenceChecks,
     action_scope: {
@@ -2433,6 +2466,9 @@ function permissionGuardianPayloadContract(inputText, script) {
     payload = JSON.parse(inputText);
   } catch {
     // Invalid or wrapped evidence fails the exact Guardian request contract below.
+  }
+  if (script.call?.expectedPermissionRisks) {
+    return permissionGuardianShellPayloadContract(payload, JSON.stringify(script.call.arguments), script.call.expectedPermissionRisks);
   }
   return permissionGuardianShellPayloadContract(payload,
     permissionRestartGuardianExpected(script).shellArguments, script.expectedPermissionRisks ?? []);
@@ -3387,11 +3423,11 @@ async function writeHeldResponsesCompactionReasoning(response, row, releasePromi
   return true;
 }
 
-function permissionRestartGuardianShellSse(script) {
+function permissionRestartGuardianShellSse(script, suffix) {
   const item = {
     type: "function_call",
-    id: PERMISSION_RESTART_GUARDIAN_SHELL_ITEM_ID,
-    call_id: PERMISSION_RESTART_GUARDIAN_SHELL_CALL_ID,
+    id: PERMISSION_RESTART_GUARDIAN_SHELL_ITEM_ID + suffix,
+    call_id: PERMISSION_RESTART_GUARDIAN_SHELL_CALL_ID + suffix,
     name: "shell",
     arguments: permissionRestartGuardianExpected(script).shellArguments,
   };
@@ -3400,7 +3436,7 @@ function permissionRestartGuardianShellSse(script) {
     {
       type: "response.completed",
       response: {
-        id: "resp_permission_restart_guardian_shell",
+        id: "resp_permission_restart_guardian_shell" + suffix,
         output: [item],
         usage: {
           input_tokens: 8,
@@ -3434,10 +3470,12 @@ function parsedTarget(request) {
   };
 }
 
-function routeFor(target) {
+function routeFor(target, catalogBasePaths) {
   if (!target.exact_target) return "unknown";
-  if (target.pathname === "/v1/models") return "models";
-  if (target.pathname === "/api/v1/models") return "lm_studio_models";
+  for (const base of catalogBasePaths) {
+    if (target.pathname === base + "/v1/models") return "models";
+    if (target.pathname === base + "/api/v1/models") return "lm_studio_models";
+  }
   if (target.pathname === "/v1/responses") return "responses";
   if (target.pathname === "/v1/chat/completions") return "chat_completions";
   if (target.pathname === "/ready") return "docling_readiness";
@@ -3553,11 +3591,13 @@ export class ScriptedProvider {
     responseBehavior: configuredResponseBehavior = "complete",
     responsePacing: configuredResponsePacing = null,
     doclingReadinessStatus = null,
+    catalogBasePaths = [],
     turns = null,
     orderedConversation = false,
     script = null,
   } = {}) {
     this.modelId = nonEmptyString(modelId, "modelId");
+    this.catalogBasePaths = Object.freeze(["", ...catalogBasePaths]);
     this.expectedPrompt = nonEmptyString(expectedPrompt, "expectedPrompt");
     this.responseText = nonEmptyString(responseText, "responseText");
     this.turns = scriptedTurns(turns, this.expectedPrompt, this.responseText);
@@ -3852,7 +3892,7 @@ export class ScriptedProvider {
 
   async #handleRequest(request, response) {
     const target = parsedTarget(request);
-    const route = routeFor(target);
+    const route = routeFor(target, this.catalogBasePaths);
     const row = {
       schema_version: "desktop-e2e.scripted-provider-request.v1",
       sequence: this.#ledger.length + 1,
@@ -4328,7 +4368,8 @@ export class ScriptedProvider {
       fixedError(response, 409, "script_role_already_consumed");
       return;
     }
-    if (role === "chat_continuation" && !this.#acceptedRoles.has("chat_tool_initial")) {
+    if ((role !== "chat_tool_initial" && !this.#acceptedRoles.has("chat_tool_initial"))
+      || (role === "chat_continuation" && this.script.call?.expectedPermissionRisks && !this.#acceptedRoles.has("guardian_review"))) {
       row.response_phase = "rejected";
       row.response_status = 409;
       fixedError(response, 409, "script_role_prerequisite_missing");
@@ -4347,9 +4388,11 @@ export class ScriptedProvider {
     this.#successfulResponseCount += 1;
     row.response_phase = "completed";
     row.response_status = 200;
-    const payload = role === "chat_tool_initial"
-      ? chatToolContinuationCallSse(this.modelId, this.script)
-      : chatToolContinuationFinalSse(this.modelId, this.script);
+    const payload = role === "guardian_review"
+      ? permissionRestartGuardianChatTextSse(this.modelId, "chatcmpl_shell_review",
+        JSON.stringify(PERMISSION_RESTART_GUARDIAN_ALLOW), { promptTokens: 40, completionTokens: 8 })
+      : role === "chat_tool_initial" ? chatToolContinuationCallSse(this.modelId, this.script)
+        : chatToolContinuationFinalSse(this.modelId, this.script);
     writeResponse(response, 200, "text/event-stream", payload);
   }
 
@@ -4541,7 +4584,10 @@ export class ScriptedProvider {
       guardian_seed: [],
       guardian_tool_initial: ["guardian_seed"],
       guardian_review: ["guardian_seed", "guardian_tool_initial"],
-      guardian_continuation: ["guardian_seed", "guardian_tool_initial", "guardian_review"],
+      guardian_retry: ["guardian_review"],
+      guardian_repeat: ["guardian_retry"],
+      guardian_continuation: repeatsForHumanReview(this.script)
+        ? ["guardian_repeat"] : ["guardian_seed", "guardian_tool_initial", "guardian_review"],
     };
     if (!Array.isArray(prerequisites[role])
       || prerequisites[role].some((required) => !this.#acceptedRoles.has(required))) {
@@ -4594,8 +4640,9 @@ export class ScriptedProvider {
         itemId: "msg_permission_restart_guardian_seed",
         responseId: "resp_permission_restart_guardian_seed",
       });
-    } else if (role === "guardian_tool_initial") {
-      payload = permissionRestartGuardianShellSse(this.script);
+    } else if (["guardian_tool_initial", "guardian_retry", "guardian_repeat"].includes(role)) {
+      const suffix = { guardian_tool_initial: "", guardian_retry: "_2", guardian_repeat: "_3" }[role];
+      payload = permissionRestartGuardianShellSse(this.script, suffix);
     } else if (role === "guardian_review") {
       payload = responsesSse(JSON.stringify(guardianDecision), {
         itemId: "msg_permission_restart_guardian_allow",

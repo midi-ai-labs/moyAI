@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runFocusFrame } from "./focus_fixture.ts";
 import {
   acknowledgePendingHistoryPrepend,
   advancePendingHistoryPrepend,
   captureViewportAnchor,
   createPendingHistoryPrepend,
-  focusHistoryPrependReturnIfUnowned,
   historyPrependFocusCandidates,
   historyPrependFocusContinuationIsCurrent,
   pinThreadToEnd,
@@ -346,6 +346,14 @@ test("pending history prepend waits for its async owner projection and consumes 
   assert.equal(advancePendingHistoryPrepend(completed.pending, start).disposition, "none");
 });
 
+function settlePrependFocus(dom: Document, pending: NonNullable<ReturnType<typeof createPendingHistoryPrepend>>) {
+  return runFocusFrame(dom, {
+    source: "history-prepend", priority: "operation-return", claim: { kind: "unowned" },
+    candidates: historyPrependFocusCandidates(dom, pending),
+    isCurrent: () => pending.returnFocusRequested,
+  });
+}
+
 test("history prepend keeps focus inside the exact transaction while loading and returns to its trigger", () => {
   const dom = mockHistoryFocusDocument({ active: "trigger" });
   const start = historyState();
@@ -355,6 +363,7 @@ test("history prepend keeps focus inside the exact transaction while loading and
   const accepted = acknowledgePendingHistoryPrepend(pending);
 
   dom.setTriggerDisabled(true);
+  dom.setActive("body");
   const loadingState = historyState({ pending_async_operations: ["turn_page_load"] });
   const loading = advancePendingHistoryPrepend(accepted, loadingState);
   assert.equal(loading.focusPhase, "loading");
@@ -370,9 +379,9 @@ test("history prepend keeps focus inside the exact transaction while loading and
     true,
   );
   assert.equal(
-    focusHistoryPrependReturnIfUnowned(dom.document, loading.focusContinuation!),
-    "focused-thread",
-    "a still-connected disabled trigger hands focus to its same-owner thread",
+    settlePrependFocus(dom.document, loading.focusContinuation!),
+    "focused",
+    "the disabled trigger is not eligible when the browser releases focus",
   );
   assert.equal(dom.activeKind(), "thread");
 
@@ -390,10 +399,10 @@ test("history prepend keeps focus inside the exact transaction while loading and
     ),
     true,
   );
-  assert.equal(
-    focusHistoryPrependReturnIfUnowned(dom.document, settled.focusContinuation!),
-    "focused-trigger",
-  );
+  assert.equal(settlePrependFocus(dom.document, settled.focusContinuation!), "owned");
+  assert.equal(dom.activeKind(), "thread", "a connected thread already owns focus");
+  dom.setActive("body");
+  assert.equal(settlePrependFocus(dom.document, settled.focusContinuation!), "focused");
   assert.equal(dom.activeKind(), "trigger");
 });
 
@@ -405,11 +414,12 @@ test("history prepend keeps the anchor and returns off-viewport focus to its vis
   });
   const pending = createPendingHistoryPrepend(historyState(), 9, dom.document);
   assert.ok(pending);
+  dom.setActive("body");
   const scrollTopBeforeFocus = dom.threadScrollTop();
 
   assert.equal(
-    focusHistoryPrependReturnIfUnowned(dom.document, pending),
-    "focused-thread",
+    settlePrependFocus(dom.document, pending),
+    "focused",
   );
   assert.equal(dom.activeKind(), "thread");
   assert.deepEqual(dom.focusOptions("thread"), { preventScroll: true });
@@ -455,14 +465,14 @@ test("history prepend uses the thread at offset zero and never steals meaningful
   dom.removeTrigger();
   dom.setActive("body");
   assert.equal(
-    focusHistoryPrependReturnIfUnowned(dom.document, settled.focusContinuation),
-    "focused-thread",
+    settlePrependFocus(dom.document, settled.focusContinuation),
+    "focused",
   );
   assert.equal(dom.activeKind(), "thread");
 
   const stillPaged = mockHistoryFocusDocument({ active: "other" });
   assert.equal(
-    focusHistoryPrependReturnIfUnowned(stillPaged.document, settled.focusContinuation),
+    settlePrependFocus(stillPaged.document, settled.focusContinuation),
     "owned",
   );
   assert.equal(stillPaged.activeKind(), "other");
@@ -500,7 +510,7 @@ test("history prepend focus rejects owner, generation, error, and non-trigger ac
   const withoutFocus = createPendingHistoryPrepend(historyState(), 23, otherActivation.document);
   assert.ok(withoutFocus);
   assert.equal(withoutFocus.returnFocusRequested, false);
-  assert.equal(focusHistoryPrependReturnIfUnowned(otherActivation.document, withoutFocus), "not-requested");
+  assert.equal(settlePrependFocus(otherActivation.document, withoutFocus), "stale-intent");
 });
 
 test("turn-page admission follows only the exact async operation owner", () => {
@@ -678,6 +688,7 @@ function mockHistoryFocusDocument(
     threadScrollTop: options.threadScrollTop ?? 0,
   };
   class MockHistoryFocusElement {
+    isConnected = true;
     hidden = false;
     disabled = false;
     readonly kind: HistoryFocusElementKind;

@@ -27,6 +27,7 @@ import type {
   DesktopWebState,
 } from "../src/types.ts";
 import { turnStopTarget } from "./stop_target_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import {
   agentExecutionSnapshotOwnerIdentity,
   agentExecutionRequestNeedsRefresh,
@@ -99,10 +100,10 @@ test("inline and output renderers show projected activity in spawn order without
   first.task_name = "<First Agent>";
   first.current_activity = "型を <確認> 中";
   first.reasoning = "INTERNAL_CHAIN_OF_THOUGHT";
-  const state = {
+  const state = desktopState({
     agent_tree_active: true,
     agent_activity_rows: [later, first],
-  } as DesktopWebState;
+  }, "root-session");
 
   const inline = renderInlineAgentActivity(state);
   assert.ok(inline.indexOf("&lt;First Agent&gt;") < inline.indexOf("Later Agent"));
@@ -139,14 +140,14 @@ test("inline and output renderers show projected activity in spawn order without
   assert.equal(output.match(/data-action="interrupt-agent"/g)?.length, 1);
   assert.match(output, /実装を完了/);
   assert.doesNotMatch(output, /INTERNAL_CHAIN_OF_THOUGHT/);
-  assert.equal(renderInlineAgentActivity({ agent_tree_active: false, agent_activity_rows: [] } as DesktopWebState), "");
+  assert.equal(renderInlineAgentActivity(desktopState()), "");
 });
 
 test("terminal inline activity keeps individual stable-icon jobs inside a collapsed group", () => {
   const first = agentRow("/root/first", 1, "completed");
   first.result_preview = "完了しました";
   const second = agentRow("/root/second", 2, "errored");
-  const state = { agent_tree_active: false, agent_activity_rows: [second, first] } as DesktopWebState;
+  const state = desktopState({ agent_activity_rows: [second, first] }, "root-session");
 
   const inline = renderInlineAgentActivity(state);
   assert.match(inline, /class="agent-job-group"/);
@@ -166,11 +167,9 @@ test("terminal inline activity keeps individual stable-icon jobs inside a collap
 test("agent execution snapshots persist only for the same root, path, and child session", () => {
   const first = agentRow("/root/first", 1, "running");
   const second = agentRow("/root/second", 2, "running");
-  const state = {
-    workspace_path: "C:/workspace",
-    draft_target: { workspacePath: "C:/workspace", sessionId: "root-session", ownerGeneration: "1" },
+  const state = desktopState({
     agent_activity_rows: [first, second],
-  } as DesktopWebState;
+  }, "root-session");
   const firstOwner = agentExecutionSnapshotOwnerIdentity(state, first.agent_path);
 
   assert.ok(firstOwner);
@@ -220,33 +219,10 @@ test("agent inspector separates ordered list and selected execution detail", () 
   const completedFirst = agentRow("/root/completed-first", 1, "completed");
   const active = agentRow("/root/active", 2, "running");
   const attention = agentRow("/root/attention", 4, "interrupted");
-  const state = {
-    draft_target: { workspacePath: "C:/workspace", sessionId: "session-a", ownerGeneration: "1" },
-    side_chat: {
-      configured: false,
-      deleting: false,
-      chat_id: null,
-      owner_session_id: "session-a",
-      model: "",
-      system_prompt: "",
-      base_url: "",
-      status: "idle",
-      phase: "idle",
-      last_error: "",
-      generation: "0",
-      draft_text: "",
-      draft_quote: null,
-      draft_revision: "0",
-      context_scope: "owner_session",
-      context_as_of_append_position: null,
-      context_truncated: false,
-      messages: [],
-      can_send: false,
-      can_cancel: false,
-    },
+  const state = desktopState({
     agent_tree_active: true,
     agent_activity_rows: [completedLater, attention, active, completedFirst],
-  } as DesktopWebState;
+  }, "session-a");
 
   const list = renderAgentInspector(state, null);
   assert.ok(list.indexOf('id="sub-agent-group-active"') < list.indexOf('id="sub-agent-group-attention"'));
@@ -356,11 +332,9 @@ test("agent inspector separates ordered list and selected execution detail", () 
 test("agent pane selection is frontend-local and resets at owner or row boundaries", async () => {
   const first = agentRow("/root/first", 1, "completed");
   const active = agentRow("/root/active", 2, "running");
-  const state = {
-    workspace_path: "C:/workspace",
-    draft_target: { workspacePath: "C:/workspace", sessionId: "root-session", ownerGeneration: "1" },
+  const state = desktopState({
     agent_activity_rows: [first, active],
-  } as DesktopWebState;
+  }, "root-session");
   const ui = createUiLocalState();
   reconcileAgentPaneState(ui, state);
   assert.equal(openAgentPane(ui, state, "/root/first"), true);
@@ -412,11 +386,9 @@ test("agent pane selection is frontend-local and resets at owner or row boundari
 
 test("agent pane back actions request stable focus targets across each rerender", async () => {
   const first = agentRow("/root/first", 1, "completed");
-  const state = {
-    workspace_path: "C:/workspace",
-    draft_target: { workspacePath: "C:/workspace", sessionId: "root-session", ownerGeneration: "1" },
+  const state = desktopState({
     agent_activity_rows: [first],
-  } as DesktopWebState;
+  }, "root-session");
   const ui = createUiLocalState();
   reconcileAgentPaneState(ui, state);
   openAgentPane(ui, state, first.agent_path);
@@ -439,11 +411,9 @@ test("agent pane back actions request stable focus targets across each rerender"
 test("agent execution cache accepts only the selected generation and current owner", () => {
   const first = agentRow("/root/first", 1, "completed");
   const second = agentRow("/root/second", 2, "running");
-  const state = {
-    workspace_path: "C:/workspace",
-    draft_target: { workspacePath: "C:/workspace", sessionId: "root-session", ownerGeneration: "1" },
+  const state = desktopState({
     agent_activity_rows: [first, second],
-  } as DesktopWebState;
+  }, "root-session");
   const ui = createUiLocalState();
   reconcileAgentPaneState(ui, state);
 
@@ -477,11 +447,9 @@ test("agent execution cache accepts only the selected generation and current own
 
 test("a selected agent activity change during a read requires an immediate latest refresh", () => {
   const running = agentRow("/root/reviewer", 1, "running");
-  const state = {
-    workspace_path: "C:/workspace",
-    draft_target: { workspacePath: "C:/workspace", sessionId: "root-session", ownerGeneration: "1" },
+  const state = desktopState({
     agent_activity_rows: [running],
-  } as DesktopWebState;
+  }, "root-session");
   const ui = createUiLocalState();
   reconcileAgentPaneState(ui, state);
   openAgentPane(ui, state, running.agent_path);
@@ -508,11 +476,9 @@ test("a selected agent activity change during a read requires an immediate lates
 
 test("agent execution previous pages replace with one contiguous reprojected range", () => {
   const row = agentRow("/root/history", 1, "completed");
-  const state = {
-    workspace_path: "C:/workspace",
-    draft_target: { workspacePath: "C:/workspace", sessionId: "root-session", ownerGeneration: "1" },
+  const state = desktopState({
     agent_activity_rows: [row],
-  } as DesktopWebState;
+  }, "root-session");
   const ui = createUiLocalState();
   reconcileAgentPaneState(ui, state);
   openAgentPane(ui, state, row.agent_path);
@@ -575,11 +541,9 @@ test("agent execution previous pages replace with one contiguous reprojected ran
 
 test("agent execution rejects a non-contiguous previous page and preserves the loaded suffix", () => {
   const row = agentRow("/root/history", 1, "completed");
-  const state = {
-    workspace_path: "C:/workspace",
-    draft_target: { workspacePath: "C:/workspace", sessionId: "root-session", ownerGeneration: "1" },
+  const state = desktopState({
     agent_activity_rows: [row],
-  } as DesktopWebState;
+  }, "root-session");
   const ui = createUiLocalState();
   reconcileAgentPaneState(ui, state);
   openAgentPane(ui, state, row.agent_path);
@@ -624,7 +588,7 @@ test("agent execution rejects a non-contiguous previous page and preserves the l
 });
 
 test("permission confirmation identifies the requesting Sub Agent and stays compatible when absent", () => {
-  const state = {
+  const state = desktopState({
     confirmation_visible: true,
     confirmation_id: "request-42",
     confirmation_text: "",
@@ -639,7 +603,7 @@ test("permission confirmation identifies the requesting Sub Agent and stays comp
       agent_path: "/root/review",
       agent_task_name: "<Review Agent>",
     },
-  } as DesktopWebState;
+  });
   const rendered = renderConfirmation(state);
   assert.match(rendered, /要求元/);
   assert.match(rendered, /&lt;Review Agent&gt;/);
@@ -662,7 +626,7 @@ test("permission confirmation identifies the requesting Sub Agent and stays comp
 });
 
 test("permission rendering is declarative, request-owned, and gives each new request a safe focus target", () => {
-  const state = {
+  const state = desktopState({
     confirmation_visible: true,
     confirmation_id: "B",
     confirmation_text: "確認",
@@ -675,7 +639,7 @@ test("permission rendering is declarative, request-owned, and gives each new req
       outside_workspace: false,
       risks: [],
     },
-  } as DesktopWebState;
+  });
 
   const submitting = renderConfirmation(state, {
     phase: "submitting",
@@ -720,11 +684,11 @@ test("permission rendering is declarative, request-owned, and gives each new req
 });
 
 test("permission actions keep typed decisions distinct from canonical Stop", async () => {
-  const state = {
+  const state = desktopState({
     confirmation_visible: true,
     can_cancel_run: true,
     stop_target: turnStopTarget(),
-  } as DesktopWebState;
+  });
   const decisions: string[] = [];
   const stops: DesktopWebState[] = [];
   const context = {
@@ -782,11 +746,9 @@ test("ordinary Stop remains root-only while exact child interrupt carries lineag
   }
   let dispatched: { name: string; args?: Record<string, unknown> } | null = null;
   await actionById("interrupt-agent")?.run(
-    {
-      workspace_path: "C:/workspace",
-      draft_target: { workspacePath: "C:/workspace", sessionId: rootSessionId, ownerGeneration: "1" },
+    desktopState({
       agent_activity_rows: [row],
-    } as DesktopWebState,
+    }, rootSessionId),
     {
       mutate: async (name: string, args?: Record<string, unknown>) => {
         dispatched = { name, args };
@@ -810,11 +772,9 @@ test("ordinary Stop remains root-only while exact child interrupt carries lineag
 
   dispatched = null;
   await actionById("interrupt-agent")?.run(
-    {
-      workspace_path: "C:/workspace",
-      draft_target: { workspacePath: "C:/workspace", sessionId: rootSessionId, ownerGeneration: "1" },
+    desktopState({
       agent_activity_rows: [{ ...row, active_turn_id: null, interrupt_target: null }],
-    } as DesktopWebState,
+    }, rootSessionId),
     {
       mutate: async (name: string, args?: Record<string, unknown>) => {
         dispatched = { name, args };

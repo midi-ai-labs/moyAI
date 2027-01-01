@@ -136,11 +136,13 @@ function projectedDraftQuote(
   };
 }
 
+import { desktopState } from "./desktop_state_fixture.ts";
+
 function state(
   sideOverrides: Partial<SideChatProjection> = {},
   ownerSessionId = "session-a",
 ): DesktopViewState {
-  return {
+  return desktopState({
     workspace_path: "C:/workspace",
     draft_target: {
       workspacePath: "C:/workspace",
@@ -165,10 +167,6 @@ function state(
       configGeneration: "7",
     },
     overlay: "none",
-    startup: {
-      initial_setup_required: false,
-      action_overlay: "none",
-    },
     config_fields: sideChatConfigFields(),
     docling_readiness: {
       status: "idle",
@@ -177,33 +175,6 @@ function state(
       message: "Docling readiness has not been checked.",
     },
     side_chat: sideChat({ owner_session_id: ownerSessionId, ...sideOverrides }),
-    agent_activity_rows: [],
-    config_draft: {
-      dirty: false,
-      edit_enabled: true,
-      discard_enabled: false,
-      commit_enabled: false,
-      external_owner_mutation_open: true,
-      access_mode_mutation_enabled: true,
-    },
-    config_draft_capabilities: {
-      clean: {
-        dirty: false,
-        edit_enabled: true,
-        discard_enabled: false,
-        commit_enabled: false,
-        external_owner_mutation_open: true,
-        access_mode_mutation_enabled: true,
-      },
-      dirty: {
-        dirty: true,
-        edit_enabled: true,
-        discard_enabled: true,
-        commit_enabled: true,
-        external_owner_mutation_open: false,
-        access_mode_mutation_enabled: false,
-      },
-    },
     session_settings: {
       available: true,
       base_url: "http://127.0.0.1:1234/v1",
@@ -224,7 +195,7 @@ function state(
         runtimeOwnerToken: "runtime-1",
       },
     },
-  } as DesktopViewState;
+  }, ownerSessionId);
 }
 
 function useSidePane(overrides: {
@@ -403,6 +374,7 @@ test("Settings presents Main and Side LLM URL and native model selection consist
       {
         key: "model.base_url",
         value: "http://main.test/v1",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: true,
@@ -413,6 +385,7 @@ test("Settings presents Main and Side LLM URL and native model selection consist
       {
         key: "model.model",
         value: "qwen-main",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: true,
@@ -423,6 +396,7 @@ test("Settings presents Main and Side LLM URL and native model selection consist
       {
         key: "model.provider_profile",
         value: "openai_compatible",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "enum",
         required: true,
@@ -433,6 +407,7 @@ test("Settings presents Main and Side LLM URL and native model selection consist
       {
         key: "model.api_key_env",
         value: "",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: false,
@@ -443,6 +418,7 @@ test("Settings presents Main and Side LLM URL and native model selection consist
       {
         key: "model.system_prompt",
         value: "Main instructions",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: false,
@@ -494,6 +470,7 @@ test("Main Settings never offers model rows from a catalog owned by another URL"
       {
         key: "model.base_url",
         value: "http://current-main.test/v1",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: true,
@@ -504,6 +481,7 @@ test("Main Settings never offers model rows from a catalog owned by another URL"
       {
         key: "model.model",
         value: "current-model",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: true,
@@ -514,6 +492,7 @@ test("Main Settings never offers model rows from a catalog owned by another URL"
       {
         key: "model.provider_profile",
         value: "openai_compatible",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "enum",
         required: true,
@@ -524,6 +503,7 @@ test("Main Settings never offers model rows from a catalog owned by another URL"
       {
         key: "model.api_key_env",
         value: "",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: false,
@@ -1662,7 +1642,7 @@ test("Hub-origin Side Chat captures Direct only on an explicit targeted action a
 
 test("cached transcript Markdown follows visible text while quoted and edited actions stay current", () => {
   const markdownCache = new Map<string, string>();
-  const row = { row_kind: "assistant", stable_history_identity: "01J00000000000000000000002",
+  const row = { row_kind: "assistant" as const, stable_history_identity: "01J00000000000000000000002",
     step: "1", title: "Assistant", body: "**answer**", file_changes: [] };
   const options = { markdownCache, sideChatQuoteOwnerSessionId: "session-a" };
   assert.equal(renderTranscriptRows([row], options), renderTranscriptRows([row], { ...options, markdownCache: undefined }));
@@ -1957,7 +1937,7 @@ test("quote action appends to only the Side draft, never auto-sends, and manual 
     sideChatQuoteOwnerSessionId: "session-b",
   });
   assert.equal(sideChatDraftForState(ui, current)?.text, "");
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
   await action.run(current, context, {
     index: -1,
     value: "",
@@ -2274,7 +2254,7 @@ test("side Send waits for queued autosaves and submits the settled draft revisio
   assert.ok(draft);
   draft.text = "first edit";
   draft.revision = 1;
-  let releaseFirstSave: (() => void) | null = null;
+  let releaseFirstSave!: () => void;
   const firstSaveGate = new Promise<void>((resolve) => { releaseFirstSave = resolve; });
   let durableRevision = 7;
   const calls: Array<{ name: string; args?: Record<string, unknown> }> = [];
@@ -2317,7 +2297,6 @@ test("side Send waits for queued autosaves and submits the settled draft revisio
   await Promise.resolve();
   assert.deepEqual(calls.map((call) => call.name), ["save_side_chat_draft"]);
 
-  assert.ok(releaseFirstSave);
   releaseFirstSave();
   await Promise.all([firstSave, queuedSave, sending]);
 

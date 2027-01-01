@@ -3,15 +3,16 @@ import test from "node:test";
 import { acceptNextPrompt, advanceNextPrompt, nextPromptText, takeNextPromptRequest } from "../src/next_prompt.ts";
 import { renderComposer } from "../src/render.ts";
 import { DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION } from "../src/render_projection.ts";
-import type { DesktopWebState } from "../src/types.ts";
+import type { DesktopViewState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
-function state(patch: Partial<DesktopWebState> & { sessionId?: string | null } = {}): DesktopWebState {
+function state(patch: Partial<DesktopViewState> & { sessionId?: string | null } = {}): DesktopViewState {
   const { sessionId = "s1", ...rest } = patch;
-  return {
-    project_rows: [], selected_project_index: -1, busy: false, run_status_key: "completed",
+  return desktopState({
+    workspace_path: "C:/w", project_rows: [], selected_project_index: -1, busy: false, run_status_key: "completed",
     composer_commit_generation: "1", composer_submit_mode: "new_request", next_prompt_enabled: true, draft_prompt: "",
     draft_target: { workspacePath: "C:/w", sessionId, ownerGeneration: "1" }, ...rest,
-  } as unknown as DesktopWebState;
+  }, sessionId ?? undefined);
 }
 
 test("a completed turn asks once and shows the reply only in that untouched chat", () => {
@@ -64,8 +65,8 @@ test("Tab fills only an empty main box that shows a suggestion", () => {
 
 test("the suggestion is escaped, stays out of the draft and explains Tab", () => {
   const html = renderComposer(state({
-    image_input: "", attached_images: [], workspace_path: "C:/w", access_mode: "auto_review", model_label: "m", token_meter_label: "", run_target: {},
-  } as unknown as Partial<DesktopWebState>), {
+    model_label: "m", access_label: "auto_review",
+  }), {
     ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION, nextPrompt: '"><b>x</b>',
   });
   assert.doesNotMatch(html, /<b>x/);

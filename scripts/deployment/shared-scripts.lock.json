@@ -3,7 +3,7 @@
   "canonical": "moyAI/scripts/deployment",
   "files": {
     "component-install.ps1": "bd11f920e4a605f99800bad8c960a855a1a012798bdd7276488318c1afcfc306",
-    "sandbox-service.ps1": "aa0122230bad3ce76f99a3206e0cfcddc919861489a2c5c8957168583bacae5d",
+    "sandbox-service.ps1": "ef7af8af5615d2c45df10cb99c07cde0e0aca46fda09834300f31239030a19c6",
     "Setup-Component.ps1": "f76e355c8fa50197f832438a21d41bba84bb49e0e9769809c20ed3b88acb6127"
   }
 }

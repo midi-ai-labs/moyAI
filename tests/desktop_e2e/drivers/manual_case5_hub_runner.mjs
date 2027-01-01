@@ -11,7 +11,7 @@ import { acquireInteractiveShell } from '../scenarios/shell_baseline.mjs';
 import { startHubBrowserResource } from './hub_browser_resource.mjs';
 import { prepareOnboardingHubModels, onboardingHubModelsAccepted, takeOnboardingUpstreamApiKey } from '../scenarios/onboarding_winab.mjs';
 import { enrollDesktopFromHubBrowser, requestHubEnrollmentExit, trustedClick, trustedFocus, wait, byId, action } from '../scenarios/hub_browser_enrollment.mjs';
-import { ManualLiveSession, normalizeManualLiveProviderBaseUrl, manualLiveClick, manualLivePermissionRequest, manualLivePermissionLocator, manualLiveGeneratedFiles, manualLiveExportTranscript, manualLiveHistory } from './manual_live_session.mjs';
+import { ManualLiveSession, manualCompletedOwnerMatches, prepareManualModes, normalizeManualLiveProviderBaseUrl, manualLiveClick, manualLivePermissionRequest, manualLivePermissionLocator, manualLiveGeneratedFiles, manualLiveExportTranscript, manualLiveHistory } from './manual_live_session.mjs';
 import { observeProviderTurnSurface, providerRenderedTerminalFailures } from '../scenarios/provider_restart.mjs';
 import { captureScenarioScreenshot } from '../scenarios/observations.mjs';
 import { assertTrustedTextInsertion, assertTrustedProbeSequence } from './webview_input.mjs';
@@ -20,7 +20,6 @@ import { operatorRequestFingerprint, waitForOperatorReview } from './operator_re
 import { inventoryCase52CleanSeed } from '../core/clean_seed.mjs';
 import { MANUAL_CASE5_COPY_RULE } from '../scenarios/manual_case5.mjs';
 import { freshExecutionId } from '../run_scenario.mjs';
-import { canonicalUlid } from '../core/canonical_identity.mjs';
 
 export function normalizeManualCase5HubArguments(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -78,11 +77,9 @@ export function manualCase5HubTerminalReady(s) {
   return p.hub?.status === 'connected' && p.hub.main_mode === 'hub' && p.hub.main_confirmation === 'confirmed'
     && p.busy === false && p.post_run_refresh_pending === false && p.background_mutation_pending === false
     && p.pending_async_operations?.length === 0 && p.task_activity_state === 'idle' && p.agent_tree_active === false
-    && p.run_status_key === 'completed' && p.run_target?.expectedState?.kind === 'idle'
-    && p.run_target.sessionId === p.draft_target?.sessionId && p.composer_submit_mode === 'new_request'
+    && p.run_status_key === 'completed' && manualCompletedOwnerMatches(p) && p.composer_submit_mode === 'new_request'
     && p.can_submit === true && !p.confirmation_visible && s.visible_fatal_count === 0 && s.visible_recoverable_error_count === 0
     && p.navigation_loading === false && p.hub.active_main === null && p.hub.active_side_chat === null && p.hub.active_approve === null
-    && canonicalUlid(p.run_target?.sessionId) && canonicalUlid(p.run_target?.expectedState?.latestTurnId)
     && providerRenderedTerminalFailures(s).length === 0;
 }
 
@@ -161,6 +158,9 @@ export async function runManualCase5HubRunner(value) {
       await captureScenarioScreenshot({ cdp: driver, sink, name: 'case5-hub-selections', owner });
       await record('case5-hub-confirmed', hub);
       await trustedClick(live.input, driver, action('close-overlay', '.settings-modal'), sink);
+      await wait('Settings closes before configuring the conversation', () => observeProviderTurnSurface(driver),
+        s => s.projection?.overlay === 'none' && s.visible_dialog_count === 0 && s.visible_modal_backdrop_count === 0);
+      const checkModes = await prepareManualModes({ driver, input: live.input, sink, options, owner, stem: 'case5-hub' });
       const prompt = manualCase5Input(await readFile(new URL('../../manual_ST/case5/spec.md', import.meta.url), 'utf8')).prompt;
       const promptTarget = { selector: 'section.composer textarea#prompt', identity: { tag: 'TEXTAREA', id: 'prompt' } };
       await manualLiveClick(live.input, promptTarget, sink, 'focus-prompt', { owner, stem: 'case5' });
@@ -172,6 +172,7 @@ export async function runManualCase5HubRunner(value) {
       live.commands = null;
       sendProbe = new DesktopCommandProbe(driver, { probeId: 'case5-submit', commands: ['submit_prompt', 'answer_permission', 'cancel_run'] });
       await sendProbe.install();
+      await checkModes();
       live.observationBudget.beginOnce();
       await manualLiveClick(live.input, { selector: 'section.composer button[data-action="send"]', identity: { tag: 'BUTTON', action: 'send' } }, sink, 'send-canonical-prompt', { owner, stem: 'case5' });
       await record('case5-prompt-sent', { prompt, typing, commands: await sendProbe.snapshot(), deadline: null });

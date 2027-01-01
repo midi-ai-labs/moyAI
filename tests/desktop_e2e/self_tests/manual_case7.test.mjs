@@ -44,7 +44,7 @@ test("Case7 requires explicit physical-source and credential-free Docling option
   assert.match(config, /provider_profile = "openai_compatible"/);
   assert.match(config, /api_key_env = "TASK_LLM_KEY"/);
   assert.match(config, /context_window = 131072/);
-  assert.match(config, /access_mode = "default"/);
+  assert.match(config, /access_mode = "auto_review"/);
   assert.doesNotMatch(config, /temperature|top_p|reasoning|api_key\s*=|extra_body/);
   for (const override of [{ fixture_source: "relative" }, { docling_base_url: undefined }, { docling_base_url: "file:///tmp/socket" },
     { docling_base_url: "http://user:password@host" }, { docling_base_url: "http://host?key=hidden" }, { docling_base_url: "http://host#fragment" }, { api_key: "hidden" }]) assert.throws(() => normalizeManualCase7Options({ ...RAW, ...override }));

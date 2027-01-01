@@ -17,6 +17,13 @@ function projection(overrides: Partial<HubProjection> = {}): HubProjection {
   };
 }
 
+function connected(overrides: Partial<HubProjection> = {}) {
+  return projection({ status: "connected", hub_id: "hub-a", connection_generation: "3",
+    catalog: { hub_id: "hub-a", software_version: "1", revision: "3", changes: [],
+      models: [{ id: "model-a", label: "Model A", capabilities: ["tools"] }] },
+    ...overrides });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -30,39 +37,33 @@ async function withContext(
 ): Promise<void> {
   const fixture = fixtureContext();
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke } } });
-  Object.defineProperty(globalThis, "document", { configurable: true, value: {
-    querySelector: (selector: string) => selector === "#hub-token" ? fixture.token : null,
-  } });
   try { await run(fixture); }
   finally {
     if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
     else delete (globalThis as Record<string, unknown>).window;
-    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
-    else delete (globalThis as Record<string, unknown>).document;
   }
 }
 
 function fixtureContext() {
   const local = createHubUiState();
   acceptHubProjection(local, projection());
-  const token = { value: "first-token" };
-  const view = { overlay: "hub" };
+  const view = { overlay: "config" };
   let renders = 0;
   const context = {
     uiState: { hub: local }, getViewState: () => view,
     rerender: () => { renders += 1; },
   } as unknown as ActionContext;
-  return { context, local, token, view, renderCount: () => renders };
+  return { context, local, view, renderCount: () => renders };
 }
 
-test("route mode save sends the exact channel and revision without optimistic fallback or discarding reviews", async () => {
+test("the retained route command sends the exact channel and revision without optimistic fallback or discarding reviews", async () => {
   const saved = deferred<HubProjection>();
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   await withContext(async (name, args) => { calls.push({ name, args }); return saved.promise; }, async ({ context, local }) => {
-    acceptHubProjection(local, projection({ main_mode: "hub", settings_revision: "5", connection_generation: "7" }));
-    editHubField(local, "side_chat:affinity", "8", false);
+    acceptHubProjection(local, connected({ main_mode: "hub", settings_revision: "5", connection_generation: "7" }));
+    editHubField(local, "side_chat:choice", "model-a", false);
+    assert.equal(local.drafts.side_chat.dirty, true);
     const sideDraft = structuredClone(local.drafts.side_chat);
     const request = setHubRouteMode(context, "main", "direct");
     assert.equal(local.projection!.main_mode, "hub");
@@ -70,10 +71,14 @@ test("route mode save sends the exact channel and revision without optimistic fa
     assert.deepEqual(calls, [{ name: "hub_set_route_mode", args: {
       context: "main", mode: "direct", expectedSettingsRevision: "5", expectedConnectionGeneration: "7",
     } }]);
-    saved.resolve(projection({ main_mode: "direct", settings_revision: "6", connection_generation: "7" }));
+    saved.resolve(connected({ main_mode: "direct", settings_revision: "6", connection_generation: "7" }));
     await request;
     assert.equal(local.projection!.main_mode, "direct");
-    assert.deepEqual(local.drafts.side_chat, sideDraft);
+    assert.equal(sideDraft.target?.expectedSettingsRevision, "5");
+    assert.deepEqual(local.drafts.side_chat, {
+      ...sideDraft, target: { ...sideDraft.target, expectedSettingsRevision: "6" },
+    });
+    assert.equal(hubCanSave(local, "side_chat"), true);
   });
 });
 
@@ -145,10 +150,10 @@ test("both edited contexts can be saved in either order without a catalog reques
       return structuredClone(remote);
     }, async ({ context, local }) => {
       acceptHubProjection(local, remote);
-      for (const channel of order) editHubField(local, `${channel}:model:model-a`, "", true);
-      editHubField(local, `${order[1]}:affinity`, "9", false);
+      for (const channel of order) editHubField(local, `${channel}:choice`, "model-a", false);
+      const other = structuredClone(local.drafts[order[1]].selection);
       await saveHubReview(context, order[0]);
-      assert.equal(local.drafts[order[1]].affinityText, "9");
+      assert.deepEqual(local.drafts[order[1]].selection, other);
       assert.equal(hubCanSave(local, order[0]), false);
       assert.equal(hubCanSave(local, order[1]), true);
       await saveHubReview(context, order[1]);
@@ -163,7 +168,7 @@ test("both edited contexts can be saved in either order without a catalog reques
   }
 });
 
-test("acknowledged route mode save keeps a separately edited review ready without network refresh", async () => {
+test("a retained route mode acknowledgement keeps a separately edited review ready without network refresh", async () => {
   let remote = projection({ status: "connected", settings_revision: "4", connection_generation: "2", hub_id: "hub-a", main_mode: "hub",
     catalog: { hub_id: "hub-a", software_version: "0.1.0", revision: "7", changes: [], models: [{ id: "model-a", label: "Model A", capabilities: [] }] } });
   await withContext(async (name) => {
@@ -171,7 +176,7 @@ test("acknowledged route mode save keeps a separately edited review ready withou
     return { ...remote, main_mode: "direct", settings_revision: "5" };
   }, async ({ context, local }) => {
     acceptHubProjection(local, remote);
-    editHubField(local, "side_chat:model:model-a", "", true);
+    editHubField(local, "side_chat:choice", "model-a", false);
     await setHubRouteMode(context, "main", "direct");
     assert.equal(hubCanSave(local, "side_chat"), true);
     assert.deepEqual(local.drafts.side_chat.selection.allowed_model_ids, ["model-a"]);
@@ -227,9 +232,9 @@ test("failed review save retains both drafts and does not treat recovery as a lo
     return { ...before, settings_revision: "5" };
   }, async ({ context, local }) => {
     acceptHubProjection(local, before);
-    editHubField(local, "main:model:model-a", "", true);
-    editHubField(local, "side_chat:model:model-a", "", true);
-    editHubField(local, "approve:model:model-a", "", true);
+    editHubField(local, "main:choice", "model-a", false);
+    editHubField(local, "side_chat:choice", "model-a", false);
+    editHubField(local, "approve:choice", "model-a", false);
     const drafts = structuredClone(local.drafts);
     await saveHubReview(context, "main");
     assert.deepEqual(local.drafts, drafts);
@@ -238,7 +243,7 @@ test("failed review save retains both drafts and does not treat recovery as a lo
   });
 });
 
-test("route activation is not sent before review or while the backend closes its admission", async () => {
+test("the retained route activation command is not sent before review or while the backend closes its admission", async () => {
   const calls: string[] = [];
   await withContext(async (name) => { calls.push(name); return projection(); }, async ({ context, local }) => {
     await setHubRouteMode(context, "main", "hub");
@@ -284,7 +289,7 @@ test("Main, Sub and Approve selections save in every order with exact independen
   }
 });
 
-test("Approve route mode sends its own target and an active review blocks its selection", async () => {
+test("the retained Approve route command sends its own target and an active review blocks its selection", async () => {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   await withContext(async (name, args) => { calls.push({ name, args }); return projection({ settings_revision: "6", connection_generation: "7" }); }, async ({ context, local }) => {
     acceptHubProjection(local, projection({ approve_mode: "hub", settings_revision: "5", connection_generation: "7" }));
@@ -303,7 +308,17 @@ test("Approve route mode sends its own target and an active review blocks its se
   });
 });
 
-test("failed Hub connect retains pending until the fresh owner arrives and permits immediate corrected-token retry", async () => {
+// Retained IPC compatibility only. The current settings screen has no token input.
+test("retained hub_connect command locks retries until recovery and clears the token after success", async t => {
+  const token = { value: "first-token" };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "document", original);
+    else delete (globalThis as Record<string, unknown>).document;
+  });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    querySelector: (selector: string) => selector === "#hub-token" ? token : null,
+  } });
   const recovery = deferred<HubProjection>();
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   await withContext(async (name, args) => {
@@ -312,7 +327,7 @@ test("failed Hub connect retains pending until the fresh owner arrives and permi
     if (args.token === "first-token") throw "unauthorized";
     assert.equal(args.expectedConnectionGeneration, "1");
     return projection({ connection_generation: "2", status: "connected" });
-  }, async ({ context, local, token }) => {
+  }, async ({ context, local }) => {
     editHubField(local, "endpoint", "127.0.0.1:9500", false);
     editHubField(local, "label", "編集中の端末名", false);
     const failed = connectHub(context);
@@ -341,19 +356,15 @@ test("failed refresh reacquires connection state without rebasing a dirty review
   await withContext(async (name) => {
     if (name === "hub_refresh") throw "unavailable";
     return projection({ settings_revision: "9", connection_generation: "5", status: "stale" });
-  }, async ({ context, local, token }) => {
-    acceptHubProjection(local, projection({
-      connection_generation: "4", settings_revision: "8", status: "connected", hub_id: "hub-a",
-      catalog: { hub_id: "hub-a", software_version: "0.1.0", revision: "3", models: [], changes: [] },
-    }));
-    editHubField(local, "main:affinity", "7", false);
+  }, async ({ context, local }) => {
+    acceptHubProjection(local, connected({ connection_generation: "4", settings_revision: "8" }));
+    editHubField(local, "main:choice", "model-a", false);
     const originalTarget = structuredClone(local.drafts.main.target);
     await refreshHub(context);
     assert.equal(local.projection?.connection_generation, "5");
-    assert.equal(local.drafts.main.affinityText, "7");
+    assert.equal(local.drafts.main.selection.preferred_model_id, "model-a");
     assert.equal(local.drafts.main.dirty, true);
     assert.deepEqual(local.drafts.main.target, originalTarget);
-    assert.equal(token.value, "first-token");
     assert.match(local.error, /接続できません/);
   });
 });
@@ -361,18 +372,16 @@ test("failed refresh reacquires connection state without rebasing a dirty review
 test("a delayed failure-recovery projection cannot overwrite a newer request or its draft", async () => {
   const recovery = deferred<HubProjection>();
   await withContext(async (name) => {
-    if (name === "hub_connect") throw "unauthorized";
+    if (name === "hub_refresh") throw "unauthorized";
     return recovery.promise;
-  }, async ({ context, local, token }) => {
-    const failed = connectHub(context);
+  }, async ({ context, local }) => {
+    acceptHubProjection(local, connected());
+    editHubField(local, "main:choice", "model-a", false);
+    const failed = refreshHub(context);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(local.pending, "connect");
+    assert.equal(local.pending, "refresh");
     local.requestSerial += 1;
     local.pending = "refresh";
-    local.endpoint = "127.0.0.1:9600";
-    local.connectionTouched = true;
-    local.drafts.main.affinityText = "11";
-    local.drafts.main.dirty = true;
     local.error = "newer request status";
     const accepted = projection({ connection_generation: "4", status: "connected" });
     acceptHubProjection(local, accepted);
@@ -380,10 +389,9 @@ test("a delayed failure-recovery projection cannot overwrite a newer request or 
     await failed;
     assert.equal(local.projection, accepted);
     assert.equal(local.pending, "refresh");
-    assert.equal(local.endpoint, "127.0.0.1:9600");
-    assert.equal(local.drafts.main.affinityText, "11");
+    assert.equal(local.drafts.main.dirty, true);
+    assert.equal(local.drafts.main.selection.preferred_model_id, "model-a");
     assert.equal(local.error, "newer request status");
-    assert.equal(token.value, "first-token");
   });
 });
 
@@ -391,14 +399,14 @@ test("failed recovery retains the original connection error and input without re
   const calls: string[] = [];
   await withContext(async (name) => {
     calls.push(name);
-    throw name === "hub_connect" ? "unauthorized" : "settings_unavailable";
-  }, async ({ context, local, token }) => {
-    editHubField(local, "endpoint", "127.0.0.1:9500", false);
-    await connectHub(context);
-    assert.deepEqual(calls, ["hub_connect", "hub_projection"]);
+    throw name === "hub_refresh" ? "unauthorized" : "settings_unavailable";
+  }, async ({ context, local }) => {
+    acceptHubProjection(local, connected());
+    editHubField(local, "approve:choice", "model-a", false);
+    await refreshHub(context);
+    assert.deepEqual(calls, ["hub_refresh", "hub_projection"]);
     assert.match(local.error, /参加許可/);
-    assert.equal(local.endpoint, "127.0.0.1:9500");
-    assert.equal(token.value, "first-token");
+    assert.equal(local.drafts.approve.selection.preferred_model_id, "model-a");
     assert.equal(local.pending, null);
   });
 });
@@ -435,10 +443,12 @@ test("successful device import retires a failed Hub refresh without another Hub 
 test("recovery respects the active overlay and a failed projection load does not recurse", async () => {
   const recovery = deferred<HubProjection>();
   await withContext(async (name) => {
-    if (name === "hub_connect") throw "unauthorized";
+    if (name === "hub_refresh") throw "unauthorized";
     return recovery.promise;
   }, async ({ context, local, view }) => {
-    const failed = connectHub(context);
+    acceptHubProjection(local, connected());
+    editHubField(local, "main:choice", "model-a", false);
+    const failed = refreshHub(context);
     await new Promise((resolve) => setImmediate(resolve));
     view.overlay = "none";
     const previous = local.projection;

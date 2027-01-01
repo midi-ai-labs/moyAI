@@ -247,6 +247,57 @@ export function expectedPreviousTurnPageCommand(projection) {
   };
 }
 
+// A view left at the end also passes if every render incorrectly jumps to the end.
+async function readHistoryViewport(cdp) {
+  return cdp.evaluate(`(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const thread = document.querySelector("#thread");
+    const frame = thread.getBoundingClientRect();
+    const bottom = Math.min(frame.bottom, document.querySelector("section.composer").getBoundingClientRect().top);
+    const answers = Array.from(thread.querySelectorAll("article.message.assistant[data-history-anchor]"), row => {
+      const text = row.querySelector(".markdown-body");
+      const rect = text.getBoundingClientRect();
+      return { id: row.dataset.historyAnchor, text: text.textContent.trim(), top: rect.top - frame.top,
+        visible: rect.height > 0 && rect.top >= frame.top && rect.bottom <= bottom };
+    });
+    return { answers, scroll: thread.scrollTop, remaining: thread.scrollHeight - thread.scrollTop - thread.clientHeight,
+      next: !!thread.querySelector('[data-action="load-next-turn-page"]') };
+  })()`);
+}
+
+async function moveInHistory(input, cdp, deltaY) {
+  const start = (await input.snapshotProbe()).sequence;
+  const event = await input.scrollContainer({ selector: "#thread", identity: { tag: "SECTION", id: "thread" } },
+    { containerSelector: "#thread", deltaY });
+  const probe = await input.waitForTrustedProbeSequence({ afterSequence: start, expected: [{
+    type: "wheel", identity: event.before.observation.container.identity, deltaX: 0, deltaY, deltaMode: 0,
+  }] });
+  let previous;
+  try {
+    const settled = await waitForObservation({
+      label: "history wheel settlement", timeoutMs: 4000, pollMs: 50, retrySampleErrors: false,
+      sample: () => readHistoryViewport(cdp),
+      accept: view => {
+        const stable = view.scroll === previous;
+        previous = view.scroll;
+        return stable && (deltaY > 0 ? view.remaining <= 1 : view.scroll > 0 && view.remaining > 100);
+      },
+    });
+    return { view: settled.value, probe };
+  } catch (error) {
+    if (error.code !== "observation-timeout") throw error;
+    throw productFailure("history-scroll-stalled", "the conversation did not scroll after a trusted wheel event", error.evidence);
+  }
+}
+
+export function historyReadingPositionMatches(anchor, view) {
+  if (!anchor?.id || !anchor.text || !anchor.visible || !Number.isFinite(anchor.top)
+    || view?.next !== false || !(view.remaining > 100) || !Array.isArray(view.answers)) return false;
+  const rows = view.answers.filter(row => row.id === anchor.id);
+  return rows.length === 1 && rows[0].visible && rows[0].text === anchor.text
+    && Math.abs(rows[0].top - anchor.top) <= 1;
+}
+
 async function desktopProjection(cdp) {
   return cdp.evaluate(`(async () => {
     const invoke = window.__TAURI_INTERNALS__?.invoke;
@@ -619,6 +670,11 @@ export function createHistoryRestartPrependScenario() {
       try {
         await input.installProbe();
         await commands.install();
+        const reading = await moveInHistory(input, restarted.driver, -650);
+        const anchor = reading.view.answers.find(row => row.visible);
+        if (!historyReadingPositionMatches(anchor, reading.view)) {
+          throw productFailure("history-reading-anchor-missing", "no unique visible answer in earlier history", reading.view);
+        }
         const showPalette = await trustedClick(input, SHOW_COMMAND_PALETTE);
         await waitForObservation({
           label: "history command palette open",
@@ -672,7 +728,10 @@ export function createHistoryRestartPrependScenario() {
               after: afterConversation,
             }),
           ];
+          const viewport = await readHistoryViewport(restarted.driver);
+          if (!historyReadingPositionMatches(anchor, viewport)) failures.push("history-reading-position-drift");
           const evidence = {
+            anchor, viewport,
             page: pages.length + 1,
             before,
             after,
@@ -690,7 +749,7 @@ export function createHistoryRestartPrependScenario() {
           if (failures.length > 0) {
             throw productFailure(
               "history-prepend-transition-drift",
-              "the previous-page transition did not prepend the exact canonical range",
+              "loading earlier history changed the expected range or reading position",
               evidence,
             );
           }
@@ -720,6 +779,16 @@ export function createHistoryRestartPrependScenario() {
           );
         }
         const close = await closePalette(input, restarted.driver);
+        const combined = await readHistoryViewport(restarted.driver);
+        const texts = historyRestartFixtureTurns().slice(0, acceptedBeforeRestart.length).map(turn => turn.responseText);
+        if (!historyReadingPositionMatches(anchor, combined) || combined.answers.length !== texts.length
+          || !combined.answers.every((answer, i) => answer.text === texts[i])) {
+          throw productFailure("history-view-drift", "closing the palette moved the reader or lost answers", { anchor, combined });
+        }
+        const latest = await moveInHistory(input, restarted.driver, 1000);
+        if (latest.view.next || !latest.view.answers.at(-1)?.visible || latest.view.answers.at(-1).text !== texts.at(-1)) {
+          throw productFailure("history-latest-hidden", "scrolling to the end did not show the last answer", latest.view);
+        }
         const finalScreenshot = await captureScenarioScreenshot({
           cdp: restarted.driver,
           sink,
@@ -730,6 +799,7 @@ export function createHistoryRestartPrependScenario() {
         await sink.record("history-restart-prepend-completed", {
           restart: restarted.restart,
           owner,
+          reading, combined, latest,
           show_palette: showPalette,
           filter,
           pages,

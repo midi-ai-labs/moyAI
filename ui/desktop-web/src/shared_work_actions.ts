@@ -61,7 +61,10 @@ export async function sharedWorkAction(context: ActionContext, kind: string, val
   if (kind === "detail" || kind === "cancel") request.job_id = value;
   if (kind === "stop_service") request.service_id = value;
   if (kind === "stop_conversation") request.conversation_id = value;
-  if (kind === "history_next") request.conversation_id = projection.conversation_history?.conversation_id;
+  if (kind === "history_next") {
+    request.kind = "conversation_history_next";
+    request.conversation_id = projection.conversation_history?.conversation_id;
+  }
   if (kind === "submit") {
     Object.assign(request, { title: "", prompt: local.prompt, start_before_ms: null });
   }

@@ -7,6 +7,7 @@ import { InteractionLifecycle } from "../src/interaction_lifecycle.ts";
 import { overlayPrimaryFocusRequired } from "../src/modal_state.ts";
 import { restoreScrollPosition } from "../src/scroll_state.ts";
 import {
+  followSettingsScroll,
   sameSettingsSurface,
   settingsActionFocusCandidates,
   settingsActionFocusCandidateSelectors,
@@ -20,12 +21,14 @@ import {
   restoreSettingsActionViewport,
 } from "../src/settings_surface.ts";
 import type { DesktopViewState, DesktopWebState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { createUiLocalState } from "../src/ui_state.ts";
 import { beginConfigMutation, finishConfigMutation } from "../src/config_mutation.ts";
 import { activeConfigDraftProjection } from "../src/view_state.ts";
 
 function settingsState(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
-  return {
+  return desktopState({
+    workspace_path: "C:/workspace-a",
     overlay: "config",
     confirmation_visible: false,
     config_target: {
@@ -39,28 +42,10 @@ function settingsState(overrides: Partial<DesktopViewState> = {}): DesktopViewSt
       ownerGeneration: "1",
     },
     side_chat: {
-      configured: false,
-      deleting: false,
-      chat_id: null,
+      ...desktopState().side_chat,
       owner_session_id: "session-a",
-      model: "",
-      system_prompt: "",
       base_url: "http://127.0.0.1:1234/v1",
-      status: "idle",
-      phase: "",
-      last_error: "",
-      generation: "0",
-      draft_text: "",
-      draft_quote: null,
-      draft_revision: "0",
-      context_scope: "owner_session",
-      context_as_of_append_position: null,
-      context_truncated: false,
-      messages: [],
-      can_send: false,
-      can_cancel: false,
     },
-    startup: { initial_setup_required: false },
     config_draft: {
       dirty: false,
       edit_enabled: true,
@@ -72,6 +57,7 @@ function settingsState(overrides: Partial<DesktopViewState> = {}): DesktopViewSt
     config_fields: [{
       key: "model.model",
       value: "draft-a",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
@@ -80,7 +66,7 @@ function settingsState(overrides: Partial<DesktopViewState> = {}): DesktopViewSt
       options: [],
     }],
     ...overrides,
-  } as DesktopViewState;
+  }, "session-a");
 }
 
 test("a slow new-session command keeps File, Command Palette, and Shortcuts focus unclaimed", () => {
@@ -115,19 +101,33 @@ test("Settings category navigation survives a deferred dirty-field render with f
     scrollLeft = 0;
     scrollTop = 0;
     sectionTop = 600;
+    clientHeight = 400;
+    scrollHeight = 1400;
+    href = "#settings-side-chat";
+    attributes = new Map<string, string>();
+    setAttribute(name: string, value: string): void { this.attributes.set(name, value); }
+    removeAttribute(name: string): void { this.attributes.delete(name); }
+    getBoundingClientRect(): { top: number } {
+      return { top: this.name === "content" ? 0 : this.sectionTop - (this.parent?.scrollTop ?? 0) };
+    }
     pendingScrollTop: number | null = null;
+    isConnected = true;
+    hasBox = true;
+    getClientRects(): object[] { return this.hasBox ? [{}] : []; }
 
     constructor(name: string) {
       this.name = name;
       this.ownerDocument = fakeDocument;
     }
 
-    closest<T>(selector: string): T | null {
-      if (selector === ".settings-modal") return (this.name === "modal" ? this : this.parent?.closest(selector)) as T | null;
-      if (selector === ".settings-nav") return (this.name === "nav" ? this : this.parent?.closest(selector)) as T | null;
-      if (selector.includes("details:not([open])")) return null;
-      if (selector === ".settings-nav a[href^='#']") return (this.name === "anchor" ? this : this.parent?.closest(selector)) as T | null;
-      return null;
+    closest(selector: string): FakeElement | null {
+      if (selector === ".settings-modal" && this.name === "modal") return this;
+      if (selector === ".settings-nav" && this.name === "nav") return this;
+      if (selector === ".settings-nav a[href^='#']" && this.name === "anchor") return this;
+      if (selector.includes("details:not([open])") && this.parent?.name === "closed-details" && this.name !== "summary") {
+        return this;
+      }
+      return this.parent?.closest(selector) ?? null;
     }
 
     contains(target: unknown): boolean {
@@ -138,6 +138,7 @@ test("Settings category navigation survives a deferred dirty-field render with f
     }
 
     matches(selector: string): boolean {
+      if (selector === ":disabled") return this.disabled;
       return selector === ".settings-section, .settings-subsection"
         && (this.name === "section" || this.name === "subsection");
     }
@@ -151,7 +152,7 @@ test("Settings category navigation survives a deferred dirty-field render with f
     }
 
     getAttribute(name: string): string | null {
-      return name === "href" && this.name === "anchor" ? "#settings-side-chat" : null;
+      return name === "href" && this.name === "anchor" ? this.href : this.attributes.get(name) ?? null;
     }
 
     scrollIntoView(options: ScrollIntoViewOptions): void {
@@ -209,6 +210,15 @@ test("Settings category navigation survives a deferred dirty-field render with f
   editor.selectionEnd = 11;
   modal.selectors.set(".settings-content", [content]);
   section.selectors.set(".settings-control, .desktop-preference-control", [editor]);
+  const first = new FakeElement("anchor");
+  first.href = "#settings-provider";
+  first.parent = nav;
+  const provider = new FakeElement("section");
+  provider.sectionTop = 0;
+  provider.parent = content;
+  modal.selectors.set(".settings-nav", [nav]);
+  nav.selectors.set("a[href^='#']", [first, anchor]);
+  fakeDocument.elements.set("settings-provider", provider);
   fakeDocument.elements.set("settings-side-chat", section);
 
   const previousElement = Object.getOwnPropertyDescriptor(globalThis, "Element");
@@ -271,10 +281,49 @@ test("Settings category navigation survives a deferred dirty-field render with f
       preventDefault: () => {},
     } as unknown as MouseEvent, settingsState()), true);
     assert.equal(fakeDocument.activeElement, subsectionEditor);
+    const selected = () => [first, anchor].filter(link => link.getAttribute("aria-current") === "true").map(link => link.href);
+    const scroll = (top: number) => {
+      content.scrollTop = top;
+      followSettingsScroll(content as unknown as HTMLElement);
+    };
+    assert.deepEqual(selected(), ["#settings-side-chat"]);
+    // No scroll event fires for a repeated click at the same position. A
+    // wheel that moves away before the first event is delivered must also win.
+    scroll(0);
+    assert.deepEqual(selected(), ["#settings-provider"]);
+    scroll(content.scrollHeight - content.clientHeight);
+    assert.deepEqual(selected(), ["#settings-side-chat"]);
+    assert.equal(fakeDocument.activeElement, subsectionEditor);
     assert.deepEqual(section.scrollOptions, { behavior: "instant", block: "start", inline: "nearest" });
     assert.deepEqual(editor.focusOptions, { preventScroll: true });
     assert.equal(editor.value, "http://side.example/v1");
     assert.deepEqual([editor.selectionStart, editor.selectionEnd], [7, 11]);
+    // A collapsed disclosure still has one keyboard target: its summary.
+    const closed = new FakeElement("closed-details");
+    closed.parent = subsection;
+    const summary = new FakeElement("summary");
+    summary.parent = closed;
+    subsectionEditor.parent = closed;
+    // WebView2 returned a layout box for the editor while its details was closed.
+    assert.ok(subsectionEditor.hasBox);
+    subsection.selectors.set("summary", [summary]);
+    const navigate = () => handleSettingsNavigationClick({
+      target: anchor,
+      preventDefault: () => {},
+    } as unknown as MouseEvent, settingsState());
+    assert.ok(navigate());
+    assert.equal(fakeDocument.activeElement?.name, "summary");
+    summary.hasBox = false;
+    assert.ok(navigate());
+    assert.equal(fakeDocument.activeElement?.name, "anchor");
+    summary.hasBox = true;
+    subsectionEditor.parent = subsection;
+    subsectionEditor.disabled = true;
+    assert.ok(navigate());
+    assert.equal(fakeDocument.activeElement?.name, "summary");
+    subsectionEditor.disabled = false;
+    assert.ok(navigate());
+    assert.equal(fakeDocument.activeElement?.name, "editor");
     assert.equal(handleSettingsNavigationClick({
       target: anchor,
       preventDefault: () => assert.fail("non-Settings owner must stay native"),
@@ -358,9 +407,9 @@ test("settings surface preserves the live subtree only for the same exact owner 
 
 test("a rejected config mutation keeps the same Settings DOM owner while edit availability locks and unlocks", () => {
   const initial = settingsState();
-  const projection = { ...initial, config_draft_capabilities: {
+  const projection: DesktopWebState = { ...initial, config_draft_capabilities: {
     clean: initial.config_draft, dirty: initial.config_draft,
-  } } as unknown as DesktopWebState;
+  } };
   const ui = createUiLocalState();
   const view = () => ({ ...initial, config_draft: activeConfigDraftProjection(projection, ui) });
   const before = view();
@@ -381,13 +430,16 @@ test("initial setup retains one connected step only for the same exact setup own
   const before = settingsState({
     overlay: "initial_setup",
     startup: {
+      ...desktopState().startup,
+      initial_setup_reason: "config_missing",
+      global_config_path: "C:/config/config.toml",
       initial_setup_required: true,
       setup_target: {
         workspacePath: "C:/workspace-a",
         globalConfigPath: "C:/config/config.toml",
         setupGeneration: "3",
       },
-    } as DesktopViewState["startup"],
+    },
   });
   const polled = settingsState({
     ...before,
@@ -417,11 +469,8 @@ test("recoverable errors distinguish global and unavailable modal owners without
   const globalOwner = settingsRecoverableErrorOwnerIdentity(settingsState({ overlay: "none" }));
   const unavailableOwner = settingsRecoverableErrorOwnerIdentity(settingsState({
     overlay: "session_settings",
-    session_settings: {
-      available: false,
-      target: null,
-    },
-  } as Partial<DesktopViewState>));
+    session_settings: { ...desktopState().session_settings, available: false, target: null },
+  }));
   assert.notEqual(globalOwner, unavailableOwner);
   assert.match(globalOwner, /"surface":"none"/);
   assert.match(unavailableOwner, /"surface":"session_settings"/);
@@ -799,11 +848,11 @@ test("settings scroll restoration is instant and same-overlay polls do not refoc
   assert.equal(overlayPrimaryFocusRequired("config", "config:owner-a", "config:owner-a", false, true), false);
 });
 
-test("accepted Settings mutation restores its Tools viewport across only its own revision", () => {
+test("a Settings receipt can restore a saved viewport only across its own revision", () => {
   const previous = settingsState();
   const settled = settingsState({ config_target: { ...previous.config_target, configGeneration: "8" } });
   const continuation = {
-    target: settled.config_target, primaryAction: "mcp-peer-refresh", fallbackAction: "close-overlay",
+    target: settled.config_target, primaryAction: "discard-config-draft", fallbackAction: "close-overlay",
     viewport: { sourceTarget: previous.config_target, scrollLeft: 12, scrollTop: 880 },
   };
   let position: ScrollToOptions | null = null;
@@ -886,7 +935,8 @@ test("Settings ownership is acknowledged only after arbiter success or meaningfu
     getAttribute(): string | null { return null; }
     matches(selector: string): boolean { return selector === ":disabled" && this.disabled; }
     closest(selector: string): FakeElement | null {
-      if (this === this.owner.field && selector.includes(".modal[role=")) return this.owner.modal;
+      const field: FakeElement = this.owner.field;
+      if (this === field && selector.includes(".modal[role=")) return this.owner.modal;
       return null;
     }
     focus(): void {

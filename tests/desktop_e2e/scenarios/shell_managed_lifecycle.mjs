@@ -1,3 +1,4 @@
+import { requireScriptedModes } from "../drivers/manual_live_session.mjs";
 import crypto from "node:crypto";
 import http from "node:http";
 import path from "node:path";
@@ -53,11 +54,8 @@ try {
 }
 
 export function managedShellFixtureConfig(baseUrl) {
-  // This isolated fixture checks lifecycle; permission decision behavior has its
-  // own scenarios. No user's saved configuration or OS policy is changed.
   return providerChatToolContinuationFixtureConfig(baseUrl)
-    .replace(/^request_timeout_ms = \d+$/m, "request_timeout_ms = 120000")
-    .replace('access_mode = "default"', 'access_mode = "full_access"');
+    .replace(/^request_timeout_ms = \d+$/m, "request_timeout_ms = 120000");
 }
 
 export function probeManagedShell(port, marker) {
@@ -166,6 +164,7 @@ export function createShellManagedLifecycleScenario() {
         const sequence = (await input.snapshotProbe()).sequence;
         await input.insertText(PROMPT, MANAGED_SHELL_PROMPT);
         const typed = assertTrustedTextInsertion(await input.snapshotProbe(sequence), { afterSequence: sequence, identity: PROMPT.identity, text: MANAGED_SHELL_PROMPT });
+        await requireScriptedModes(cdp);
         state.submittedAtMs = Date.now();
         const send = await trustedClick(input, SEND);
         const terminal = await waitForProduct({ label: "managed shell normal agent completion", timeoutMs: 20_000, pollMs: 50,
@@ -214,7 +213,7 @@ export function createShellManagedLifecycleScenario() {
         menuEvidence = { menu, surface: settled.value };
         await state.sink.record("managed-shell-file-menu-ready", menuEvidence, { phase: "cleaning", owner: OWNER });
         // Remove the DOM probe while the page still exists. The final click uses
-        // trusted CDP input; host cleanup alone owns process waiting and forcing.
+        // trusted CDP input. The host observes normal exit and reports a timeout.
         await input.removeProbe();
         stage = "exit-click";
         const exit = await input.click(EXIT);

@@ -264,6 +264,15 @@ test("session provider ledger admits only exact ordered successful requests", ()
     response_status: 200, response_phase: "completed",
   }));
   assert.equal(sideSessionLedgerMatches(ledger, 4), true);
+  const catalog = { method: "GET", pathname: "/v1/models", route: "models", query_present: false,
+    request_headers: { authorization: null }, body: null, response_phase: "completed", response_status: 200 };
+  const withProbe = probe => [...ledger.slice(0, 2), probe, ...ledger.slice(2)];
+  assert.equal(sideSessionLedgerMatches(withProbe(catalog), 4), true);
+  assert.equal(sideSessionLedgerMatches([catalog, ...ledger], 4), false);
+  for (const change of [{ response_status: 404 }, { method: "POST" }, { query_present: true },
+    { response_phase: "pending" }, { request_headers: { authorization: "unexpected" } }]) {
+    assert.equal(sideSessionLedgerMatches(withProbe({ ...catalog, ...change }), 4), false);
+  }
   assert.equal(sideSessionLedgerMatches([...ledger, ledger[3]], 4), false);
   assert.equal(sideSessionLedgerMatches(ledger.slice(0, 3), 4), false);
   assert.equal(sideSessionLedgerMatches([ledger[1], ledger[0], ledger[2], ledger[3]], 4), false);

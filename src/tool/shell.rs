@@ -239,6 +239,31 @@ fn shell_arguments(family: ShellFamily, command: &str) -> Vec<String> {
     }
 }
 
+#[cfg(windows)]
+fn powershell_workdir(
+    workspace: &crate::workspace::Workspace,
+    guarded: GuardedPath,
+) -> Result<GuardedPath, ToolError> {
+    // Windows PowerShell 5.1 can write a relative file and then report access
+    // denied when its current directory has the extended prefix saved by Runner.
+    // Select one spelling for review and execution. Keep the original authority.
+    let Some(local) = guarded.absolute.as_str().strip_prefix(r"\\?\") else {
+        return Ok(guarded);
+    };
+    if is_windows_unc_path(&guarded.absolute)
+        || local.encode_utf16().count() >= windows_sys::Win32::Foundation::MAX_PATH as usize
+        || !PathGuard::same_existing_object_identity(&guarded.absolute, Utf8Path::new(local))
+            .unwrap_or(false)
+    {
+        return Ok(guarded);
+    }
+    Ok(PathGuard::require_path(
+        workspace,
+        Utf8Path::new(local),
+        AccessKind::Shell,
+    )?)
+}
+
 fn shell_permission_intent(
     workspace: &crate::workspace::Workspace,
     config: &crate::config::ResolvedConfig,
@@ -256,6 +281,12 @@ fn shell_permission_intent(
         )));
     }
     let family = configured_shell_family(&config.shell);
+    #[cfg(windows)]
+    let guarded = if family == ShellFamily::PowerShell {
+        powershell_workdir(workspace, guarded)?
+    } else {
+        guarded
+    };
     let environment = captured_process_environment(&config.shell);
     let programs = resolve_shell_executables(
         &config.shell,
@@ -4816,6 +4847,70 @@ mod tests {
         assert_eq!(
             super::captured_shell_text(&legacy),
             "A\n[shell stream capture truncated]"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_keeps_extended_paths_that_cannot_use_the_short_spelling() {
+        let temp = tempfile::tempdir_in("target").expect("test directory");
+        let root = Utf8PathBuf::from_path_buf(temp.path().canonicalize().unwrap()).unwrap();
+        let config = ResolvedConfig::default();
+        let workspace = WorkspaceDiscovery::discover_fixed_root(&root, &config).unwrap();
+        std::fs::create_dir(root.join("other")).unwrap();
+        for directory in [
+            root.join("other."),
+            root.join("a".repeat(120)).join("b".repeat(120)),
+        ] {
+            std::fs::create_dir_all(&directory).unwrap();
+            let input: super::ShellInput = serde_json::from_value(serde_json::json!({
+                "command": "Get-Location",
+                "workdir": directory,
+            }))
+            .unwrap();
+            let intent = super::shell_permission_intent(&workspace, &config, &input).unwrap();
+            assert_eq!(intent.guarded.absolute, directory);
+            assert!(!intent.outside_workspace);
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_powershell_round_trips_relative_file_from_canonical_workdir() {
+        let temp = tempfile::tempdir_in("target").expect("test directory");
+        let directory = temp.path().join("shared folder");
+        std::fs::create_dir(&directory).expect("shared folder");
+        let root = Utf8PathBuf::from_path_buf(directory.canonicalize().unwrap()).unwrap();
+        let mut config = ResolvedConfig::default();
+        config.shell.program = Some("powershell.exe".into());
+        let workspace = WorkspaceDiscovery::discover_fixed_root(&root, &config).unwrap();
+        let input: super::ShellInput = serde_json::from_value(serde_json::json!({
+            "command": "$ErrorActionPreference = 'Stop'; Set-Content -LiteralPath ./answer.txt -Value saved -Encoding ASCII; Get-Content -LiteralPath ./answer.txt"
+        }))
+        .unwrap();
+        let intent = super::shell_permission_intent(&workspace, &config, &input).unwrap();
+        let plan = super::ProcessSandboxPlan::for_access_mode(AccessMode::AutoReview, &workspace)
+            .expect("workspace plan");
+        let output = super::execute_shell_command(
+            &config.shell,
+            &intent.guarded.absolute,
+            &input.command,
+            30_000,
+            8_192,
+            CancellationToken::new(),
+            &plan,
+        )
+        .await
+        .expect("protected Windows PowerShell");
+
+        assert_eq!(output.exit_code, Some(0), "{}", output.stderr);
+        assert_eq!(output.stdout.trim(), "saved");
+        assert!(!output.cleanup_failed);
+        assert_eq!(
+            std::fs::read_to_string(directory.join("answer.txt"))
+                .unwrap()
+                .trim(),
+            "saved"
         );
     }
 

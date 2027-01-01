@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runFocusFrame } from "./focus_fixture.ts";
 
 import {
   applyTitlebarMenuRovingTabIndex,
-  focusTitlebarMenuContinuation,
   TitlebarDragGesture,
   titlebarMenuFromOverlay,
   titlebarMenuKeyboardDecision,
@@ -194,30 +194,28 @@ test("menu Tab continuation selects the next or previous titlebar control with w
   assert.equal(titlebarMenuTabContinuationAction(actions, "missing", false), null);
 });
 
-test("async menu close continuation focuses its exact DOM action instead of BODY", () => {
-  const body = { name: "body" };
-  let activeElement: object = body;
-  const targets = ["show-file-menu", "show-edit-menu", "close-window"].map((action) => ({
-    dataset: { action },
-    focus: () => {
-      activeElement = targets.find((target) => target.dataset.action === action)!;
-    },
+test("menu Tab returns to the next enabled action after close, unless another control has focus", () => {
+  const body = { isConnected: true, focus() {} };
+  const dom = { activeElement: body, body };
+  const targets = ["show-file-menu", "show-edit-menu", "close-window"].map(action => ({
+    action, isConnected: true, disabled: false,
+    focus() { dom.activeElement = this; },
   }));
-  const titlebar = {
-    querySelectorAll(selector: string) {
-      assert.equal(
-        selector,
-        "button[data-action]:not(:disabled):not([aria-disabled='true'])",
-      );
-      return targets;
-    },
-  } as unknown as Pick<ParentNode, "querySelectorAll">;
-
-  assert.equal(focusTitlebarMenuContinuation(titlebar, "show-edit-menu"), true);
-  assert.equal(activeElement, targets[1]);
-  assert.notEqual(activeElement, body);
-  assert.equal(focusTitlebarMenuContinuation(titlebar, "missing"), false);
-  assert.equal(activeElement, targets[1]);
+  const action = titlebarMenuTabContinuationAction(targets.map(t => t.action), "show-file-menu", false);
+  const settle = () => runFocusFrame(dom, {
+    source: "titlebar-menu", priority: "explicit-transfer", claim: { kind: "unowned" },
+    candidates: [{ resolve: () => targets.find(t => t.action === action) ?? null }],
+    isCurrent: () => true,
+  });
+  assert.equal(settle(), "focused");
+  assert.equal(dom.activeElement, targets[1]);
+  dom.activeElement = targets[2]!;
+  assert.equal(settle(), "owned");
+  assert.equal(dom.activeElement, targets[2]);
+  dom.activeElement = body;
+  targets[1]!.disabled = true;
+  assert.equal(settle(), "unavailable");
+  assert.equal(dom.activeElement, body);
 });
 
 test("titlebar overlay ownership maps to the exact trigger and mixed-widget popup role", () => {

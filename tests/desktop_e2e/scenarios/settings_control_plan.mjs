@@ -2,7 +2,7 @@
 export const SETTINGS_PROFILES = Object.freeze([
   "lm_studio", "openai_compatible", "openai_responses", "lm_studio_chat_completions",
 ]);
-export const SETTINGS_ACCESS_MODES = Object.freeze(["default", "auto_review", "full_access"]);
+export const SETTINGS_ACCESS_MODES = Object.freeze(["auto_review", "full_access"]);
 const modelStep = new Set(["model.base_url", "model.provider_profile", "model.api_key_env", "model.context_window"]);
 const required = (key, kind, extra = {}) => Object.freeze({ key, kind, ...extra,
   initialStep: modelStep.has(key) ? "provider" : key.startsWith("model.") ? "model"

@@ -59,10 +59,12 @@ function writeTools() {
       description: "Write one complete file.",
       parameters: {
         type: "object",
-        required: ["path", "content"],
+        required: ["path"],
         properties: {
           path: { type: "string", description: "Relative path." },
           content: { type: "string", description: "Complete content." },
+          copy_from: { type: "string", description: "Source file." },
+          purpose: { type: "string", description: "Reason to copy." },
         },
       },
     },
@@ -237,6 +239,19 @@ test("Side Chat quote owner context rejects non-canonical evidence framing", () 
       SCRIPTED_PROVIDER_SIDE_CHAT_QUOTE_TRANSCRIPT_SELECTION,
     ).pass, false, label);
   }
+});
+
+test("Side Chat quote rejects the obsolete write contract", async (context) => {
+  const provider = await startScriptedProvider({
+    expectedPrompt: SCRIPTED_PROVIDER_SIDE_CHAT_QUOTE_MAIN_PROMPT,
+    script: createSideChatQuoteProviderScript(),
+  });
+  context.after(() => provider.close());
+  const request = mainRequest([userMessage(SCRIPTED_PROVIDER_SIDE_CHAT_QUOTE_MAIN_PROMPT)]);
+  const { parameters } = request.tools.find(tool => tool.name === "write");
+  parameters.required.push("content");
+  delete parameters.properties.copy_from;
+  assert.equal((await post(provider, request)).status, 422);
 });
 
 test("Side Chat quote script validates canonical source identity and holds only artifact follow-up", async (context) => {

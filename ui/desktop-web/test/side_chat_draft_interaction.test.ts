@@ -4,15 +4,18 @@ import { persistSideChatDraft, type ActionContext } from "../src/actions.ts";
 import { InteractionLifecycle } from "../src/interaction_lifecycle.ts";
 import { createUiLocalState, sideChatDraftForState, updateSideChatDraftFromManualEdit } from "../src/ui_state.ts";
 import type { DesktopWebState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 const settleMicrotasks = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function fixture() {
   const ui = createUiLocalState();
   ui.drafts.prompt = "unchanged main draft";
-  let current = { projection_revision: "1", draft_target: { sessionId: "session-a" },
-    side_chat: { owner_session_id: "session-a", chat_id: "side-a", draft_text: "",
-      draft_revision: "0", draft_quote: null, deleting: false } } as DesktopWebState;
+  const currentView = desktopState({}, "session-a");
+  let current: DesktopWebState = {
+    ...currentView,
+    side_chat: { ...currentView.side_chat, configured: true, chat_id: "side-a" },
+  };
   const lifecycle = new InteractionLifecycle<DesktopWebState>(() => true);
   let durableRevision = 0;
   let durableText = "";

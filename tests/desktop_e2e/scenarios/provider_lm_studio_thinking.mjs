@@ -3,6 +3,7 @@ import path from "node:path";
 import { readFile, readdir } from "node:fs/promises";
 
 import { waitForObservation } from "../core/deadline.mjs";
+import { prepareManualModes } from "../drivers/manual_live_session.mjs";
 import { expectedConfigCommandValues } from "../core/config_command_values.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
 import {
@@ -205,7 +206,7 @@ parallel_tool_calls = false
 max_parallel_predictions = 1
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [format]
 default_newline = "lf"
@@ -729,7 +730,7 @@ function persistedConnectionReady(surface, desired) {
     && fieldValue(projection, "model.provider_profile") === PROFILE
     && fieldValue(projection, "model.api_key_env") === API_KEY_ENV
     && fieldValue(projection, "model.supports_tools") === "true"
-    && fieldValue(projection, "permissions.access_mode") === "default"
+    && fieldValue(projection, "permissions.access_mode") === "auto_review"
     && projection?.provider_effective_base_url === desired.baseUrl
     && projection?.provider_effective_model_id === desired.model
     && projection?.provider_effective_profile === PROFILE
@@ -1323,6 +1324,10 @@ export function createLmStudioThinkingScenario(rawOptions = {}) {
           code: "lm-studio-thinking-restored-preferences-close-failed",
           message: "restored Preferences did not return to the interactive composer",
         });
+        const checkModes = await prepareManualModes({
+          driver: restarted.driver, input: secondInput, sink, owner: OWNER, stem: "lm-studio-thinking",
+          options: { accessMode: "auto_review", formalVerification: false },
+        });
         const promptInput = await trustedReplaceText({
           cdp: restarted.driver,
           input: secondInput,
@@ -1342,6 +1347,7 @@ export function createLmStudioThinkingScenario(rawOptions = {}) {
           },
         };
         const submitStart = (await secondCommands.snapshot()).sequence;
+        await checkModes();
         const send = await trustedClick(secondInput, SEND);
         const submitted = await waitForObservation({
           label: "exact LM Studio thinking submit command",

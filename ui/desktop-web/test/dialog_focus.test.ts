@@ -7,7 +7,7 @@ import {
   moveDialogFocus,
 } from "../src/dialog_focus.ts";
 
-type InactiveAncestor = "hidden" | "aria-hidden" | "inert";
+type InactiveAncestor = "hidden" | "aria-hidden" | "inert" | "collapsed";
 
 class FakeDocument {
   activeElement: FakeElement | null = null;
@@ -41,6 +41,7 @@ class FakeElement {
 
   closest(selector: string): FakeElement | null {
     if (!this.inactiveAncestor) return null;
+    if (this.inactiveAncestor === "collapsed") return selector.includes("details:not([open])") ? this : null;
     const marker = this.inactiveAncestor === "aria-hidden"
       ? "[aria-hidden='true']"
       : `[${this.inactiveAncestor}]`;
@@ -111,6 +112,8 @@ test("dialog focus keeps a closed model disclosure summary in the Settings order
   const summary = new FakeElement("closed-details-summary", document);
   const closedDetailsInput = new FakeElement("closed-details-input", document);
   closedDetailsInput.layoutVisible = false;
+  const measuredInput = new FakeElement("measured-hidden-textarea", document);
+  measuredInput.inactiveAncestor = "collapsed";
   const nextSettingsField = new FakeElement("next-settings-field", document);
   const disabled = new FakeElement("disabled", document);
   disabled.disabled = true;
@@ -136,6 +139,7 @@ test("dialog focus keeps a closed model disclosure summary in the Settings order
     modelSelect,
     summary,
     closedDetailsInput,
+    measuredInput,
     nextSettingsField,
     disabled,
     ariaDisabled,

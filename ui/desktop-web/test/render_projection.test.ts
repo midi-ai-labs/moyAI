@@ -2,15 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
   createDesktopRenderModel,
   desktopRenderModelChanged,
   desktopRenderRequired,
   type DesktopRenderLocalPresentation,
 } from "../src/render_projection.ts";
 import type { DesktopViewState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 function view(): DesktopViewState {
-  return {
+  return desktopState({
     projection_revision: "1",
     status_code: "plain",
     token_meter_title: "10 / 100",
@@ -23,43 +25,11 @@ function view(): DesktopViewState {
       file_changes: [],
     }],
     current_turn_agent_activity_rows: [],
-  } as DesktopViewState;
+  });
 }
 
 function localPresentation(): DesktopRenderLocalPresentation {
-  return {
-    artifactPane: {
-      collapsed: false,
-      mode: "output",
-      selectedAgentPath: null,
-      selectedAgentExecution: null,
-    },
-    attachmentTrayOpen: false,
-    configMutationPending: false,
-    sideChat: {
-      draft: "",
-      pendingQuote: null,
-      catalog: {
-        status: "idle",
-        source: "none",
-        baseUrl: "",
-        models: [],
-        error: "",
-      },
-      catalogLoadEnabled: false,
-      mutationPending: false,
-      operationsOpen: true,
-      deleteConfirmation: null,
-    },
-    modal: {
-      localConfirmation: null,
-      localDecisionPending: false,
-      localDecisionError: "",
-      permissionDecision: null,
-    },
-    recoverableError: null,
-    windowMaximized: false,
-  };
+  return { ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION };
 }
 
 test("ordering revision alone does not invalidate the rendered projection", () => {
@@ -141,7 +111,7 @@ test("previously omitted scalar and nested fields invalidate the rendered projec
   );
   const futureViewField = Object.assign({ ...previousView }, {
     future_render_field: "automatically included",
-  }) as DesktopViewState;
+  });
   assert.equal(
     desktopRenderModelChanged(
       previous,
@@ -173,7 +143,7 @@ test("local presentation values participate in the same render identity", () => 
           status: "ready",
           source: "global",
           baseUrl: "http://side.example",
-          models: [{ id: "side-model", label: "Side model" }],
+          models: [{ id: "side-model", label: "Side model", loadState: "loaded" }],
           error: "",
         },
       },

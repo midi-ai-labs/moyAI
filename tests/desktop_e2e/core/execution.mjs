@@ -140,8 +140,7 @@ export function exactCleanupPassed({ acquisition, gracefulExit, cleanup }) {
     && cleanup.sqlite?.pass === true
     && cleanup.admission_released === true;
   if (!stoppedExactly) return false;
-  if (acquisition !== "pass") return true;
-  return gracefulExit.requested === true
+  return (acquisition !== "pass" || gracefulExit.requested === true)
     && cleanup.forced_desktop === false
     && Array.isArray(cleanup.forced_profile_process_ids)
     && cleanup.forced_profile_process_ids.length === 0;

@@ -1,14 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ActionContext } from "../src/actions.ts";
-import { bindProjectFolder, confirmExecutionProjectLeave, renderDeviceExecution, requestExecutionProjectLeave, type DeviceExecutionProjection } from "../src/device_execution.ts";
+import { dispatchAction, type ActionContext } from "../src/actions.ts";
+import { renderDeviceExecution, type DeviceExecutionProjection } from "../src/device_execution.ts";
 import { createDeviceNetworkUiState } from "../src/device_network_state.ts";
 import { renderSidebar } from "../src/render.ts";
 import { renderSharedWork } from "../src/shared_work_render.ts";
-import { confirmSharedConfirmation, requestSharedConfirmation, sharedWorkAction } from "../src/shared_work_actions.ts";
+import { sharedWorkAction } from "../src/shared_work_actions.ts";
+import { actionContext } from "./action_context_fixture.ts";
 import { sharedWorkActionEnabled, sharedWorkPresentation } from "../src/shared_work_state.ts";
-import type { DesktopWebState } from "../src/types.ts";
-import { sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
+import { sharedContext, sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
+
+function executionContext(device: ReturnType<typeof createDeviceNetworkUiState>) {
+  const context = actionContext(desktopState({ overlay: "hub" }));
+  context.uiState.deviceNetwork = device;
+  return context;
+}
+
+async function click(context: ActionContext, action: string, value = "") {
+  assert.equal(await dispatchAction(action, context, { index: -1, value }), true, action);
+}
 
 const conversation = { id: "conversation-a", title: "TODO アプリ", latest_job_id: "job-a", updated_at_ms: 4,
   revision: 2, delete_pending: false, can_rename: true, can_delete: true };
@@ -16,9 +27,9 @@ const conversation = { id: "conversation-a", title: "TODO アプリ", latest_job
 test("one project list shows Hub projects by ID with a Hub badge and authoritative shared chats", () => {
   const local = sharedUiFixture();
   local.projection = sharedProjection({ conversations: [conversation], selected_conversation_id: conversation.id });
-  const state = { overlay: "none", hub_project_open: true, navigation_admission_open: true,
+  const state = desktopState({ overlay: "none", hub_project_open: true, navigation_admission_open: true,
     project_rows: [{ project_id: "local-clock", label: "デスクトップ時計アプリの作成", path: "C:\\clock" }],
-    chat_session_rows: [] } as unknown as DesktopWebState;
+    chat_session_rows: [] });
   const html = renderSidebar(state, sharedWorkPresentation(local));
   assert.match(html, /data-action="open-hub-project" data-value="project-a"/);
   assert.match(html, /class="project-source-badge">Hub<\/small>/);
@@ -31,8 +42,8 @@ test("one project list shows Hub projects by ID with a Hub badge and authoritati
 test("a temporarily unavailable Hub retains its last confirmed projects as read-only, unupdated rows", () => {
   const local = sharedUiFixture();
   local.projection = sharedProjection({ principal: null, projects_stale: true, conversations: [conversation] });
-  const state = { overlay: "none", hub_project_open: false, navigation_admission_open: true,
-    project_rows: [], chat_session_rows: [] } as unknown as DesktopWebState;
+  const state = desktopState({ overlay: "none", hub_project_open: false, navigation_admission_open: true,
+    project_rows: [], chat_session_rows: [] });
   const html = renderSidebar(state, sharedWorkPresentation(local));
   assert.match(html, /project-source-badge">Hub · 未更新/);
   assert.match(html, /解析 A/);
@@ -46,21 +57,33 @@ test("shared chat rename, delete and local departure send exact Hub identities",
   local.projection = sharedProjection({ conversations: [conversation], selected_conversation_id: conversation.id });
   const sent: Array<Record<string, unknown>> = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: {request: Record<string, unknown>}) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (_name: string, args: {request: Record<string, unknown>}) => {
     sent.push(args.request);
     return { ...local.projection, revision: String(sent.length + 1) };
   } } } });
-  const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
+  const context = sharedContext(local);
   try {
-    await sharedWorkAction(context, "select_conversation", conversation.id);
-    local.editingConversationId = conversation.id; local.renameDraft = "TODOアプリ改訂";
-    await sharedWorkAction(context, "rename_conversation", conversation.id);
-    requestSharedConfirmation(context, "delete_conversation", conversation.id);
+    await click(context, "shared-select-conversation", conversation.id);
+    await click(context, "shared-start-rename-conversation", conversation.id);
+    assert.equal(local.renameDraft, conversation.title);
+    local.renameDraft = "取消す変更";
+    await click(context, "shared-cancel-rename-conversation");
+    await click(context, "shared-save-rename-conversation");
+    assert.equal(local.editingConversationId, null);
+    assert.equal(local.renameDraft, "");
+    await click(context, "shared-start-rename-conversation", conversation.id);
+    local.renameDraft = "TODOアプリ改訂";
+    await click(context, "shared-save-rename-conversation");
+    await click(context, "shared-request-delete-conversation", conversation.id);
+    await click(context, "shared-cancel-confirmation");
+    await click(context, "shared-confirm-confirmation");
+    assert.equal(sent.length, 2);
+    await click(context, "shared-request-delete-conversation", conversation.id);
     assert.equal(local.confirmation?.title, "TODO アプリ");
-    await confirmSharedConfirmation(context);
-    requestSharedConfirmation(context, "leave_project", "project-a");
+    await click(context, "shared-confirm-confirmation");
+    await click(context, "shared-request-leave-project", "project-a");
     assert.equal(local.confirmation?.kind, "leave_project");
-    await confirmSharedConfirmation(context);
+    await click(context, "shared-confirm-confirmation");
     assert.deepEqual(sent, [
       { kind: "select_conversation", project_id: "project-a", conversation_id: "conversation-a" },
       { kind: "rename_conversation", project_id: "project-a", conversation_id: "conversation-a", title: "TODOアプリ改訂" },
@@ -79,7 +102,7 @@ test("an execution device chooses its existing project folder once and carries t
   assert.match(renderDeviceExecution(device), /data-action="bind-project-folder" data-value="project-a"/);
   const calls: Array<{name: string; args: unknown}> = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
     calls.push({ name, args });
     if (name === "browse_shared_project_folder") return "C:\\new";
     if (name === "device_execution_projection") return execution;
@@ -87,8 +110,8 @@ test("an execution device chooses its existing project folder once and carries t
     return sharedProjection({ revision: "4" });
   } } } });
   try {
-    const context = { uiState: { deviceNetwork: device }, getViewState: () => ({ overlay: "hub" }), rerender() {} } as unknown as ActionContext;
-    await bindProjectFolder(context, "project-a");
+    const context = executionContext(device);
+    await click(context, "bind-project-folder", "project-a");
     assert.deepEqual(calls.find(call => call.name === "shared_work_command")?.args, { expectedGeneration: "1", request: {
       kind: "bind_project_folder", project_id: "project-a", environment_id: "environment-a", directory: "C:\\new",
       access_mode: "auto_review", expected_directory: "C:\\old",
@@ -109,7 +132,7 @@ test("an execution-only device can bind its folder without a controller project 
   const calls: Array<{name: string; args: unknown}> = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   let projectionFetches = 0;
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
     calls.push({ name, args });
     if (name === "browse_shared_project_folder") return "C:\\existing";
     if (name === "device_execution_projection") return ++projectionFetches === 1 ? before : { ...before, revision: "4",
@@ -119,8 +142,8 @@ test("an execution-only device can bind its folder without a controller project 
     throw new Error(`unexpected command ${name}`);
   } } } });
   try {
-    const context = { uiState: { deviceNetwork: device }, getViewState: () => ({ overlay: "hub" }), rerender() {} } as unknown as ActionContext;
-    await bindProjectFolder(context, "project-a");
+    const context = executionContext(device);
+    await click(context, "bind-project-folder", "project-a");
     assert.deepEqual(calls.find(call => call.name === "shared_work_command")?.args, { expectedGeneration: "1", request: {
       kind: "bind_project_folder", project_id: "project-a", environment_id: "environment-b", directory: "C:\\existing",
       access_mode: "auto_review", expected_directory: null,
@@ -138,7 +161,7 @@ test("folder binding explains a returned command failure", async () => {
     accepting: true, can_pause: true, can_resume: false, error: null, unknown_attempts: [] };
   device.execution = execution;
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string) => {
     if (name === "browse_shared_project_folder") return "C:\\existing";
     if (name === "device_execution_projection") return execution;
     if (name === "shared_work_projection") return sharedProjection({ principal: null, projects: [] });
@@ -146,8 +169,8 @@ test("folder binding explains a returned command failure", async () => {
     throw new Error(`unexpected command ${name}`);
   } } } });
   try {
-    const context = { uiState: { deviceNetwork: device }, getViewState: () => ({ overlay: "hub" }), rerender() {} } as unknown as ActionContext;
-    await bindProjectFolder(context, "project-a");
+    const context = executionContext(device);
+    await click(context, "bind-project-folder", "project-a");
     assert.equal(device.executionError, "このPCの割り当てが変わりました。");
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });
@@ -161,14 +184,18 @@ test("an execution-only PC can confirm leaving from Settings and retains the dur
     review: null, directory: "C:\\base", access_mode: "auto_review", accepting: true, can_pause: true,
     can_resume: false, error: null, unknown_attempts: [] };
   device.execution = execution;
-  const context = { uiState: { deviceNetwork: device, sharedWork: shared }, getViewState: () => ({ overlay: "hub" }), rerender() {} } as unknown as ActionContext;
+  const context = executionContext(device);
+  context.uiState.sharedWork = shared;
   assert.match(renderDeviceExecution(device, sharedWorkPresentation(shared)), /data-action="request-execution-project-leave" data-value="project-a"/);
-  requestExecutionProjectLeave(context, "project-a");
+  await click(context, "request-execution-project-leave", "project-a");
+  await click(context, "cancel-execution-project-leave");
+  assert.equal(device.executionLeaveConfirmation, null);
+  await click(context, "request-execution-project-leave", "project-a");
   assert.deepEqual(device.executionLeaveConfirmation, { projectId: "project-a", participationGeneration: 7 });
   assert.match(renderDeviceExecution(device, sharedWorkPresentation(shared)), /このPCが「TODO アプリ」から離脱します/);
   const calls: Array<{name: string; args: unknown}> = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
     calls.push({ name, args });
     if (name === "device_execution_projection") return execution;
     if (name === "shared_work_projection") return sharedProjection({ principal: null, projects: [], selected_project_id: null });
@@ -177,7 +204,7 @@ test("an execution-only PC can confirm leaving from Settings and retains the dur
     throw new Error(`unexpected command ${name}`);
   } } } });
   try {
-    await confirmExecutionProjectLeave(context);
+    await click(context, "confirm-execution-project-leave");
     assert.deepEqual(calls.find(call => call.name === "shared_work_command")?.args,
       { expectedGeneration: "1", request: { kind: "leave_project", project_id: "project-a", expected_participation_generation: 7 } });
     assert.equal(device.executionLeaveConfirmation, null);
@@ -199,15 +226,15 @@ test("a folder choice made against a changed mapping does not submit and explain
   device.execution = before;
   const calls: string[] = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string) => {
     calls.push(name);
     if (name === "browse_shared_project_folder") return "C:\\new";
     if (name === "device_execution_projection") return { ...before, revision: "4", projects: [{ ...before.projects[0], directory: "C:\\other" }] };
     throw new Error(`unexpected command ${name}`);
   } } } });
   try {
-    const context = { uiState: { deviceNetwork: device }, getViewState: () => ({ overlay: "hub" }), rerender() {} } as unknown as ActionContext;
-    await bindProjectFolder(context, "project-a");
+    const context = executionContext(device);
+    await click(context, "bind-project-folder", "project-a");
     assert.deepEqual(calls, ["browse_shared_project_folder", "device_execution_projection"]);
     assert.match(device.executionError, /設定が変わりました/);
     assert.equal(device.execution?.projects[0].directory, "C:\\other");
@@ -224,17 +251,25 @@ test("a stopped shared turn can be revised once with its exact job revision; an 
     conversation_history: { project_id: "project-a", conversation_id: "conversation-a", snapshot: 1, next_before: null,
       jobs: [{ job: old, input: { prompt: "旧依頼" }, result: null, artifacts: [], more_artifacts: false }] } });
   assert.equal(sharedWorkActionEnabled(local, "start-revise", old.id), true);
-  local.editingJobId = old.id; local.editingJobRevision = 7; local.revisionDraft = "修正した依頼";
+  const edit = sharedContext(local);
+  await click(edit, "shared-start-revise", old.id);
+  assert.equal(local.revisionDraft, "旧依頼");
+  await click(edit, "shared-cancel-revise");
+  assert.equal(local.editingJobId, null);
+  assert.equal(local.editingJobRevision, null);
+  assert.equal(local.revisionDraft, "");
+  await click(edit, "shared-start-revise", old.id);
+  assert.equal(local.editingJobRevision, 7);
+  local.revisionDraft = "修正した依頼";
   assert.equal(sharedWorkActionEnabled(local, "save-revise", ""), true);
   const sent: Record<string, unknown>[] = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: {request: Record<string, unknown>}) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (_name: string, args: {request: Record<string, unknown>}) => {
     sent.push(args.request);
     return { ...local.projection, revision: "2" };
   } } } });
-  const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
   try {
-    await sharedWorkAction(context, "revise", old.id);
+    await click(edit, "shared-save-revise");
     assert.deepEqual(sent, [{ kind: "revise", project_id: "project-a", conversation_id: "conversation-a",
       job_id: old.id, expected_revision: 7, prompt: "修正した依頼" }]);
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
@@ -290,9 +325,9 @@ test("a conversation awaiting deletion cannot receive follow-ups or revisions", 
   assert.match(html, /data-action="send"[^>]*disabled/);
   const calls: string[] = [];
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string) => { calls.push(name); } } } });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string) => { calls.push(name); } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
+    const context = sharedContext(local);
     await sharedWorkAction(context, "continue");
     await sharedWorkAction(context, "revise", job.id);
     assert.deepEqual(calls, []);

@@ -1,4 +1,5 @@
 import { sameConfigMutationTarget } from "./config_mutation.ts";
+import { dialogFocusTargetIsAvailable } from "./dialog_focus.ts";
 import type { FocusTargetCandidate } from "./focus_arbiter.ts";
 import type { InitialSetupStep } from "./initial_setup_state.ts";
 import type { ConfigMutationTarget, DesktopViewState, DesktopWebState } from "./types.ts";
@@ -61,18 +62,20 @@ export function activateSettingsSectionNavigation(anchor: HTMLAnchorElement): bo
   // CSS smooth scrolling would otherwise be cancelled at its old position.
   section.scrollIntoView({ behavior: "instant", block: "start", inline: "nearest" });
   markCurrentSettingsSection(nav, anchor);
-  navigatedContents.add(content);
+  navigationPositions.set(content, content.scrollTop);
   const editor = Array.from(
     section.querySelectorAll<HTMLElement>(".settings-control, .desktop-preference-control"),
-  ).find(settingsNavigationEditorIsAvailable);
+  ).find(dialogFocusTargetIsAvailable);
+  // A collapsed disclosure still exposes its summary to the keyboard.
   const summary = section.querySelector<HTMLElement>("summary");
-  const focusTarget = editor ?? (summary && settingsNavigationTargetIsVisible(summary) ? summary : anchor);
+  const focusTarget = editor ?? (summary && dialogFocusTargetIsAvailable(summary) ? summary : anchor);
   focusTarget.focus({ preventScroll: true });
   return focusTarget.ownerDocument.activeElement === focusTarget;
 }
 
-/** Contents whose next scroll event comes from choosing a category, not from reading on. */
-const navigatedContents = new WeakSet<HTMLElement>();
+// Re-selecting a section may not scroll, and a wheel event can overtake
+// navigation. Suppress only the position the link actually selected.
+const navigationPositions = new WeakMap<HTMLElement, number>();
 
 function markCurrentSettingsSection(nav: HTMLElement, current: HTMLAnchorElement): void {
   nav.querySelectorAll<HTMLAnchorElement>("a[href^='#']").forEach((link) => {
@@ -83,7 +86,9 @@ function markCurrentSettingsSection(nav: HTMLElement, current: HTMLAnchorElement
 
 /** Keeps the category list pointing at the section being read. */
 export function followSettingsScroll(content: HTMLElement): void {
-  if (navigatedContents.delete(content)) return;
+  const selectedTop = navigationPositions.get(content);
+  navigationPositions.delete(content);
+  if (selectedTop === content.scrollTop) return;
   const nav = content.closest<HTMLElement>(".settings-modal")?.querySelector<HTMLElement>(".settings-nav");
   if (!nav) return;
   const atEnd = content.scrollTop + content.clientHeight >= content.scrollHeight - 2;
@@ -99,15 +104,6 @@ export function followSettingsScroll(content: HTMLElement): void {
 
 export function settingsSectionTargetId(href: string | null): string | null {
   return href?.match(SETTINGS_SECTION_FRAGMENT)?.[1] ?? null;
-}
-
-function settingsNavigationEditorIsAvailable(target: HTMLElement): boolean {
-  return !settingsFocusTargetDisabled(target) && settingsNavigationTargetIsVisible(target);
-}
-
-function settingsNavigationTargetIsVisible(target: HTMLElement): boolean {
-  return !target.hidden
-    && target.closest("[hidden], [aria-hidden='true'], [inert], details:not([open])") === null;
 }
 
 /** Revalidates the exact Settings/config owner without querying or focusing the DOM. */
@@ -147,11 +143,6 @@ export function settingsActionFocusCandidates(
   return settingsActionFocusCandidateSelectors(continuation).map((selector) => ({
     resolve: () => query(selector),
   }));
-}
-
-function settingsFocusTargetDisabled(target: HTMLElement): boolean {
-  return ("disabled" in target && Boolean((target as HTMLButtonElement).disabled))
-    || target.getAttribute("aria-disabled") === "true";
 }
 
 /**

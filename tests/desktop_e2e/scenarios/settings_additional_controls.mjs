@@ -25,11 +25,17 @@ async function enter(input,cdp,target){
   ]});
 }
 async function photograph(args,name){await captureScenarioScreenshot({cdp:args.cdp,sink:args.sink,name,owner:args.owner});}
+async function closeGlobal(input,cdp){
+  // A trusted Enter precedes the Rust response and the removal of the modal.
+  await enter(input,cdp,byAction(GLOBAL,'close-overlay'));
+  await wait(cdp,'global','Global Settings closes',s=>!s.panel && s.projection.overlay==='none');
+}
 async function saveReopen(args,expected){
   const {input,cdp}=args;
   await enter(input,cdp,byAction(GLOBAL,'save-global-config'));
   await wait(cdp,'global','Global changes saved',s=>!s.dirty&&[...expected].every(([key,value])=>fieldValue(s,key)===value));
-  await enter(input,cdp,byAction(GLOBAL,'close-overlay'));await openGlobal(input,cdp);
+  await closeGlobal(input,cdp);
+  await openGlobal(input,cdp);
   await wait(cdp,'global','Saved settings reopen',s=>[...expected].every(([key,value])=>fieldValue(s,key)===value));
 }
 export function disclosureRoundTrip(before,after){
@@ -108,9 +114,10 @@ async function globalAdditional(args){
     await sink.record('settings-global-opacity',{value,focused},{phase:'executing',owner});
   }
   await input.pressKey('Tab');await photograph(args,'settings-additional-opacity');
-  await enter(input,cdp,byAction(GLOBAL,'close-overlay'));await openGlobal(input,cdp);
+  await closeGlobal(input,cdp);
+  await openGlobal(input,cdp);
   await wait(cdp,'global','Global opacity survives reopen',s=>s.projection.window_opacity_percent===99);
-  await enter(input,cdp,byAction(GLOBAL,'close-overlay'));
+  await closeGlobal(input,cdp);
 }
 
 export function temporaryConfigViewMatches(surface,original,effective){
@@ -132,11 +139,12 @@ async function temporaryApply(args){
   await enter(input,cdp,byAction(GLOBAL,'apply-session-config'));
   await wait(cdp,'global','Temporary effective config applies while Global fields retain saved defaults',s=>temporaryConfigViewMatches(s,original,expected));
   if(!(await readFile(context.paths.config_file)).equals(fileBefore))throw issue('Temporary Apply changed global config bytes',{});
-  await enter(input,cdp,byAction(GLOBAL,'close-overlay'));await openGlobal(input,cdp);
+  await closeGlobal(input,cdp);
+  await openGlobal(input,cdp);
   const reopened=await wait(cdp,'global','Temporary effective values survive dialog reopen',s=>temporaryConfigViewMatches(s,original,expected));
   await photograph(args,'settings-additional-temporary-apply');
   await sink.record('settings-temporary-applied',{values:[...expected],original:[...original],file_unchanged:true,config_target:reopened.projection.config_target},{phase:'executing',owner});
-  await enter(input,cdp,byAction(GLOBAL,'close-overlay'));
+  await closeGlobal(input,cdp);
   // Exact restart uses the common host; dispose the old-generation probes first.
   await input.cleanup();await args.commands.remove();
   const restarted=await args.host.restart({context,scenario:args.scenario,sink,driver:cdp,phase:'executing'});
@@ -148,7 +156,7 @@ async function temporaryApply(args){
     if(!(await readFile(context.paths.config_file)).equals(fileBefore))throw issue('Restart mutated saved config bytes',{});
     await captureScenarioScreenshot({cdp:restarted.driver,sink,name:'settings-additional-restored',owner});
     await sink.record('settings-temporary-restored',{original:[...original],file_unchanged:true,opacity:restored.projection.window_opacity_percent,restart:restarted.restart},{phase:'executing',owner});
-    await enter(nextInput,restarted.driver,byAction(GLOBAL,'close-overlay'));
+    await closeGlobal(nextInput,restarted.driver);
   }finally{await nextInput.cleanup();}
 }
 
@@ -173,7 +181,7 @@ async function initialAdditional(args){
   const saved=await wait(cdp,'global','Initial model candidate was persisted',s=>fieldValue(s,'model.model')===provider.modelId);
   await photograph(args,'settings-additional-initial-catalog-saved');
   await sink.record('settings-initial-catalog-persisted',{model:provider.modelId,config_target:saved.projection.config_target},{phase:'executing',owner});
-  await enter(input,cdp,byAction(GLOBAL,'close-overlay'));
+  await closeGlobal(input,cdp);
 }
 async function sessionAdditional(args){
   await exerciseSession(args);

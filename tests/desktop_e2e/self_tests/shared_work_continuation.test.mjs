@@ -94,8 +94,22 @@ test("the controlled provider distinguishes parent tool arguments from the child
   try {
     assert.match(await post([{ role: "user", content: "desktop-transfer-parent" }]), /shared_delegate/);
     provider.releaseChild();
-    assert.match(await post([{ role: "user", content: "desktop-transfer-child" }]), /require_escalated/);
-    assert.match(await post([{ role: "user", content: "desktop-transfer-child" }, { role: "tool", tool_call_id: "child-approval", content: "approved" }]), /apply_patch/);
+    const child = [{ role: "user", content: "desktop-transfer-child" }];
+    const outcomes = ["外部との通信を伴う操作です。", "同じ操作は確認済みか、確認中です。", null];
+    let command;
+    for (const [i, reason] of outcomes.entries()) {
+      const chunk = JSON.parse((await post(child)).split("\n")[0].slice(6));
+      const call = chunk.choices[0].delta.tool_calls[0];
+      assert.equal(call.id, `child-approval-${i + 1}`);
+      assert.equal(call.function.name, "shell");
+      const args = JSON.parse(call.function.arguments);
+      command ??= args.command;
+      assert.match(command, /'approved-marker\.txt'/u);
+      assert.deepEqual(args, { command });
+      child.push({ role: "tool", tool_call_id: call.id,
+        content: reason ? reason + "この操作は実行していません。" : `Command: ${command}\nExit code: 0` });
+    }
+    assert.match(await post(child), /apply_patch/);
     const parent = [{ role: "user", content: "desktop-transfer-parent" }, { role: "assistant", content: "desktop-transfer-child is a delegated tool argument" }, { role: "tool", tool_call_id: "parent-child", content: "solver result" }];
     assert.match(await post(parent), /親は子の解析結果/);
     assert.match(await post([...parent, { role: "user", content: "desktop-followup" }]), /追加依頼でも/);

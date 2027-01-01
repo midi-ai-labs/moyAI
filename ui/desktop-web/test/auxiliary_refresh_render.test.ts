@@ -12,7 +12,7 @@ import { refreshReceiverActivity, type ReceiverActivityProjection } from "../src
 import { createDesktopRenderModel, desktopRenderRequired, DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION } from "../src/render_projection.ts";
 import { refreshSharedWork } from "../src/shared_work_actions.ts";
 import { sharedWorkPresentation } from "../src/shared_work_state.ts";
-import type { DesktopViewState, DesktopWebState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { createUiLocalState } from "../src/ui_state.ts";
 import { deviceProjection } from "./device_network_fixture.ts";
 import { sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
@@ -24,16 +24,16 @@ function fixture() {
   const local = createUiLocalState();
   local.sharedWork = sharedUiFixture();
   local.deviceNetwork.receiverActivity = idleReceiver();
-  const view = { projection_revision: "1", hub_project_open: false, overlay: "none", confirmation_visible: false,
+  const view = desktopState({ projection_revision: "1", hub_project_open: false, overlay: "none", confirmation_visible: false,
     draft_target: { workspacePath: "C:/workspace", sessionId: "session-a", ownerGeneration: "1" },
-    transcript_rows: [{ row_kind: "assistant", stable_history_identity: "history:1", title: "Assistant", body: "unchanged", file_changes: [] }] } as unknown as DesktopViewState;
+    transcript_rows: [{ row_kind: "assistant", stable_history_identity: "history:1", step: "1", title: "Assistant", body: "unchanged", file_changes: [] }] }, "session-a");
   const model = () => createDesktopRenderModel(view, { ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
     sharedWork: sharedWorkPresentation(local.sharedWork), deviceNetwork: deviceNetworkPresentation(local.deviceNetwork),
     mcpHistory: mcpHistoryPresentation(local.mcpHistory) });
   let previous = model();
   let renders = 0;
   const forces: boolean[] = [];
-  const context = { uiState: local, getProjection: () => view as DesktopWebState, getViewState: () => view,
+  const context = { uiState: local, getProjection: () => view, getViewState: () => view,
     rerender(force = true) {
       forces.push(force);
       const next = model();

@@ -15,7 +15,7 @@ test("folder recovery uses the common actual Desktop, native picker and Runner l
 });
 
 test("legacy fixture retains exact saved authority and only changes the selected receipt's released template kind", () => {
-  const source = { settings: { environments: [{ environment_id: "chosen", directory: path.resolve("old-project"), access_mode: "default" }] },
+  const source = { settings: { environments: [{ environment_id: "chosen", directory: path.resolve("old-project"), access_mode: "auto_review" }] },
     provisions: [{ environment_id: "chosen", template_id: "local-folder", generation: 7, success: true, error: null },
       { environment_id: "unrelated", template_id: "local-folder", generation: 3, success: true }],
     templates: [{ id: "desktop-default", base_root: path.resolve("old-root") }], desktop_binding: "existing-consent" };

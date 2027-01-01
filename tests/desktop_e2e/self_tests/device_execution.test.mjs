@@ -12,9 +12,9 @@ test("execution scenario uses the common lifecycle and requires explicit isolate
   assert.throws(() => createScenario("settings.device-execution", { runnerTestBinary:"relative.exe" }), /absolute/);
 });
 test("automatic setup completion requires the selected PC and prepared environment rather than a live UI alone", () => {
-  const view = { state:"ready", accepting:true, can_pause:true, projects:[{id:"p", can_control:true, can_execute:true, preparation_state:"ready", environment_id:"env"}], access_mode:"default", directory:"C:/work", review:null };
+  const view = { state:"ready", accepting:true, can_pause:true, projects:[{id:"p", can_control:true, can_execute:true, preparation_state:"ready", environment_id:"env"}], access_mode:"auto_review", directory:"C:/work", review:null };
   assert.equal(managedExecutionReady(view,"p"), true);
-  for (const changed of [{accepting:false}, {review:{id:"unconfirmed"}}, {projects:[{...view.projects[0],preparation_state:"pending"}]}, {projects:[{...view.projects[0],can_execute:false}]}]) assert.equal(managedExecutionReady({...view,...changed},"p"), false);
+  for (const changed of [{access_mode:"default"}, {access_mode:"full_access"}, {accepting:false}, {review:{id:"unconfirmed"}}, {projects:[{...view.projects[0],preparation_state:"pending"}]}, {projects:[{...view.projects[0],can_execute:false}]}]) assert.equal(managedExecutionReady({...view,...changed},"p"), false);
   assert.equal(managedExecutionReady(view,"different-project"), false);
 });
 test("restart oracle rejects repeated consent or manual launch commands", () => {

@@ -50,7 +50,6 @@ const CONFIG_FIELDS = Object.freeze([
   { key: "model.provider_profile", value: "openai_compatible" },
   { key: "model.api_key_env", value: "" },
   { key: "model.context_window", value: "32768" },
-  { key: "model.max_output_tokens", value: "32768" },
   { key: "model.supports_tools", value: "true" },
   { key: "docling.enabled", value: "false" },
 ]);

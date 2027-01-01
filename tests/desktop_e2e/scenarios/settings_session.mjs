@@ -2082,7 +2082,7 @@ export function createSettingsSessionScenario() {
           expectedModel: SCRIPTED_PROVIDER_MODEL_ID,
           expectedProviderProfile: SESSION_PROVIDER_PROFILE,
           expectedApiKeyEnv: SESSION_PROVIDER_API_KEY_ENV,
-          expectedAccessMode: "default",
+          expectedAccessMode: "auto_review",
           expectedPrompt: SESSION_ROOT_ALPHA_PROMPT,
           expectedResponse: SESSION_ROOT_ALPHA_RESPONSE,
           expectedResponseCount: 2,

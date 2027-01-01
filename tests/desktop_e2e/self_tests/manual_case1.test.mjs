@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { manualCompletionTargets } from "../fixtures/manual_completion.mjs";
 import test from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,7 @@ import {
   normalizeManualCase1Options,
 } from "../scenarios/manual_case1.mjs";
 import * as case1 from "../scenarios/manual_case1.mjs";
-import { manualLiveConfigurationFailures } from "../drivers/manual_live_session.mjs";
+import { manualLiveConfigurationFailures, manualModesMatch, prepareManualModes } from "../drivers/manual_live_session.mjs";
 
 const SPEC = fileURLToPath(new URL("../../manual_ST/case1/spec.md", import.meta.url));
 const RAW = { provider_base_url: "http://provider.invalid:1234/v1", model: "exact-model", python_executable: process.execPath };
@@ -23,7 +24,7 @@ function terminal(overrides = {}) {
     confirmation_visible: false, busy: false, post_run_refresh_pending: false,
     background_mutation_pending: false, async_polling_required: false, pending_async_operations: [],
     run_status_key: "completed", task_activity_state: "idle", composer_submit_mode: "new_request", can_submit: true,
-    run_target: { sessionId: ID, expectedState: { kind: "idle", latestTurnId: TURN } }, draft_target: { sessionId: ID },
+    ...manualCompletionTargets(ID, TURN),
     session_usage_label: "このチャットの累計: 276k tokens", session_usage_title: "完了した依頼の累計", session_usage_state: "complete",
     ...overrides,
   };
@@ -54,14 +55,45 @@ test("Case1 options require explicit endpoint/model/Python identity and carry on
     { python_executable: "python" }, { temperature: 0.1 }, { approval_mode: "always-approve" }]) assert.throws(() => normalizeManualCase1Options({ ...RAW, ...change }));
 });
 
-test("Case1 uses the current profile and local context budget with Default permissions and no generation overrides", () => {
+test("Case1 uses the current profile and local context budget with auto-review and no generation overrides", () => {
   const config = manualCase1FixtureConfig(normalizeManualCase1Options(RAW));
   assert.match(config, /provider_profile = "openai_compatible"/);
   assert.doesNotMatch(config, /^api_key_env\s*=/m);
   assert.match(config, /context_window = 131072/);
-  assert.match(config, /access_mode = "default"/);
+  assert.match(config, /access_mode = "auto_review"/);
   assert.doesNotMatch(config, /temperature|top_p|top_k|max_tokens|thinking|reasoning|extra_body|request_timeout/);
   assert.doesNotMatch(config, /\[side_chat\]|\[approve\]/);
+});
+
+test("manual live selects a boolean verification mode and stops on display or owner drift", async () => {
+  const off = normalizeManualCase1Options(RAW);
+  assert.equal(off.accessMode, "auto_review");
+  assert.equal(off.formalVerification, false);
+  for (const invalid of ["true", 1, null]) assert.throws(() =>
+    normalizeManualCase1Options({ ...RAW, formal_verification: invalid }), TypeError);
+  const on = normalizeManualCase1Options({ ...RAW, formal_verification: true });
+  const actual = { mode: false, checked: "false", access: "auto_review", label: "代理で承認", dialog: false,
+    target: { workspacePath: "fixture", ownerGeneration: "1", sessionId: ID } };
+  assert.equal(manualModesMatch(actual, off), true);
+  assert.equal(manualModesMatch({ ...actual, mode: true, checked: "true" }, on), true);
+  for (const change of [{ label: "フルアクセス" }, { access: "full_access" }, { checked: "true" }, { dialog: true }]) {
+    assert.equal(manualModesMatch({ ...actual, ...change }, off), false);
+  }
+  const args = { driver: { evaluate: async () => structuredClone(actual) }, sink: { record: async () => {} } };
+  await assert.rejects(prepareManualModes({ ...args, options: on }), { code: "manual-mode-mismatch" });
+  const check = await prepareManualModes({ ...args, options: off });
+  await check();
+  for (const target of [null, { ...actual.target, ownerGeneration: 1 }, { ...actual.target, sessionId: "old" }]) {
+    assert.equal(manualModesMatch({ ...actual, target }, off), false);
+  }
+  for (const patch of [{ workspacePath: "other" }, { sessionId: TURN }, { ownerGeneration: "2" }]) {
+    const original = actual.target;
+    actual.target = { ...original, ...patch };
+    await assert.rejects(check(), { code: "manual-mode-changed" });
+    actual.target = original;
+  }
+  actual.label = "フルアクセス";
+  await assert.rejects(check(), { code: "manual-mode-changed" });
 });
 
 test("manual live accepts an explicit context capacity and verifies the effective fixture value", () => {
@@ -72,7 +104,7 @@ test("manual live accepts an explicit context capacity and verifies the effectiv
   const config = manualCase1FixtureConfig(options);
   assert.match(config, /\[model\][\s\S]*context_window = 1000000\n/);
   assert.doesNotMatch(config, /temperature|top_p|top_k|max_tokens|thinking|reasoning|extra_body|request_timeout/);
-  const fields = [{ key: "permissions.access_mode", value: "default" },
+  const fields = [{ key: "permissions.access_mode", value: "auto_review" },
     { key: "model.base_url", value: RAW.provider_base_url }, { key: "model.model", value: RAW.model },
     { key: "model.provider_profile", value: "openai_compatible" }, { key: "model.api_key_env", value: "" },
     { key: "model.context_window", value: "1000000" }];
@@ -119,8 +151,8 @@ test("manual live options bind independent Sub and Approve to explicit models an
     for (const model of [null, "", " padded ", "bad\nmodel", "x".repeat(1025)]) assert.throws(() => normalizeManualCase1Options({ ...RAW, [`${role}_model`]: model }), TypeError);
     for (const key of [null, 7, "Bearer secret", "KEY\nOTHER", "1_INVALID"]) assert.throws(() => normalizeManualCase1Options({ ...RAW, [`${role}_api_key_env`]: key }), TypeError);
   }
-  for (const access_mode of [null, "auto", true, "full-access"]) assert.throws(() => normalizeManualCase1Options({ ...RAW, access_mode }), TypeError);
-  for (const access_mode of ["default", "auto_review", "full_access"]) assert.equal(normalizeManualCase1Options({ ...RAW, access_mode }).accessMode, access_mode);
+  for (const access_mode of [null, "default", "auto", true, "full-access"]) assert.throws(() => normalizeManualCase1Options({ ...RAW, access_mode }), TypeError);
+  for (const access_mode of ["auto_review", "full_access"]) assert.equal(normalizeManualCase1Options({ ...RAW, access_mode }).accessMode, access_mode);
 });
 
 test("manual live preflight compares all configured roles and access mode without requiring legacy unused roles", () => {
@@ -139,7 +171,7 @@ test("manual live preflight compares all configured roles and access mode withou
   assert.deepEqual(manualLiveConfigurationFailures({ config_fields: [...fields, fields.find(field => field.key === "approve.model")] }, options), [{ key: "approve.model", expected: "review", actual: null }]);
   const legacy = normalizeManualCase1Options(RAW);
   const legacyFields = fields.filter(field => !field.key.startsWith("approve.") && !field.key.startsWith("side_chat."))
-    .map(field => field.key === "permissions.access_mode" ? { ...field, value: "default" } : field.key === "model.api_key_env" ? { ...field, value: "" } : field);
+    .map(field => field.key === "model.api_key_env" ? { ...field, value: "" } : field);
   assert.deepEqual(manualLiveConfigurationFailures({ config_fields: legacyFields }, legacy), []);
 });
 
@@ -147,7 +179,17 @@ test("Case1 terminal predicate waits for exact idle owner and does not classify 
   assert.equal(manualCase1TerminalDecision(terminal()), "completed");
   assert.equal(manualCase1TerminalDecision(terminal({ confirmation_visible: true, busy: true })), "approval");
   for (const change of [{ busy: true }, { post_run_refresh_pending: true }, { pending_async_operations: ["refresh"] },
-    { draft_target: { sessionId: TURN } }, { task_activity_state: "running" }]) assert.equal(manualCase1TerminalDecision(terminal(change)), "pending");
+    { workspace_path: "elsewhere" }, { task_activity_state: "running" }]) {
+    assert.equal(manualCase1TerminalDecision(terminal(change)), "pending");
+  }
+  const { run_target, draft_target } = manualCompletionTargets(ID, TURN);
+  for (const patch of [{ sessionId: TURN }, { workspacePath: "elsewhere" }, { ownerGeneration: 1 }]) {
+    assert.equal(manualCase1TerminalDecision(terminal({ draft_target: { ...draft_target, ...patch } })), "pending");
+  }
+  for (const patch of [{ workspacePath: "elsewhere" }, { runtimeOwnerToken: "" }, { permissionConfirmationId: "42" },
+    { expectedState: { ...run_target.expectedState, admissionRevision: "01" } }]) {
+    assert.equal(manualCase1TerminalDecision(terminal({ run_target: { ...run_target, ...patch } })), "pending");
+  }
   assert.equal(manualCase1TerminalDecision(terminal({ run_status_key: "failed" })), "failed");
   const stale = terminal();
   stale.session_usage = { count: 1, visible: true, text: "このチャットの累計: 未計測", title: "まだ記録されていません。", state: "missing" };
@@ -228,11 +270,18 @@ test("Case1 operator review retains the exact public owner and uses the existing
   assert.equal(request.run_target.sessionId, ID);
   surface.projection.confirmation.details[0] = "changed";
   assert.deepEqual(request.request.details, ["python -m unittest"]);
-  for (const [decision, action, focus] of [["approve", "approve-permission", "approve"], ["deny", "abort-permission", "abort"], ["stop", "cancel-run", "stop"]]) {
+  for (const [decision, action] of [["approve", "approve-permission"], ["deny", "abort-permission"], ["stop", "cancel-run"]]) {
     const locator = case1.manualCase1PermissionLocator(request, decision);
-    assert.equal(locator.identity.action, action);
-    assert.equal(locator.identity.focusKey, `permission:42:${focus}`);
-    assert.match(locator.selector, /data-permission-id="42"/);
+    assert.deepEqual(locator.identity, { tag: "BUTTON", action });
+    if (decision === "stop") assert.match(locator.selector, /run-stop-button/);
+    else assert.match(locator.selector, /\.permission-card\[data-permission-id="42"\] \.decision-actions/);
+  }
+  const remote = { ...request, confirmation_id: ID, request: { remote: { id: ID } } };
+  for (const [decision, action] of [["approve", "approve"], ["deny", "deny"], ["stop", "abort"]]) {
+    const locator = case1.manualCase1PermissionLocator(remote, decision);
+    assert.equal(locator.identity.action, `${action}-permission`);
+    assert.equal(locator.identity.focusKey, `permission:${ID}:${action}`);
+    assert.ok(locator.selector.includes(`.permission-confirmation[data-permission-id="${ID}"]`));
   }
   assert.throws(() => case1.manualCase1PermissionRequest({ ...surface.projection, confirmation_id: "other" }));
   assert.throws(() => case1.manualCase1PermissionRequest({ ...surface.projection, run_target: { sessionId: "other" } }));
@@ -257,7 +306,7 @@ test("Case1 prepare leaves workspace empty and uses fresh common fixture owners"
     await scenario.prepare({ context: { root, paths }, sink, phase: "prepared" });
     assert.deepEqual(await readdir(paths.workspace), []);
     assert.deepEqual(await readdir(paths.data), []);
-    assert.match(await readFile(paths.config_file, "utf8"), /access_mode = "default"/);
+    assert.match(await readFile(paths.config_file, "utf8"), /access_mode = "auto_review"/);
     assert.equal(records.find(row => row[0] === "case1-input")[1].provider_owned, false);
     assert.equal(records.find(row => row[0] === "fixture-prepared")[1].identities.sentinel, null);
     await writeFile(path.join(paths.workspace, "unexpected.txt"), "not empty");

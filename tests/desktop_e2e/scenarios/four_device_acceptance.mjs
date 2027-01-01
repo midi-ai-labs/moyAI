@@ -186,7 +186,7 @@ export function createFourDeviceAcceptanceScenario(options = {}) {
         pc.approvedRoot = path.join(pc.context.paths.workspace, "approved-execution"); await mkdir(pc.approvedRoot);
         if (!await pc.driver.evaluate(`document.querySelector('#device-execution details[data-details-key="device-execution-setup"]')?.open`)) await click(pc, { selector: '#device-execution details[data-details-key="device-execution-setup"] > summary', identity: { tag: "DETAILS", detailsKey: "device-execution-setup" } });
         await nativeFolder(pc, action("device-execution-prepare"), pc.approvedRoot);
-        await wait("Review exact hosting directory with ordinary permissions", execution, p => p.review?.access_mode === "default" && sameWindowsPath(p.review.directory, pc.approvedRoot));
+        await wait("Review exact hosting directory with ordinary permissions", execution, p => p.review?.access_mode === "auto_review" && sameWindowsPath(p.review.directory, pc.approvedRoot));
         pc.consentRequested = true; await click(pc, action("device-execution-enable"));
         await wait("Desktop starts its Runner after explicit consent", execution, p => p.can_pause && p.directory && p.review === null, 45000);
         pc.runnerOwner = await pc.runner.capture(pc.runtime.desktop_process_id);
@@ -228,7 +228,8 @@ export function createFourDeviceAcceptanceScenario(options = {}) {
         } else {
           const commands = approval.request.details.filter(value => value.startsWith("Command: ")).map(value => value.slice(9));
           const expectedCommand = pc === a ? KEEPALIVE_COMMAND : INDEPENDENT_COMMAND;
-          if (approval.request.access !== "shell" || commands.length !== 1 || commands[0] !== expectedCommand) throw fail("Scripted approval exceeded its exact controlled command", { approval });
+          if (approval.request.access !== "shell" || commands.length !== 1 || commands[0] !== expectedCommand
+            || !approval.request.details.includes("同じ操作を続けて3回求めています。")) throw fail("Scripted approval exceeded its exact controlled command", { approval });
         }
         state.approvals.add(approval.id); await click(pc, sharedActionTarget("approve", approval.id));
       }
@@ -246,7 +247,10 @@ export function createFourDeviceAcceptanceScenario(options = {}) {
         await page.locator("#discover").click();
         const model = live?.model ?? "shared-workflow";
         await page.locator(`#model option[value=${JSON.stringify(model)}]`).waitFor({ state: "attached" }); await page.locator("#model").selectOption(model);
-        await page.locator("#label").fill("プロジェクトの標準AI"); await page.locator("#allow-tools").check(); await page.locator("#model-system-prompt").fill(MODEL_PROMPT);
+        await page.locator("#label").fill("プロジェクトの標準AI"); await page.locator("#allow-tools").check();
+        const options = page.locator("#register-dialog .registration-options");
+        if (!await options.evaluate(node => node.open)) await options.locator("summary").click();
+        await page.locator("#model-system-prompt").fill(MODEL_PROMPT);
         await page.locator("#register").click(); await page.locator("#model-rows tr").filter({ hasText: "プロジェクトの標準AI" }).waitFor();
         await page.locator('nav a[href="#device-network"]').click(); await page.locator("#network-ip").fill("127.0.0.1"); await page.locator("#network-port").fill(String(hub.networkPort));
         await page.locator("#network-start").click(); await page.locator("#network-stop").waitFor();
@@ -351,6 +355,11 @@ export function createFourDeviceAcceptanceScenario(options = {}) {
           if (["failed", "cancelled"].includes(p.detail?.state)) throw fail("D's independent request failed", { detail: p.detail });
           return p;
         }, p => p.detail?.id === dRootId && p.detail.state === "succeeded", live ? 900000 : 120000);
+        if (!live && (state.approvals.size !== 4 || state.provider.failures.length)) {
+          throw fail("Expected one controlled approval for each retained service and one for D", {
+            approvals: state.approvals.size, failures: state.provider.failures,
+          });
+        }
         const released = await wait("All retained capacity is released", () => projection(d), p => p.status?.environments.every(env => env.occupied === 0), 60000);
         await checkpoint(d, "independent-result-after-release");
         await openSharedJob(a.input, a.driver, a.sink, rootId);

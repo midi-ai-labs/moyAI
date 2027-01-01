@@ -5,9 +5,14 @@ import { ACTION_IDS } from '../../ui/desktop-web/src/actions.ts';
 export function auditGuiCoverage(markdown, actionIds = ACTION_IDS) {
   const cases = markdown.split(/\r?\n/).filter(line => /^\| [A-Z]\d+ \|/.test(line)).map(line => {
     const columns = line.split('|').slice(1, -1).map(column => column.trim());
-    return { id: columns[0], actions: [...columns[1].matchAll(/`([a-z][a-z0-9-]+)`/g)].map(match => match[1]),
-      state: columns[2], operation: columns.length === 4 ? columns[2] : columns[3],
-      expected: columns.length === 4 ? columns[3] : columns[4] };
+    // The X table combines target and state. A short action row
+    // is missing a column and cannot use its operation as its precondition.
+    const cross = columns[0].startsWith('X');
+    const actions = cross ? [] : [...(columns[1] ?? '').matchAll(/`([^`]+)`/g)].map(match => match[1]);
+    const offset = cross ? 1 : 2;
+    return { id: columns[0], actions,
+      state: columns[offset], operation: columns[offset + 1],
+      expected: columns.length === offset + 3 && columns[1] ? columns[offset + 2] : undefined };
   });
   const actual = new Set(cases.flatMap(row => row.actions));
   const expected = new Set(actionIds);

@@ -90,8 +90,8 @@ export function assertRawDragProbe(snapshot, afterSequence) {
 }
 
 // The current shared input owner supports only semantic-target center clicks.
-// PRE has no stable input identity; keep this glyph-bounded delivery local to
-// this one scenario, with no retry, native helper or weakened shared guard.
+// Text selections in the prompt preview and streamed answer use measured
+// glyphs, with no click retry or native helper.
 export async function rawMouse(cdp, start, end = start) {
   let pressed = false, releaseIssued = false, last = start;
   const send = (type,point,buttons) => cdp.call('Input.dispatchMouseEvent', {

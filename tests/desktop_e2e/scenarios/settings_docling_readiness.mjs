@@ -187,7 +187,7 @@ supports_images = false
 parallel_tool_calls = false
 
 [permissions]
-access_mode = "default"
+access_mode = "auto_review"
 
 [multi_agent]
 enabled = false

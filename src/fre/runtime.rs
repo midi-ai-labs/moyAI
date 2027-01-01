@@ -14,17 +14,33 @@ pub(crate) struct Verifiers {
     pub(super) lean_root: PathBuf,
 }
 
+#[cfg(test)]
+tokio::task_local! { static TEST_Z3: PathBuf; }
+
 impl Verifiers {
+    #[cfg(test)]
+    pub(crate) async fn with_test_z3<T>(path: PathBuf, run: impl Future<Output = T>) -> T {
+        TEST_Z3.scope(path, run).await
+    }
+
     pub(crate) fn installed(cancel: tokio_util::sync::CancellationToken) -> Result<Self, Failure> {
         let app = std::env::current_exe()?;
         let dir = app
             .parent()
             .ok_or_else(|| Failure::Backend("no application directory".into()))?;
         let root = verifier_root(dir);
+        // Exercise the approved local tools in place without staging copies beside the test binary.
+        #[cfg(test)]
+        let root = std::env::var_os("MOYAI_TEST_FRE_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or(root);
+        let z3 = root.join("z3.exe");
+        #[cfg(test)]
+        let z3 = TEST_Z3.try_with(Clone::clone).unwrap_or(z3);
         Ok(Self {
             cancel,
             launches: Default::default(),
-            z3: root.join("z3.exe"),
+            z3,
             lean_root: root.join("lean"),
         })
     }

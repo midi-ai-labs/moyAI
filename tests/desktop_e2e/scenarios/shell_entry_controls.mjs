@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { DesktopE2eError } from '../core/execution.mjs';
 import { waitForObservation } from '../core/deadline.mjs';
-import { WebviewInput, assertTrustedProbeSequence, assertTrustedTextInsertion } from '../drivers/webview_input.mjs';
+import { WebviewInput, pressTrustedKey, assertTrustedProbeSequence, assertTrustedTextInsertion } from '../drivers/webview_input.mjs';
 import { DesktopCommandProbe } from '../drivers/desktop_command_probe.mjs';
 import { prepareShellBaseline, acquireInteractiveShell, requestGracefulExit, quiesceShellBaseline } from './shell_baseline.mjs';
 import { captureScenarioScreenshot } from './observations.mjs';
@@ -40,6 +40,19 @@ export async function observeShellEntryControls(cdp) {
       visible_dialogs:[...document.querySelectorAll('[role="dialog"]')].filter(visible).map(el=>({label:el.getAttribute('aria-label'),labelledby:el.getAttribute('aria-labelledby'),modal:el.dataset.modal})),
       palette:visible(palette),search:palette?.querySelector('#local-search')?.value??null,
       palette_actions:[...(palette?.querySelectorAll('button[data-focus-key^="palette-action:"]')??[])].map(el=>({id:el.dataset.action,disabled:el.disabled})),
+      history: projection.overlay === "mcp_history" ? {
+        selected: Array.from(document.querySelectorAll('.mcp-history-modal button[data-action="mcp-history-direction"][aria-pressed="true"]'), el => el.dataset.value),
+        focus: document.activeElement?.dataset.value,
+        blocked: ["previous", "next", "stop", "export"].map(name => document.getElementById("mcp-history-" + name)?.disabled),
+        refresh: document.getElementById("mcp-history-refresh")?.disabled === false,
+        message: document.querySelector(".mcp-history-list .mcp-history-empty")?.innerText,
+        peerEditor: !!document.querySelector(".mcp-history-modal [data-mcp-peer-field]"),
+      } : null,
+      focused: {
+        titlebar: document.activeElement?.closest('.app-titlebar') ? document.activeElement.dataset.action : null,
+        menu: document.activeElement?.closest('[data-titlebar-menu]')?.dataset.titlebarMenu ?? null,
+        prompt: document.activeElement === document.querySelector('section.composer #prompt'),
+      },
       menus:[...document.querySelectorAll('[data-titlebar-menu]')].filter(visible).map(el=>el.dataset.titlebarMenu),
       errors:[...document.querySelectorAll('.fatal,.ui-error-notice:not([hidden])')].filter(visible).map(el=>el.textContent)
     };
@@ -52,7 +65,7 @@ export function entryDestinationMatches(surface,plan,{newChatWorkspace=null}={})
   const quickChat=plan.action!=='new-chat' || (typeof newChatWorkspace==='string'
     && path.normalize(p.workspace_path)===path.normalize(newChatWorkspace)
     && path.normalize(p.draft_target.workspacePath)===path.normalize(newChatWorkspace)
-    && p.draft_target.sessionId===null && p.thread_empty===true && surface.prompt==='');
+    && p.draft_target.sessionId===null && p.thread_empty===true && surface.prompt==='' && surface.focused?.prompt===true);
   return settled && quickChat && surface.errors.length===0 && (plan.overlay===undefined||surface.projection.overlay===plan.overlay)
     && (plan.heading===undefined||surface.headings.includes(plan.heading))
     && (plan.collapsed===undefined||surface.collapsed===plan.collapsed)
@@ -76,6 +89,61 @@ async function wait(cdp,label,accept){
 async function click(input,locator){const start=(await input.snapshotProbe()).sequence;await input.click(locator);return assertTrustedProbeSequence(await input.snapshotProbe(start),{afterSequence:start,expected:trustedClickProbeEvents(locator)});}
 async function chord(input,key){await input.keyDown('Control');try{await input.pressKey(key);}finally{await input.keyUp('Control');}}
 
+async function checkMenuFocus({ cdp, input, commands, sink, owner }) {
+  for (const [key, modifier, target] of [
+    ["Tab", null, "show-view-menu"], ["Tab", "Shift", "show-file-menu"], ["Escape", null, "show-edit-menu"],
+  ]) {
+    const before = await observeShellEntryControls(cdp);
+    const start = (await commands.snapshot()).sequence;
+    await click(input, { selector: '.app-titlebar button[data-action="show-edit-menu"]',
+      identity: { tag: 'BUTTON', action: 'show-edit-menu' } });
+    await wait(cdp, "The Edit menu receives keyboard focus", state =>
+      state.projection.overlay === "edit_menu" && state.focused.menu === "edit" && state.menus.includes("edit"));
+    const gesture = await pressTrustedKey(input, { key, modifier });
+    const arrived = await wait(cdp, "Closing Edit returns focus to " + target, state =>
+      state.projection.overlay === "none" && state.focused.titlebar === target && !state.menus.length && !state.errors.length);
+    const snapshot = await commands.snapshot(start);
+    if (snapshot.dropped_through > start || !isDeepStrictEqual(snapshot.calls.map(call => call.command),
+        ["show_edit_menu", "close_overlay"]) || !emptyShellContentPreserved(before, arrived)) {
+      throw failure("Menu focus navigation must only open and close its own overlay", { key, modifier, target, snapshot });
+    }
+    await sink.record("menu-keyboard-focus", { key, modifier, gesture, focused: arrived.focused, calls: snapshot.calls },
+      { phase: "executing", owner });
+  }
+}
+
+export function emptyHistoryMatches(surface, direction, focusRequired = true) {
+  const history = surface?.history;
+  return (direction === "instruction" || direction === "execution")
+    && surface?.projection?.overlay === "mcp_history" && surface.errors?.length === 0
+    && history?.selected.length === 1 && history.selected[0] === direction
+    && (!focusRequired || history.focus === direction)
+    && history.blocked.length === 4 && history.blocked.every(value => value === true)
+    && history.refresh === true && !history.peerEditor
+    && history.message?.includes(direction === "instruction" ? "指示した履歴はありません" : "受け付けた実行履歴はありません");
+}
+
+async function exerciseHistory({ cdp, input, commands, sink, owner }) {
+  const initial = await wait(cdp, "History opens on the instruction list with keyboard focus",
+    state => emptyHistoryMatches(state, "instruction"));
+  const proof = [];
+  for (const [direction, operation] of [["execution", "direction"], ["execution", "refresh"], ["instruction", "direction"]]) {
+    const id = "mcp-history-" + (operation === "refresh" ? operation : direction);
+    const afterSequence = (await commands.snapshot()).sequence;
+    await click(input, { selector: "#" + id, identity: { tag: "BUTTON", id, action: "mcp-history-" + operation } });
+    const after = await wait(cdp, "Empty history selection remains on " + direction,
+      state => emptyHistoryMatches(state, direction, operation === "direction"));
+    const snapshot = await commands.snapshot(afterSequence);
+    if (snapshot.dropped_through > afterSequence || !snapshot.calls.length
+      || !snapshot.calls.every(call => call.command === "mcp_history_list"
+        && isDeepStrictEqual(call.args, { direction, offset: 0, anchor: null }))) {
+      throw failure("The empty history transition may only read its selected local list", { direction, snapshot });
+    }
+    proof.push({ direction, operation, history: after.history, reads: snapshot.calls.length });
+  }
+  await sink.record("empty-history-directions", { initial: initial.history, proof }, { phase: "executing", owner });
+}
+
 function createEntryScenario(kind){
   const id=`navigation.${kind}-entry-controls`,owner=`scenario:${id}`,plan=kind==='menu'?SHELL_MENU_ENTRY_PLAN:SHELL_PALETTE_ENTRY_PLAN;
   let cleanup={input:'pass',resources:[]};
@@ -84,12 +152,13 @@ function createEntryScenario(kind){
     async execute({context,driver:cdp,sink}){
       await acquireInteractiveShell({context,driver:cdp,sink},{evidenceOwner:owner,screenshotStem:`${kind}-entry-shell`});
       const input=new WebviewInput(cdp,{probeId:id,maxProbeEvents:8192});
-      const commands=new DesktopCommandProbe(cdp,{probeId:id,commands:[...new Set([...plan.map(row=>row.command).filter(Boolean),'submit_prompt','submit_side_chat','cancel_run','cancel_side_chat'])]});
+      const commands=new DesktopCommandProbe(cdp,{probeId:id,commands:[...new Set([...plan.map(row=>row.command).filter(Boolean),'show_edit_menu','close_overlay','show_mcp_history','mcp_history_list','mcp_history_stop','mcp_history_export','mcp_history_detail','submit_prompt','submit_side_chat','cancel_run','cancel_side_chat'])]});
       let primary=null;
       try{
         await input.installProbe();await commands.install();
         const initial=await observeShellEntryControls(cdp);
         if(!initial.collapsed||initial.projection.session_search_include_archived)throw failure('Fixture must begin with closed output and ordinary session search',initial);
+        if (kind === 'menu') await checkMenuFocus({ cdp, input, commands, sink, owner });
         for(let index=0;index<plan.length;index++){
           const entry=plan[index],before=await observeShellEntryControls(cdp);
           let target;
@@ -115,11 +184,14 @@ function createEntryScenario(kind){
           if(calls.some(call=>['submit_prompt','submit_side_chat','cancel_run','cancel_side_chat'].includes(call.command)))throw failure('Navigation entry must not start or stop a task',calls);
           if(!emptyShellContentPreserved(before,arrived,{newChat:entry.action==='new-chat'}))throw failure('Entry changed unrelated shell content',{entry,before,arrived});
           await captureScenarioScreenshot({cdp,sink,name:`${kind}-entry-${String(index+1).padStart(2,'0')}-${entry.action}`,owner});
+          if (kind === "menu" && entry.action === "show-mcp-history") {
+            await exerciseHistory({ cdp, input, commands, sink, owner });
+          }
           if(arrived.projection.overlay!=='none'){
             await input.pressKey('Escape');
             await wait(cdp,'Entry overlay closes back to shell',state=>state.projection.overlay==='none'&&!state.palette&&state.menus.length===0&&state.visible_dialogs.length===0&&state.errors.length===0);
           }
-          await sink.record('shell-entry-verified',{kind,entry,gesture,commands:calls,destination:{overlay:arrived.projection.overlay,headings:arrived.headings,dialogs:arrived.visible_dialogs,collapsed:arrived.collapsed,archived:arrived.projection.session_search_include_archived,workspace:arrived.projection.workspace_path,draft_target:arrived.projection.draft_target,navigation_loading:arrived.projection.navigation_loading,pending_async_operations:arrived.projection.pending_async_operations},closed:true},{phase:'executing',owner});
+          await sink.record('shell-entry-verified',{kind,entry,gesture,commands:calls,destination:{overlay:arrived.projection.overlay,focused:arrived.focused,headings:arrived.headings,dialogs:arrived.visible_dialogs,collapsed:arrived.collapsed,archived:arrived.projection.session_search_include_archived,workspace:arrived.projection.workspace_path,draft_target:arrived.projection.draft_target,navigation_loading:arrived.projection.navigation_loading,pending_async_operations:arrived.projection.pending_async_operations},closed:true},{phase:'executing',owner});
         }
         await sink.record('shell-entry-limits',{kind,verified:plan.map(row=>row.action),not_run:['session-required Side Chat/session settings/archive/rollback/fork/rejoin entries','runtime-sensitive send/stop/steer/review entries','OS file picker/folder/exit entries','Provider model retrieval/apply/save palette entries'],scope:'Only individual activated entries in the declared idle empty-shell fixture, not every menu/palette action.'},{phase:'executing',owner});
         return {acquisition:'pass',oracle:'pass',manual:'not_required'};

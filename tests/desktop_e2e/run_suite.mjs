@@ -9,21 +9,37 @@ import { normalizeDesktopIsolation } from "./core/desktop_isolation.mjs";
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const smoke = Object.freeze([
   "input.pointer-keyboard", "input.command-palette-insertion", "prompt-review.raw-interaction",
-  "settings.preferences-config", "run.stop", "run.next-turn",
+  "settings.preferences-config", "run.stop", "run.next-turn", "run.plan-review",
 ]);
-const regression = Object.freeze([...smoke,
+
+// The package runs every local case with an automatic verdict. Keep the
+// controls-only manual suite here: it uses two scripted turns and no live model.
+const release = Object.freeze([...smoke,
+  "run.plan-review-verified", "run.next-prompt", "run.latest-message-edit", "manual.suite-controls",
+  "shell.baseline", "shell.about", "shell.formal-verification", "shell.startup-report",
+  "shell.lynx", "shell.managed-lifecycle", "shell.update-preparation",
   "navigation.menu-entry-controls", "navigation.palette-entry-controls",
-  "navigation.workspace-controls", "navigation.modal-keyboard-controls", "navigation.external-sidebar-stop",
+  "history.restart-prepend", "history.terminal-reconcile", "history.tool-operation-failure",
+  "prompt-review.cancel", "side-chat.quote", "side-chat.session",
+  "provider.chat-tool-continuation", "provider.responses-progress", "provider.responses-compaction-retry", "provider.restart",
+  "permission.restart-guardian", "permission.restart-guardian-chat",
+  "permission.guardian-handoff-approve", "permission.guardian-handoff-abort",
+  "permission.guardian-handoff-comment", "permission.guardian-handoff-stop",
+  "settings.preferences", "settings.memory", "settings.session", "settings.session-discard-close", "settings.docling-readiness",
   "settings.field-controls", "settings.initial-field-controls", "settings.session-field-controls", "settings.temporary-apply-controls",
-  "side-chat.session", "provider.chat-tool-continuation", "provider.responses-progress",
+  "settings.additional-controls", "settings.initial-additional-controls",
+  "file-view.tabs-diff-mermaid", "visual.layout-contract",
 ]);
-// scripts/package-release.ps1 runs this suite against the Desktop binary it ships
-// and accepts only a full pass. It holds the scenarios that decide automatically and
-// need no live model, peer PC or scenario config. Cases that wait for a person's
-// visual review stay in regression.
-const release = Object.freeze([
-  ...regression.filter(id => !["navigation.workspace-controls", "navigation.modal-keyboard-controls", "navigation.external-sidebar-stop"].includes(id)),
-  "file-view.tabs-diff-mermaid", "shell.update-preparation", "visual.layout-contract",
+
+// These cases also have an automatic verdict, but still need a human to judge
+// the captured presentation. Automation-only CI must preserve that distinction.
+const regression = Object.freeze([...release,
+  "agent.interrupt", "main.steer-controls", "main.goal-query", "main.palette-run-controls",
+  "navigation.session-management", "navigation.workspace-controls", "navigation.modal-keyboard-controls",
+  "navigation.running-controls", "navigation.shortcut-row-controls",
+  "navigation.external-rejoin", "navigation.external-sidebar-stop", "navigation.external-palette-rejoin",
+  "history.rail-controls", "output.history-navigation", "review.uncommitted-controls",
+  "prompt-review.entries-enhanced", "prompt-review.submit-raw", "prompt-review.submit-enhanced",
 ]);
 export const GUI_SUITES = Object.freeze({ smoke, regression, release });
 

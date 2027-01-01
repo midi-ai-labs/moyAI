@@ -19,7 +19,7 @@ const fail = message => new DesktopE2eError("product", "device-execution-mismatc
 export function managedExecutionReady(projection, projectId) {
   return projection?.state === "ready" && projection.can_pause === true && projection.accepting === true
     && projection.projects.some(row => row.id === projectId && row.can_control && row.can_execute && row.preparation_state === "ready" && row.environment_id)
-    && projection.access_mode === "default" && typeof projection.directory === "string" && projection.review === null;
+    && projection.access_mode === "auto_review" && typeof projection.directory === "string" && projection.review === null;
 }
 export function oneTimeExecutionSetup(calls) {
   const commands = calls.filter(call => call.command === "device_execution_command").map(call => call.args?.request?.kind);
@@ -183,7 +183,7 @@ export function createDeviceExecutionScenario(options = {}) {
         const detail = { selector: '#device-execution details[data-details-key="device-execution-setup"] > summary', identity: { tag: "DETAILS", detailsKey: "device-execution-setup" } };
         if (!await cdp.evaluate(`document.querySelector('#device-execution details[data-details-key="device-execution-setup"]')?.open`)) await trustedClick(state.input, cdp, detail, sink);
         const native = await chooseFolder(action("device-execution-prepare"), approvedRoot);
-        const prepared = await wait("Native review identifies the requested scope", projection, p => p.review?.access_mode === "default" && path.resolve(p.review.directory) === approvedRoot);
+        const prepared = await wait("Native review identifies the requested scope", projection, p => p.review?.access_mode === "auto_review" && path.resolve(p.review.directory) === approvedRoot);
         await captureScenarioScreenshot({ cdp, sink, name: "execution-one-time-consent", owner: OWNER });
         state.consentRequested = true;
         state.consentParentProcessId = runtime.desktop_process_id;

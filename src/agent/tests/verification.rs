@@ -1638,12 +1638,20 @@ async fn an_invalid_shape_or_oversize_citation_never_starts_a_verifier() {
             consult("pause"),
             reply(QUESTION),
         ],
-    )
-    .await;
+    );
+    // Identity is read before parsing. Only this task gets a non-executable file to hash.
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    let run = crate::fre::Verifiers::with_test_z3(fixture.path().to_owned(), run).await;
     assert!(last_check(&run, 1).contains("expected type"));
     assert!(last_check(&run, 2).contains("上限"));
     let rejected = last_check(&run, 3);
-    assert!(rejected.contains("評価できません") && !rejected.contains("式の上での帰結"));
+    assert!(
+        rejected.contains("評価できません")
+            && rejected.contains("left.expr")
+            && rejected.contains("assert")
+            && !rejected.contains("式の上での帰結"),
+        "{rejected}"
+    );
     let row = &ledger(&run)[0];
     assert_eq!(row["launches"], 0);
     assert_eq!(row["evaluations"], json!([]));

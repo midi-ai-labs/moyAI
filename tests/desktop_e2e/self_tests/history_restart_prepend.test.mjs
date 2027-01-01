@@ -12,6 +12,7 @@ import {
   historyFixtureThresholdReached,
   historyFixtureTurnDecision,
   historyPrependTranscriptFailures,
+  historyReadingPositionMatches,
   historyRestartFixtureTurns,
   historyRestartOwner,
 } from "../scenarios/history_restart_prepend.mjs";
@@ -155,6 +156,19 @@ test("history restart owner and previous-page command use one exact selected row
   assert.equal(historyRestartOwner(projection({
     session_rows: [{ session_id: SESSION_ID, admission_revision: "9" }],
   })), null);
+});
+
+test("older history keeps the same visible answer instead of jumping to the end or duplicating it", () => {
+  const anchor = { id: "answer-18", text: "reply", visible: true, top: 32 };
+  const view = { next: false, answers: [anchor], remaining: 600 };
+  assert.equal(historyReadingPositionMatches(anchor, view), true);
+  assert.equal(historyReadingPositionMatches(undefined, view), false);
+  for (const change of [{ id: "answer-17" }, { text: "different" }, { top: 34 }, { visible: false }]) {
+    assert.equal(historyReadingPositionMatches(anchor, { ...view, answers: [{ ...anchor, ...change }] }), false);
+  }
+  for (const change of [{ remaining: 0 }, { answers: [] }, { answers: [anchor, anchor] }, { next: true }]) {
+    assert.equal(historyReadingPositionMatches(anchor, { ...view, ...change }), false);
+  }
 });
 
 test("history prepend requires real transcript growth and an unchanged durable suffix", () => {

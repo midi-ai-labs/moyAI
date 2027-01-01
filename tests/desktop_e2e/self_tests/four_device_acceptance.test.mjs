@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { ANALYSIS_INPUT, ANALYSIS_EXPECTED, analysisJobId, sameAnalysisJobId, inputHash, resultAccepted, validateManifest, loopbackUrl } from "../fixtures/three_node_acceptance.mjs";
-import { controlReply, KEEPALIVE_COMMAND } from "../fixtures/four_device_control.mjs";
+import { controlReply, KEEPALIVE_COMMAND, INDEPENDENT_COMMAND } from "../fixtures/four_device_control.mjs";
 import { approvalReviewRoot, foreignInspectionName, foreignOriginViewAccepted, foreignRootArrived, normalizeFourDeviceOptions, projectOverview, sameWindowsPath, fourDeviceLayout } from "../scenarios/four_device_acceptance.mjs";
 import { applicationProcessOwners, captureComponent, commandIdentifiesEntrypoint, listenerMatchesUrl, submitAnalysisThroughUi } from "../scenarios/three_node_app_oracle.mjs";
 import { captureScenarioScreenshot } from "../scenarios/observations.mjs";
@@ -293,4 +293,48 @@ test("overview carries stable role IDs while scripted controls never generate an
   assert.equal(JSON.parse(child.delta.tool_calls[0].function.arguments).command, KEEPALIVE_COMMAND);
   assert.equal(JSON.parse(child.delta.tool_calls[0].function.arguments).retain_after_turn, true);
   assert.equal(child.delta.tool_calls[0].function.name, "shell_start");
+});
+
+test("shared previews and inspections require distinct ordered receipts and exact review evidence", () => {
+  for (const [prompt, name, args] of [
+    ["four-device-child:worker", "shell_start", { command: KEEPALIVE_COMMAND, retain_after_turn: true, timeout_ms: 600000 }],
+    ["ファイルやサービスは変更しないでください", "shell", { command: INDEPENDENT_COMMAND }],
+  ]) {
+    const messages = [{ role: "user", content: prompt }];
+    const review = { messages: [
+      { role: "system", content: "independent permission guardian" },
+      { role: "user", content: JSON.stringify({
+        tool_request: { tool_name: name, arguments: args },
+        execution_facts: { access: "shell", outside_workspace: false, process_sandbox_after_approval: "workspace_write",
+          risks: ["network", "external_connection"] },
+        action_evidence: { arguments: ["-NoProfile", "-Command", args.command] },
+      }) },
+    ] };
+    assert.equal(JSON.parse(controlReply(review, {}).delta.content).risk_level, "high");
+    assert.throws(() => controlReply({ ...review, tools: [{ function: { name } }] }, {}), /separate/);
+    const wrong = structuredClone(review);
+    const payload = JSON.parse(wrong.messages[1].content);
+    payload.tool_request.arguments.command = "Get-Date";
+    wrong.messages[1].content = JSON.stringify(payload);
+    assert.throws(() => controlReply(wrong, {}), /Unexpected/);
+
+    const success = name === "shell_start"
+      ? JSON.stringify({ state: "running", process_id: "test-process" })
+      : `Command: ${args.command}\nExit code: 0`;
+    for (const reason of ["外部との通信を伴う操作です。", "同じ操作は確認済みか、確認中です。", null]) {
+      const call = controlReply({ messages }, {}).delta.tool_calls[0];
+      assert.equal(call.function.name, name);
+      assert.deepEqual(JSON.parse(call.function.arguments), args);
+      const receipt = { role: "tool", tool_call_id: call.id, content: success };
+      if (reason) {
+        assert.throws(() => controlReply({ messages: [...messages, receipt] }, {}), /not deferred/);
+        receipt.content = reason + "この操作は実行していません。";
+      } else {
+        assert.throws(() => controlReply({ messages: [...messages, { ...receipt, content: "{}" }] }, {}), /No active|No successful/);
+      }
+      messages.push(receipt);
+    }
+    assert.equal(controlReply({ messages }, {}).finish, "stop");
+    assert.throws(() => controlReply({ messages: [...messages, messages.at(-1)] }, {}), /receipt order/);
+  }
 });

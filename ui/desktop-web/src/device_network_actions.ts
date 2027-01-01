@@ -29,7 +29,11 @@ async function request(context: ActionContext, pending: NonNullable<DeviceNetwor
     } else if (pending === "receiver") local.notice = projection.receiver.enabled ? "受付設定を保存しました。稼働状態を確認してください。" : "受付をOFFにしました。実行中タスクの停止完了は経路の状態を確認してください。";
     else if (pending === "select") {
       const peer = projection.peers.find(row => devicePeerKey(row) === local.selectionKey);
-      local.notice = peer ? `${peer.display_name}の利用を${peer.selected ? "ON" : "OFF"}で保存しました。次の依頼から適用されます。` : "利用先の選択を保存しました。最新の端末一覧を確認してください。";
+      if (args.enabled === false) {
+        if (!projection.error && !peer?.selected) local.notice = "このPCの保存済み利用先を削除しました。Hubの許可、過去の履歴、実行中の仕事は変更していません。";
+      } else {
+        local.notice = peer ? `${peer.display_name}の利用を${peer.selected ? "ON" : "OFF"}で保存しました。次の依頼から適用されます。` : "利用先の選択を保存しました。最新の端末一覧を確認してください。";
+      }
     }
     else if (pending === "leave") {
       local.leaveConfirmed = false;
@@ -107,7 +111,6 @@ export async function deleteSavedDevicePeer(context: ActionContext, key: string)
   if (!peer || !local.projection || local.deletePeerKey !== key) return;
   await request(context, "select", "device_network_select", { deviceId: peer.device_id, profileId: peer.profile_id,
     enabled: false, ...deviceNetworkTarget(local.projection) });
-  if (!local.error) { local.deletePeerKey = ""; local.notice = "このPCの保存済み利用先を削除しました。Hubの許可、過去の履歴、実行中の仕事は変更していません。"; context.rerender(); }
 }
 /** Uses the application's existing snapshot cadence; no independent network timer. */
 export async function refreshDeviceNetworkJobs(context: ActionContext): Promise<void> {

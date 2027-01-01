@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { renderPlanProjection } from "../src/render.ts";
-import type { DesktopWebState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 
 test("canonical plan projection stays separate from runtime activity", () => {
-  const html = renderPlanProjection({
+  const html = renderPlanProjection(desktopState({
     plan: {
       explanation: "Inspect <owners> first",
       steps: [
@@ -14,7 +14,7 @@ test("canonical plan projection stays separate from runtime activity", () => {
         { step: "Verify", status: "pending" },
       ],
     },
-  } as DesktopWebState);
+  }));
 
   assert.match(html, /aria-labelledby="output-plan-heading"/);
   assert.match(html, /<h3 id="output-plan-heading">計画<\/h3>/);

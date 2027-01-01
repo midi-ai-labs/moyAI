@@ -3,12 +3,10 @@ import path from "node:path";
 import { lstat, readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { waitForObservation } from "../core/deadline.mjs";
-import { canonicalU64, canonicalUlid } from "../core/canonical_identity.mjs";
+import { canonicalUlid } from "../core/canonical_identity.mjs";
 import { DesktopE2eError } from "../core/execution.mjs";
-import { assertExactDesktopCommandSequence } from "../drivers/desktop_command_probe.mjs";
 import { WebviewInput } from "../drivers/webview_input.mjs";
-import { manualLiveClick, manualLiveExportTranscript, manualLivePermissionLocator,
-  manualLivePermissionRequest, manualLiveTranscriptResult } from "../drivers/manual_live_session.mjs";
+import { manualLiveClick, manualLiveExportTranscript, manualLiveTranscriptResult } from "../drivers/manual_live_session.mjs";
 import { runReadOnlySqlite } from "./permission_temp_write.mjs";
 import { captureScenarioScreenshot, observePermissionSurface } from "./observations.mjs";
 import { acquireInteractiveShell } from "./shell_baseline.mjs";
@@ -46,6 +44,7 @@ export function shellProjectionAccuracyCall(context, mode) {
     command: `1..${v.success ? 5 : 10}|Out-Null; Test-Path 'HKLM:\\SOFTWARE'|Out-Null; uv run --offline --no-project python -Bc "'g2.move_player';import shell_sgr_fixture"`,
     workdir: context.paths.workspace,
   }, outputMarker: v.success ? v.marker : "lifecycle_status: completed\nkind: process_exit_nonzero\nautomatic_retry: false\nexit_code: 1",
+  expectedPermissionRisks: ["external_connection", "unclassified_shell"],
   outputMaxBytes: OUTPUT_MAX_BYTES, responseText: v.response };
 }
 
@@ -53,46 +52,25 @@ export function shellProjectionHasSgr(text) {
   return typeof text === "string" && /\u001b|\u009b|\[(?:[0-9]{1,3};)*[0-9]{0,3}m/u.test(text);
 }
 
-export function shellProjectionPermissionFailures(sample, call, { includeDom = true } = {}) {
-  const surface = sample?.surface, p = surface?.projection, d = surface?.dialog;
-  const failures = [];
-  if (exactTurnOwner(p, "turn") === null || p?.confirmation_visible !== true
-    || !canonicalU64(p.confirmation_id) || p.confirmation?.remote) failures.push("permission-owner-mismatch");
-  if (p?.confirmation?.outside_workspace !== false
-    || !isDeepStrictEqual(p?.confirmation?.risks, ["external connection/setup", "unclassified dynamic/indirect shell construct"])) failures.push("permission-risk-mismatch");
-  const targets = p?.confirmation?.targets;
-  const pathKey = value => value.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
-  if (!Array.isArray(targets)
-    || !targets.some(target => typeof target === "string" && pathKey(target) === pathKey(call.arguments.workdir))
-    || targets.some(target => typeof target !== "string" || pathKey(target) === "m:/software")) failures.push("permission-target-mismatch");
-  if (!p?.confirmation?.details?.includes(`Command: ${call.arguments.command}`)) failures.push("permission-command-mismatch");
-  if (includeDom) {
-    if (d?.count !== 1 || !d.visible || d.busy || d.id !== p?.confirmation_id
-      || !d.command?.includes(call.arguments.command)) failures.push("permission-command-mismatch");
-    for (const action of ["approve-permission", "abort-permission"]) {
-      const buttons = d?.buttons?.filter(button => button.action === action) ?? [];
-      if (buttons.length !== 1 || !buttons[0].visible || !buttons[0].enabled) failures.push(`permission-button:${action}`);
-    }
-  }
-  const first = sample?.ledger?.[0];
-  if (sample?.ledger?.length !== 1 || first?.method !== "POST" || first.route !== "chat_completions"
-    || first.contract?.pass !== true || first.contract.role !== "chat_tool_initial"
-    || first.response_phase !== "completed" || first.response_status !== 200) failures.push("effect-continuation-before-approval");
-  if (surface?.errors !== 0) failures.push("visible-permission-error");
-  return failures;
+function reviewedShell(ledger) {
+  const [first, review, continuation] = ledger ?? [];
+  const payload = review?.contract?.role_evidence?.payload;
+  if (ledger?.length !== 3 || first?.contract?.role !== "chat_tool_initial"
+    || continuation?.contract?.role !== "chat_continuation" || review?.route !== "chat_completions"
+    || review.method !== "POST" || review.pathname !== "/v1/chat/completions" || review.query_present !== false
+    || review.contract?.role !== "guardian_review" || !review.contract.pass
+    || review.response_phase !== "completed" || review.response_status !== 200
+    || !payload?.pass || !payload.tool_request_matches || !payload.execution_facts_match
+    || !payload.action_evidence_matches || !payload.history_absent || !payload.targets_only_cwd_and_executables) return false;
+  return true;
 }
 
-export function shellProjectionPermissionDecision(sample, call) {
-  const surface = sample?.surface, p = surface?.projection, d = surface?.dialog;
-  if (surface?.errors > 0) return "fail";
-  if (p?.confirmation_visible !== true) return "pending";
-  if (shellProjectionPermissionFailures(sample, call, { includeDom: false }).length) return "fail";
-  // desktop_state may expose a new confirmation before the ordinary renderer
-  // has inserted its dialog. Wait within the existing observation deadline.
-  if (d?.count === 0) return "pending";
-  if (d?.count !== 1 || d.id !== p.confirmation_id) return "fail";
-  if (d.visible !== true || d.busy === true) return "pending";
-  return shellProjectionPermissionFailures(sample, call).length === 0 ? "pass" : "fail";
+export function shellProjectionPermissionFailures(sample) {
+  const failures = [];
+  if (!reviewedShell(sample?.ledger)) failures.push("review-mismatch");
+  if (sample?.surface?.projection?.confirmation_visible !== false || sample.surface.projection.confirmation_id !== null
+    || sample.surface.dialog?.count !== 0 || sample.surface.errors !== 0) failures.push("unexpected-permission-ui");
+  return failures;
 }
 
 function blockingFailure(surface) {
@@ -116,7 +94,8 @@ export function shellProjectionAccuracyFailures(sample, { mode, phase = "held", 
   const owner = exactTurnOwner(p, held ? "turn" : "idle"), failures = [];
   const users = rows(p, "user"), assistants = rows(p, "assistant"), errors = rows(p, "error");
   const summaries = rows(p, held ? "work_summary_running" : "work_summary_completed");
-  if (!exactChatToolContinuationLedger(sample?.ledger, ["completed", held ? "held" : "completed"], OUTPUT_MAX_BYTES)) failures.push("provider-ledger-not-exact");
+  if (!reviewedShell(sample?.ledger) || !exactChatToolContinuationLedger([sample.ledger[0], sample.ledger[2]],
+    ["completed", held ? "held" : "completed"], OUTPUT_MAX_BYTES)) failures.push("provider-ledger-not-exact");
   if (blockingFailure(surface) || owner === null || (held
     ? p?.busy !== true || p.run_status_key !== "running" || p.task_activity_state !== "running"
     : !terminalSettled(surface))) failures.push("run-owner-mismatch");
@@ -170,7 +149,8 @@ export function shellProjectionCanonicalEvidence(rawRows, call, mode) {
   if (!canonicalUlid(c?.call_id) || c?.tool_name !== "shell" || c?.arguments_json !== JSON.stringify(call.arguments)) failures.push("canonical-call-mismatch");
   if (o?.call_id !== c?.call_id || o?.status !== "completed" || o?.success !== v.success
     || o?.metadata?.success !== v.success || metadata?.success !== v.success || metadata?.exit_code !== v.code
-    || metadata?.effect_started !== true || metadata?.sandbox !== "unrestricted"
+    || metadata?.effect_started !== true || metadata?.cleanup_failed !== false
+    || !/^workspace_write\(.*\bnetwork=reviewed\b.*\)$/u.test(metadata?.sandbox ?? "")
     || typeof o?.output_text !== "string" || !o.output_text.includes(`\u001b[${v.color}m${v.marker}\u001b[0m`)
     || !new RegExp(`${v.stream}:\\s*\\u001b\\[${v.color}m${v.marker}`, "u").test(o.output_text)
     || outputs[0]?.sequence_no <= calls[0]?.sequence_no) failures.push("canonical-raw-result-mismatch");
@@ -282,24 +262,20 @@ export function createShellProjectionAccuracyScenario(mode) {
     id, owner, prompt: v.prompt, call: context => shellProjectionAccuracyCall(context, mode),
     sentinelName: SHELL_PROJECTION_FIXTURE_NAME, sentinelText: shellProjectionAccuracyFixture(mode),
     commandNames: ["submit_prompt", "answer_permission", "cancel_run"], blockingFailure,
-    async beforeHeld({ context, cdp, input, commands, sink, provider, expectedCommand, waitForProductStage }) {
-      const call = shellProjectionAccuracyCall(context, mode);
-      const pending = await waitForProductStage({ label: "Exact shell range and quoted-data permission intent",
+    async beforeHeld({ cdp, sink, provider, waitForProductStage }) {
+      const reviewed = await waitForProductStage({ label: "Independent review and same-turn shell continuation",
         sample: async () => ({ surface: await observePermissionSurface(cdp), ledger: provider.requestLedger }),
-        decide: sample => shellProjectionPermissionDecision(sample, call),
+        decide: sample => {
+          if (sample.ledger.some(row => row.contract?.pass === false || row.response_phase === "rejected")
+            || sample.surface.projection.confirmation_visible || sample.surface.errors) return "fail";
+          if (sample.ledger.at(-1)?.response_phase !== "held") return "pending";
+          return exactTurnOwner(sample.surface.projection, "turn") && !shellProjectionPermissionFailures(sample).length ? "pass" : "fail";
+        },
         code: "shell-projection-permission-contract",
-        message: "The exact public permission owner, metadata or same-ID visible dialog did not satisfy the bounded contract" });
-      const permission = manualLivePermissionRequest(pending.value.surface.projection);
-      pendingEvidence = pending.value;
+        message: "The local shell required exactly one independent review and no human decision" });
+      pendingEvidence = reviewed.value;
       await sink.writeJson("shell-projection/permission.json", pendingEvidence);
-      await captureScenarioScreenshot({ cdp, sink, name: "shell-projection-permission", owner });
-      const answer = { command: "answer_permission", args: { decision: "approved", confirmationId: permission.confirmation_id } };
-      await manualLiveClick(input, manualLivePermissionLocator(permission, "approve"), sink, "approve-exact-shell", { owner, stem: "shell-projection" });
-      const observed = await waitForObservation({ label: "One exact shell approval command", timeoutMs: 10000, retrySampleErrors: false,
-        sample: () => commands.snapshot(), accept: value => value.calls.length >= 2 });
-      const proof = assertExactDesktopCommandSequence(observed.value, { expected: [expectedCommand, answer] });
-      await sink.writeJson("shell-projection/permission-answer.json", proof);
-      return [answer];
+      return [];
     },
     heldFailures: sample => shellProjectionAccuracyFailures(sample, { mode }),
     terminalFailures: (sample, _heldTime, held) => shellProjectionAccuracyFailures(sample,

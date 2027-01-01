@@ -91,8 +91,7 @@ export function createManagedExecutionRunner({ context, sink, runnerBinary, runn
     // A concurrent graceful Desktop exit or lost shutdown ACK is acceptable
     // only when the captured process really ended, never from IPC failure alone.
     if ((await verifyExited()).pass) return alreadyExited();
-    const stopped = await processCommand("StopOwner", { ExecutionRoot: context.root, OwnerPath: ownerPath });
-    return { pass: false, normal_shutdown: false, forced: stopped.stopped, process_id: identity.process_id };
+    return { pass: false, normal_shutdown: false, forced: false, process_id: identity.process_id };
   }
   return Object.freeze({
     command,

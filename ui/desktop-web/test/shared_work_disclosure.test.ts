@@ -10,7 +10,7 @@ function region(name: string, key: string, open: boolean, text = "unchanged") {
     contains: () => false,
     querySelector: () => null,
     querySelectorAll: (selector: string) => selector === "details[data-details-key]" ? [detail] : [],
-    isEqualNode(other: ReturnType<typeof region>): boolean { return value.text === other.text && detail.open === other.detail.open; },
+    isEqualNode(other: { text: string; detail: typeof detail }): boolean { return value.text === other.text && detail.open === other.detail.open; },
     replaceWith(other: unknown) { value.replacement = other; },
   };
   return value;

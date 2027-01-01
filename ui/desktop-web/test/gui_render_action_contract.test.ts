@@ -1,4 +1,4 @@
-import { initiatingTriggerYieldsToComposerFocus } from "../src/session_interaction_state.ts";
+import { beginNewProjectSessionFocusContinuation } from "../src/session_interaction_state.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deviceUiFixture } from "./device_network_fixture.ts";
@@ -15,6 +15,7 @@ import {
   renderComposer,
   renderConfirmation,
   renderDesktopMarkup,
+  renderFatalError,
   renderLocalConfirmation,
   renderOverlay,
   renderPendingTurnInputs,
@@ -48,9 +49,43 @@ test("the local sidebar creates a local chat while Hub is selected", async () =>
   const state = representativeState({ overlay: "none", confirmation_visible: false, hub_project_open: true });
   const calls: string[] = [];
   const context = { mutate: async (name: string) => { calls.push(name); } } as unknown as import("../src/actions.ts").ActionContext;
-  await actionById("new-chat")!.run(state, context, { value: "local" });
+  await actionById("new-chat")!.run(state, context, { index: -1, value: "local" });
   assert.deepEqual(calls, ["new_chat"]);
   assert.match(renderSidebar(state), /data-action="new-chat" data-value="local"/);
+});
+
+test("startup leaves setup warnings to the wizard, keeps failures visible and escapes their details", () => {
+  const state = representativeState();
+  for (const loading of [renderStartupSplash(null), renderStartupSplash(state)]) {
+    assert.match(loading, /role="status" aria-live="polite"/);
+    assert.match(loading, /起動しています/);
+    assert.doesNotMatch(loading, /Configuration ready|Storage/);
+  }
+  state.startup.status = "requires_config";
+  state.startup.message = "<setup>";
+  state.startup.checks.push(
+    { key: "provider", label: "Provider", status: "warning", message: "Check address" },
+    { key: "storage", label: "Disk <A>", status: "fail", message: "Cannot read <file>" },
+  );
+  const withoutWizard = renderStartupSplash(state);
+  assert.match(withoutWizard, /Provider.*Check address/);
+  state.startup.initial_setup_required = true;
+  const withWizard = renderStartupSplash(state);
+  assert.doesNotMatch(withWizard, /Provider|Check address/);
+  for (const html of [withWizard, withoutWizard]) {
+    assert.match(html, /&lt;setup&gt;/);
+    assert.match(html, /Disk &lt;A&gt;.*Cannot read &lt;file&gt;/);
+    assert.doesNotMatch(html, /<setup>|<file>|Storage/);
+  }
+});
+
+test("a fatal startup failure announces recovery advice and keeps technical text in a disclosure", () => {
+  const html = renderFatalError({ title: "Error <A>", hint: "Try B & C", details: "</pre><script>bad()</script>" });
+  assert.match(html, /role="alert"/);
+  assert.match(html, /<h1>Error &lt;A&gt;<\/h1>/);
+  assert.match(html, /Try B &amp; C/);
+  assert.match(html, /<details>\s*<summary>技術詳細<\/summary>\s*<pre>&lt;\/pre&gt;&lt;script&gt;/);
+  assert.doesNotMatch(html, /<script>|<details open/);
 });
 
 interface RenderedSurface {
@@ -139,6 +174,11 @@ const runningAgent: AgentActivityRow = {
 
 function representativeState(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
   return {
+    hub: null,
+    mcp_publish: null,
+    device_network: null,
+    approve_model_configured: false,
+    next_prompt_enabled: true,
     projection_revision: "11",
     workspace_path: "C:/workspace",
     provider_label: "Local provider",
@@ -159,9 +199,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       api_key_env: "",
       access_mode: "auto_review",
       context_window: "131072",
-      max_output_tokens: "8192",
       context_window_inherited: true,
-      max_output_tokens_inherited: true,
       provider_mutation_enabled: false,
       access_mutation_enabled: false,
       unavailable_reason: "メインチャットを開くと変更できます。",
@@ -237,7 +275,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       initial_setup_reason: null,
       global_config_path: null,
       setup_target: null,
-      checks: [{ status: "pass", label: "Storage", message: "Ready" }],
+      checks: [{ key: "storage", status: "pass", label: "Storage", message: "Ready" }],
     },
     composer_commit_generation: "4",
     draft_target: {
@@ -380,13 +418,11 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
     provider_effective_profile: "openai_compatible",
     provider_effective_api_key_env: "",
     provider_effective_context_window: "131072",
-    provider_effective_max_output_tokens: "8192",
     provider_effective_model_id: "model-a",
     provider_catalog_base_url: "http://127.0.0.1:1234",
     provider_catalog_profile: "openai_compatible",
     provider_catalog_api_key_env: null,
     provider_context_window: "131072",
-    provider_max_output_tokens: "8192",
     provider_models: ["Model A"],
     provider_model_ids: ["model-a"],
     provider_selected_index: 0,
@@ -403,6 +439,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "model.model",
         value: "model-a",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: false,
@@ -413,6 +450,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "model.provider_profile",
         value: "openai_compatible",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "enum",
         required: true,
@@ -423,6 +461,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "model.api_key_env",
         value: "",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: false,
@@ -433,6 +472,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.base_url",
         value: "http://127.0.0.1:1234/v1",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: true,
@@ -443,6 +483,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.model",
         value: "side-model",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: true,
@@ -453,6 +494,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.provider_profile",
         value: "openai_compatible",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "enum",
         required: true,
@@ -463,6 +505,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.system_prompt",
         value: "",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: false,
@@ -473,6 +516,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.context_window",
         value: "131072",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "integer",
         required: true,
@@ -483,6 +527,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.request_timeout_ms",
         value: "120000",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "integer",
         required: true,
@@ -493,6 +538,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.connect_timeout_ms",
         value: "10000",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "integer",
         required: true,
@@ -503,6 +549,7 @@ function representativeState(overrides: Partial<DesktopViewState> = {}): Desktop
       {
         key: "side_chat.max_retries",
         value: "2",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "integer",
         required: true,
@@ -615,23 +662,26 @@ function defaultRenderLocal(overrides: {
 
 function representativeSurfaces(): RenderedSurface[] {
   const base = representativeState();
-  const local = defaultRenderLocal();
-  local.mcpHistory = { ...local.mcpHistory, loaded: true, rows: [{ id: "ref-a", direction: "instruction",
+  const defaults = defaultRenderLocal();
+  const mcpHistory: DesktopRenderLocalPresentation["mcpHistory"] = { ...defaults.mcpHistory, loaded: true, rows: [{ id: "ref-a", direction: "instruction",
     created_at_ms: 1_700_000_000_000, updated_at_ms: null, title: "Investigate WinB", peer_label: "WinB", target_label: "temp",
     state: "running", stop_status: "none", session_id: "session-a", job_id: "job-b", profile_id: "profile-b",
     root_task_id: "session-a", device_path: ["WinA", "WinB"], can_stop: true, state_source: "last_observed", result_received: false }] };
-  local.deviceNetwork = deviceNetworkPresentation(deviceUiFixture());
-  local.deviceNetwork.projection!.peers[0].selected = true;
-  local.deviceNetwork.execution = { revision: "1", state: "ready", projects: [{ id: "project-a", label: "解析 A", can_control: false, can_execute: true,
+  const deviceNetwork = deviceNetworkPresentation(deviceUiFixture());
+  deviceNetwork.projection!.peers[0].selected = true;
+  deviceNetwork.execution = { revision: "1", state: "ready", projects: [{ id: "project-a", label: "解析 A", can_control: false, can_execute: true,
     environment_id: "env-a", preparation_state: "pending", error: null, directory: null, access_mode: "auto_review", participation_generation: 7 }],
     review: { id: "review", directory: "C:/shared", access_mode: "auto_review" }, directory: "C:/shared", access_mode: "auto_review", accepting: true,
     can_pause: true, can_resume: false, error: null, unknown_attempts: [{ attempt_id: "unknown", generation: 1, job_id: "job-a", environment_id: "env-a", run_id: "run-a", state: "unknown" }] };
-  local.deviceNetwork.executionRecoveryTarget = executionRecoveryKey(local.deviceNetwork.execution.unknown_attempts[0]);
-  local.deviceNetwork.jobs.outgoing[0].state = "completed";
-  local.deviceNetwork.jobs.outgoing[0].can_stop = false;
-  local.mcpPeers = { ...local.mcpPeers, rows: [{ id: "WinB", base_url: "https://192.168.10.22/mcp", enabled: true, credential_configured: true, certificate_sha256: null }] };
+  deviceNetwork.executionRecoveryTarget = executionRecoveryKey(deviceNetwork.execution.unknown_attempts[0]);
+  deviceNetwork.jobs.outgoing[0].state = "completed";
+  deviceNetwork.jobs.outgoing[0].can_stop = false;
+  const local: DesktopRenderLocalPresentation = {
+    ...defaults, mcpHistory, deviceNetwork,
+    mcpPeers: { ...defaults.mcpPeers, rows: [{ id: "WinB", base_url: "https://192.168.10.22/mcp", enabled: true, credential_configured: true, certificate_sha256: null }] },
+  };
   const surfaces: RenderedSurface[] = [
-    { name: "startup", html: renderStartupSplash(base, 1_000, 500) },
+    { name: "startup", html: renderStartupSplash(base) },
     { name: "titlebar", html: renderTitlebar(true, false, "file_menu") },
     { name: "update-preparation", html: renderUpdatePreparationNotice({
       local_tasks: 1, shared_attempts: 0, unknown_attempts: 0, remote_jobs: 0,
@@ -704,6 +754,7 @@ function representativeSurfaces(): RenderedSurface[] {
     createDesktopRenderModel(base, originLocal), { backgroundInert: false, taskActivityDelay: "0ms" },
   ) });
   surfaces.push({ name: "device-execution-ready", html: renderDeviceExecution(local.deviceNetwork) });
+  assert.ok(local.deviceNetwork.execution);
   surfaces.push({ name: "device-execution-paused", html: renderDeviceExecution({ ...local.deviceNetwork, execution: { ...local.deviceNetwork.execution, state: "paused", accepting: false, can_pause: false, can_resume: true, autostart: true } }) });
   surfaces.push({ name: "device-execution-leave-confirmation", html: renderDeviceExecution({ ...local.deviceNetwork,
     executionLeaveConfirmation: { projectId: "project-a", participationGeneration: 7 } }) });
@@ -811,9 +862,7 @@ function representativeSurfaces(): RenderedSurface[] {
       api_key_env: sessionDraft.apiKeyEnv,
       access_mode: sessionDraft.accessMode,
       context_window: sessionDraft.contextWindow,
-      max_output_tokens: "8192",
       context_window_inherited: true,
-      max_output_tokens_inherited: true,
       provider_mutation_enabled: true,
       access_mutation_enabled: true,
       unavailable_reason: "",
@@ -827,6 +876,7 @@ function representativeSurfaces(): RenderedSurface[] {
       validation: validateSessionSettingsDraft(sessionDraft),
       mutationPending: false,
       availability: {
+        staleTarget: false,
         enabled: false,
         providerChanged: false,
         accessChanged: false,
@@ -1141,10 +1191,12 @@ test("Hub-managed session settings retain the local context budget without anoth
 
 test("received work locks local Send while preserving the draft, then unlocks after Runner release", () => {
   const state = representativeState({ overlay: "none", confirmation_visible: false });
-  const local = defaultRenderLocal();
-  local.deviceNetwork = { ...local.deviceNetwork, receiverActivity: {
-    runner_id: "runner", attempts: [{ attempt_id: "attempt", generation: "7", job_id: "job", project_id: "project", environment_id: "environment", run_id: "run", state: "executing", local_state: "running" }],
-    retained_services: [], observed_at_ms: Date.now(), unavailable: false,
+  const defaults = defaultRenderLocal();
+  const local: DesktopRenderLocalPresentation = { ...defaults, deviceNetwork: {
+    ...defaults.deviceNetwork, receiverActivity: {
+      runner_id: "runner", attempts: [{ attempt_id: "attempt", generation: "7", job_id: "job", project_id: "project", environment_id: "environment", run_id: "run", state: "executing", local_state: "running" }],
+      retained_services: [], observed_at_ms: Date.now(), unavailable: false,
+    },
   } };
   const model = createDesktopRenderModel(state, local);
   assert.equal(actionEnabledById("send", model), false);
@@ -1154,10 +1206,12 @@ test("received work locks local Send while preserving the draft, then unlocks af
   assert.match(locked, /Check every control/);
   assert.match(locked, /data-action="receiver-stop"/);
 
-  local.deviceNetwork = { ...local.deviceNetwork, receiverActivity: { ...local.deviceNetwork.receiverActivity!, attempts: [] } };
-  const released = createDesktopRenderModel(state, local);
+  const cleared = { ...local, deviceNetwork: { ...local.deviceNetwork,
+    receiverActivity: { ...local.deviceNetwork.receiverActivity!, attempts: [] },
+  } };
+  const released = createDesktopRenderModel(state, cleared);
   assert.equal(actionEnabledById("send", released), true);
-  assert.doesNotMatch(renderComposer(state, local), /このPCに受信した仕事またはアプリが残っています/);
+  assert.doesNotMatch(renderComposer(state, cleared), /このPCに受信した仕事またはアプリが残っています/);
 });
 
 test("initial welcome offers execution separately and guided review keeps permissions visible without requiring a workspace", () => {
@@ -1166,7 +1220,7 @@ test("initial welcome offers execution separately and guided review keeps permis
     confirmation_visible: false, overlay: "initial_setup",
     startup: { ...baseline.startup, action_overlay: "initial_setup", initial_setup_required: true },
     config_fields: [...baseline.config_fields, {
-      key: "permissions.access_mode", value: "default", value_type: "enum", required: true,
+      key: "permissions.access_mode", value: "auto_review", value_type: "enum", required: true,
       min_value: null, max_value: null, options: ["auto_review", "full_access"],
       env_override: null, sensitive: false, configured: true,
     }],
@@ -1289,9 +1343,7 @@ test("Session Settings keeps an Apply failure visible inside the exact dirty pan
       api_key_env: "",
       access_mode: "auto_review",
       context_window: "",
-      max_output_tokens: "",
       context_window_inherited: true,
-      max_output_tokens_inherited: true,
       provider_mutation_enabled: true,
       access_mutation_enabled: true,
       unavailable_reason: "",
@@ -1305,6 +1357,7 @@ test("Session Settings keeps an Apply failure visible inside the exact dirty pan
         dirty: true,
         validation: validateSessionSettingsDraft(draft),
         availability: {
+          staleTarget: false,
           enabled: true,
           providerChanged: true,
           accessChanged: false,
@@ -1341,6 +1394,7 @@ test("Wizard Advanced sections enumerate typed hidden fields and open at the rep
   ): ConfigFieldProjection => ({
     key,
     value,
+    sensitive: false, configured: true,
     env_override: null,
     value_type: valueType,
     required,
@@ -1389,7 +1443,7 @@ test("Wizard Advanced sections enumerate typed hidden fields and open at the rep
       field("model.seed", "42", "integer"),
       field("model.stop_sequences", "END", "string", false),
       field("model.extra_body_json", "{}", "json", false),
-      field("permissions.access_mode", "default", "enum", true, ["default"]),
+      field("permissions.access_mode", "auto_review", "enum", true, ["auto_review", "full_access"]),
       field("docling.enabled", "true", "boolean"),
       field("docling.base_url", "http://127.0.0.1:5001", "string"),
       field("docling.timeout_ms", "30000", "integer"),
@@ -1473,9 +1527,7 @@ test("a stale session-settings owner disables editors while keeping Discard and 
       api_key_env: "",
       access_mode: "auto_review",
       context_window: "131072",
-      max_output_tokens: "8192",
       context_window_inherited: true,
-      max_output_tokens_inherited: true,
       provider_mutation_enabled: true,
       access_mutation_enabled: true,
       unavailable_reason: "",
@@ -2049,11 +2101,11 @@ test("Main and Side Stop are named visibly and an idle Side has no misleading St
 
 test("production MCP history keeps both direction buttons and a saved task selectable", () => {
   const state = representativeState({ confirmation_visible: false, overlay: "mcp_history" });
-  const local = defaultRenderLocal();
-  local.mcpHistory = { ...local.mcpHistory, loaded: true, rows: [{ id: "history-row-a", direction: "instruction",
+  const defaults = defaultRenderLocal();
+  const local: DesktopRenderLocalPresentation = { ...defaults, mcpHistory: { ...defaults.mcpHistory, loaded: true, rows: [{ id: "history-row-a", direction: "instruction",
     created_at_ms: 1_700_000_000_000, updated_at_ms: null, title: "WinBのCPU使用率", peer_label: "WinB", target_label: "temp",
     state: "completed", stop_status: "none", session_id: "session-a", job_id: "job-b", profile_id: "profile-b",
-    root_task_id: "session-a", device_path: ["WinA", "WinB"], can_stop: false, state_source: "last_observed", result_received: true }] };
+    root_task_id: "session-a", device_path: ["WinA", "WinB"], can_stop: false, state_source: "last_observed", result_received: true }] } };
   const html = renderDesktopMarkup(createDesktopRenderModel(state, local), { backgroundInert: false, taskActivityDelay: "0ms" });
   for (const id of ["mcp-history-instruction", "mcp-history-execution", "mcp-history-row-history-row-a"]) {
     const tag = html.match(new RegExp(`<button\\b[^>]*id="${id}"[^>]*>`))?.[0];
@@ -2200,6 +2252,9 @@ test("the sidebar's main button makes a new chat where the user is", () => {
   assert.match(button({ project_rows, selected_project_index: 0 }), /data-action="new-project-session" data-index="0" data-focus-key="sidebar:new-chat" title="「売上の集計」/);
   assert.match(button({ project_rows, selected_project_index: -1 }), /data-action="new-chat" data-focus-key="sidebar:new-chat" title="このPCで/);
   assert.match(button({ project_rows, selected_project_index: 0, hub_project_open: true }), /data-action="new-chat" data-focus-key="sidebar:new-chat" title="開いているHub/);
-  assert.equal(initiatingTriggerYieldsToComposerFocus({ mutationName: "new_project_session", activeAction: "new-project-session",
-    activeFocusKey: "sidebar:new-chat", selectedProjectId: "project-a" }), true);
+  const projectButton = button({ project_rows, selected_project_index: 0 });
+  const key = /data-focus-key="([^"]+)"/.exec(projectButton)?.[1] ?? null;
+  const action = /data-action="([^"]+)"/.exec(projectButton)?.[1] ?? null;
+  const continuation = beginNewProjectSessionFocusContinuation({}, 7n, action, key, "old-owner", "project-a");
+  assert.equal(continuation?.targetProjectId, "project-a");
 });

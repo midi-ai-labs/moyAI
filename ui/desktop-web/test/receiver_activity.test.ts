@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ActionContext } from "../src/actions.ts";
+import { dispatchAction } from "../src/actions.ts";
+import { actionContext } from "./action_context_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import { createDeviceNetworkUiState, deviceNetworkPresentation } from "../src/device_network_state.ts";
-import { receiverAttemptKey, receiverBlocksLocalSend, receiverServiceKey, receiverServiceStopEnabled, receiverStopEnabled, renderReceiverActivity, stopReceiverAttempt, stopReceiverService, type ReceiverActivityProjection } from "../src/receiver_activity.ts";
+import { receiverAttemptKey, receiverBlocksLocalSend, receiverServiceKey, receiverServiceStopEnabled, receiverStopEnabled, renderReceiverActivity, type ReceiverActivityProjection } from "../src/receiver_activity.ts";
 import { sharedUiFixture } from "./shared_work_fixture.ts";
 
 const attempt = { attempt_id: "attempt-a", generation: "9007199254740993", job_id: "job-a", project_id: "project-a", environment_id: "env-a", run_id: "01K5RSWRDNYVZ5QNS5FD6C0FTK", state: "executing" as const, local_state: "running" as const };
@@ -61,13 +63,17 @@ test("retained app stays visible and locally stoppable without Hub access", asyn
   local.receiverActivity.retained_services[0] = service;
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   let sent: unknown;
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
     assert.equal(name, "receiver_service_stop"); sent = args;
     return { ...activity, attempts: [], retained_services: [] };
   } } } });
   try {
-    const context = { uiState: { deviceNetwork: local }, rerender() {} } as unknown as ActionContext;
-    await stopReceiverService(context, key);
+    const context = actionContext(desktopState());
+    context.uiState.deviceNetwork = local;
+    const wrong = receiverServiceKey({ ...service, generation: "9007199254740992" });
+    await dispatchAction("receiver-service-stop", context, { index: -1, value: wrong });
+    assert.equal(sent, undefined);
+    await dispatchAction("receiver-service-stop", context, { index: -1, value: key });
     assert.deepEqual(sent, { target: { runner_id: activity.runner_id, service_id: service.service_id, attempt_id: service.attempt_id, generation: service.generation } });
     assert.equal(local.receiverActivity?.retained_services.length, 0);
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
@@ -77,16 +83,23 @@ test("local stop sends exact Runner incarnation, attempt, generation and run ide
   const local = createDeviceNetworkUiState(); local.receiverActivity = activity;
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   let sent: unknown;
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string, args: unknown) => {
     assert.equal(name, "receiver_activity_stop"); sent = args;
     return { ...activity, attempts: [] };
   } } } });
   try {
-    const context = { uiState: { deviceNetwork: local }, rerender() {} } as unknown as ActionContext;
-    await stopReceiverAttempt(context, receiverAttemptKey(attempt));
+    const context = actionContext(desktopState());
+    context.uiState.deviceNetwork = local;
+    const wrong = receiverAttemptKey({ ...attempt, run_id: "01K5RSWRDNYVZ5QNS5FD6C0FTZ" });
+    await dispatchAction("receiver-stop", context, { index: -1, value: wrong });
+    assert.equal(sent, undefined);
+    const payload = { index: -1, value: receiverAttemptKey(attempt) };
+    await dispatchAction("receiver-stop", context, payload);
     assert.deepEqual(sent, { target: { runner_id: activity.runner_id, attempt_id: attempt.attempt_id, generation: attempt.generation, run_id: attempt.run_id } });
     assert.equal(local.receiverActivity?.attempts.length, 0);
-    await stopReceiverAttempt(context, receiverAttemptKey(attempt));
+    sent = undefined;
+    await dispatchAction("receiver-stop", context, payload);
+    assert.equal(sent, undefined);
     assert.equal(local.receiverError, "");
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });

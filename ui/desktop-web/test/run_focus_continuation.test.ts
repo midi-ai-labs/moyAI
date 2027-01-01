@@ -8,6 +8,7 @@ import {
   reconcileMainRunFocusContinuation,
 } from "../src/run_focus_continuation.ts";
 import type { DesktopViewState, RunExpectedState } from "../src/types.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
 import {
   runtimeOwnerToken,
   SESSION_A,
@@ -31,7 +32,7 @@ function runState(
   runtimeOwnerToken: string,
   overrides: Partial<DesktopViewState> = {},
 ): DesktopViewState {
-  return {
+  return desktopState({
     busy: false,
     agent_tree_active: false,
     can_submit: true,
@@ -49,7 +50,7 @@ function runState(
       expectedState: expectedState(runtimeOwnerToken),
     },
     ...overrides,
-  } as DesktopViewState;
+  }, SESSION_A);
 }
 
 class FakeElement {

@@ -11,18 +11,11 @@ const DIALOG_FOCUSABLE_SELECTOR = [
   "[tabindex]",
 ].join(", ");
 
+// WebView2 can report layout boxes for collapsed content. Only the first
+// summary and its descendants remain interactive in a closed disclosure.
 const INACTIVE_FOCUS_ANCESTOR_SELECTOR =
-  "[hidden], [aria-hidden='true'], [inert]";
+  "[hidden], [aria-hidden='true'], [inert], details:not([open]) > :not(summary:first-of-type)";
 
-/**
- * Returns the connected, visible controls that can actually receive focus in a dialog.
- *
- * The browser does not expose descendants of a closed `details` element in the focus order,
- * even though those descendants still match ordinary `input` / `button` selectors. Requiring a
- * layout box keeps those descendants (and controls under `display: none`) out while preserving
- * the visible `summary` that opens the disclosure. Inert and accessibility-hidden subtrees are
- * excluded explicitly because they can retain layout boxes.
- */
 export function dialogFocusTargets(dialog: HTMLElement): HTMLElement[] {
   return Array.from(
     dialog.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR),

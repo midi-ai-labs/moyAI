@@ -43,6 +43,28 @@ async function fileIdentity(candidate) {
   return { path: candidate, sha256: crypto.createHash("sha256").update(bytes).digest("hex"), size_bytes: bytes.byteLength };
 }
 
+// A stale development helper would open a modal error before WebView2 can attach.
+// This diagnostic never substitutes binaries or replaces the product's service checks.
+export async function requireMatchingDesktopHelper(binary, programFiles = process.env.ProgramW6432 ?? process.env.ProgramFiles) {
+  if (!programFiles || !path.isAbsolute(programFiles)) {
+    throw new DesktopE2eError("environment", "desktop-helper-location", "Cannot locate the installed sandbox helper.");
+  }
+  const helper = "moyai-sandbox.exe";
+  const bundled = path.join(path.dirname(binary), helper);
+  const installed = path.join(programFiles, "moyAI", "SandboxService", helper);
+  let local, service;
+  try {
+    [local, service] = await Promise.all([fileIdentity(bundled), fileIdentity(installed)]);
+  } catch (error) {
+    throw new DesktopE2eError("environment", "desktop-helper-unavailable",
+      "Cannot compare the Desktop and installed sandbox helpers before launch.", { reason: error.code });
+  }
+  if (local.sha256 !== service.sha256) {
+    throw new DesktopE2eError("environment", "desktop-helper-mismatch",
+      "Desktop and the installed sandbox helper differ. Use npm run verify:gui for an isolated test layout.");
+  }
+}
+
 async function optionalFileIdentity(candidate) {
   try { return await fileIdentity(candidate); }
   catch (error) {
@@ -210,6 +232,7 @@ export class WindowsTauriHost {
     if (process.platform !== "win32") {
       throw new DesktopE2eError("environment", "windows-required", "actual Desktop qualification requires Windows");
     }
+    await requireMatchingDesktopHelper(context.binary);
     try {
       if (this.#parentHost === null) this.#admission = await acquireDesktopAdmission();
       else if (this.#parentHost.#admission === null) throw new Error("companion parent has no active admission");
@@ -477,26 +500,15 @@ export class WindowsTauriHost {
       if (this.#desktop !== null) {
         cleanup.desktop_exited = await waitForChildExit(this.#desktop, 20_000);
       }
-      if (!cleanup.desktop_exited && this.#desktopOwnerPath !== null) {
-        await invokeWindowsProcess("StopOwner", { ExecutionRoot: context.root, OwnerPath: this.#desktopOwnerPath });
-        cleanup.forced_desktop = true;
-        cleanup.desktop_exited = await waitForChildExit(this.#desktop, 10_000);
-      } else if (!cleanup.desktop_exited && this.#desktop !== null) {
-        this.#desktop.kill();
-        cleanup.forced_desktop = true;
-        cleanup.desktop_exited = await waitForChildExit(this.#desktop, 10_000);
-      }
+      // A timeout is a failed exit. Keep the process and its profile intact
+      // and let the closed-store gate reject the unfinished generation.
+      if (!cleanup.desktop_exited) this.#desktop?.unref();
     } catch (error) {
       primary ??= error;
     }
     let profileRows = null;
     try {
       profileRows = await waitForProfileZero(context);
-      if (profileRows.length > 0) {
-        const stopped = await invokeWindowsProcess("StopProfile", { ExecutionRoot: context.root, ProfilePath: context.paths.webview });
-        cleanup.forced_profile_process_ids = arrayValue(stopped?.stopped_process_ids);
-        profileRows = arrayValue(await invokeWindowsProcess("Profile", { ExecutionRoot: context.root, ProfilePath: context.paths.webview }));
-      }
       cleanup.profile_webviews_remaining = profileRows.length;
     } catch (error) {
       primary ??= error;

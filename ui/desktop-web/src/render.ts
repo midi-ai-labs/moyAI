@@ -1201,8 +1201,12 @@ export function renderRunStatusStrip(state: DesktopWebState): string {
   const mcpActivity = renderMcpActivityStrip(state.mcp_activity);
   if (!activityBadge) return mcpActivity;
   const canCancel = runCanBeCancelled(state);
-  const step = hubExecutionRoute(state.hub, "main")?.phaseLabel || state.run_active_step.trim() || state.status_message;
-  const toolLine = state.latest_tool_summary.trim() || "ツール待機中";
+  // A permission request precedes execution. The last tool result belongs to an earlier attempt.
+  const awaitingDecision = state.task_activity_state === "attention";
+  const step = awaitingDecision
+    ? "実行するかどうかの返答を待っています"
+    : hubExecutionRoute(state.hub, "main")?.phaseLabel || state.run_active_step.trim() || state.status_message;
+  const toolLine = awaitingDecision ? "" : state.latest_tool_summary.trim() || "ツール待機中";
   return `
     <section class="run-strip${canCancel ? " has-stop" : ""}">
       ${activityBadge}

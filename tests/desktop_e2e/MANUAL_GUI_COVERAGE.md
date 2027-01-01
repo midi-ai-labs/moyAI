@@ -1,6 +1,6 @@
 # Desktop GUI 操作・目視確認ランブック
 
-この文書は実 Tauri / WebView2 の moyAI Desktop を繰り返し検証する手順であり、実行結果ではない。2026-10-31に[actions.ts](../../ui/desktop-web/src/actions.ts)の全操作入口、共有チャット、実行PC設定、初回の利用方法、Approve、動的な入力を照合し直した。2026-12-03に、表の「」で囲んだ画面文言を現行の製品ソースと照合した。`gui_coverage.mjs`の自己テストが公開操作の欠落・廃止済み操作の残存・case ID重複・期待結果の欠落と、表に引用した画面文言が製品に無いこと（「旧」を付けた退役済みの文言が残っていること）を検出する。表の存在は実行済みという意味ではない。ラベル、可用条件、保存先の正本は current Rust / TypeScript と近傍 tests とし、変更時は該当行も更新する。
+この手順は実際のTauri / WebView2画面で、Desktopを繰り返し確認するために使う。2027年1月1日に[公開操作](../../ui/desktop-web/src/actions.ts)、設定項目、[シナリオ一覧](scenario_registry.mjs)と照合した。自己テストは、操作の過不足、重複したケース番号、判定条件の空欄、引用した画面文言の欠落、登録シナリオと参照先の食い違いを調べる。製品内に文言があっても、その状態で利用者に見えているかは実画面で確かめる。
 
 共通 driver・起動・入力・終了・証跡の正本は [Desktop E2E README](README.md)。Hub の管理画面は通常ブラウザーで別に検証し、[Hub Web管理 GUI試験の範囲](../../../moyAI-Hub/tests/browser/coverage.md) と対応させる。Hub の Playwright 成功や Desktop の TypeScript unit test を、Desktop 実画面の目視合格へ読み替えない。次ターン予約・新しい MCP 診断機能の実装は本手順の前提にしない。既存の診断ボタンは確認対象である。
 
@@ -32,11 +32,13 @@
 
 ## 3. 固定 action ID の全件対応
 
-各 group の「自動補助」は既存の再利用候補であり、表の全行・全状態を覆うという主張ではない。実行可能な ID は [scenario registry](scenario_registry.mjs) を確認する。自動 assertion がない行も手動実画面の対象から外さない。
+各表の「自動補助」「手動試験」は、その領域の確認に使えるシナリオ。複数の表に関係するものもある。登録されている全件を試験IDで記載する。表のすべての行や状態を自動判定できるという意味ではない。自動判定できない操作は実画面で確認し、目視の結果を別に残す。
 
 ### S: シェル、メニュー、ウィンドウ
 
 自動補助: `shell.baseline`, `shell.about`, `shell.lynx`, `shell.managed-lifecycle`, `shell.update-preparation`, `visual.layout-contract`, `input.pointer-keyboard`, `input.command-palette-insertion`。`visual.layout-contract`は動きの抑制、状態ごとの形、長い名前の折り返し、狭い幅での出力欄を実画面の計算済みスタイルで測る。ドラッグ・トレイ・OS ウィンドウ復帰・見た目の目視は別途実操作する。
+
+自動補助: `shell.startup-report`、`shell.single-instance`、`navigation.menu-entry-controls`、`navigation.palette-entry-controls`、`navigation.modal-keyboard-controls`。起動時の案内、同じ利用者による重複起動、メニューとパレットの入口、ダイアログ内でのキー操作を区別する。S05では編集メニューを開き、Tabで「表示」、Shift+Tabで「ファイル」、Escで「編集」へフォーカスが移ることと、メニューを閉じるときに別の操作を呼ばないことも確かめる。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -60,6 +62,10 @@
 ### P: プロジェクト、チャット、セッション、ローカル確認
 
 自動補助: `native-dialog.cancel`, `settings.session`, `side-chat.session`, `history.restart-prepend`, `navigation.session-management`。最後のscenarioはGUIで作った会話の検索・archive/復元・削除と取消を扱う。fork/rollback・Running時・別対象交差の成功をこれらの存在だけで合格にしない。
+
+自動補助: `navigation.workspace-controls`、`navigation.running-controls`、`navigation.shortcut-row-controls`、`navigation.external-rejoin`、`navigation.external-sidebar-stop`、`navigation.external-palette-rejoin`。実行中の会話と別の会話を取り違えないこと、再参加と停止が選択した対象だけに届くことを確認する。
+
+自動補助: `manual.suite-controls`。模擬応答で、試験用プロジェクトの切替、新規依頼、保存した会話の再選択を確認する。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -93,7 +99,11 @@
 
 ### R: Main実行、推敲、エラー
 
-自動補助: `run.stop`, `run.next-turn`, `prompt-review.cancel`, `provider.chat-tool-continuation`, `provider.responses-progress`, `provider.restart`。`run.next-turn` は通常の次送信回帰であり、予約機能ではない。
+自動補助: `run.stop`, `run.next-turn`, `run.next-prompt`, `run.plan-review`, `run.plan-review-verified`, `prompt-review.cancel`, `provider.chat-tool-continuation`, `provider.responses-progress`, `provider.restart`。`run.next-turn` は通常の次送信回帰であり、予約機能ではない。
+
+自動補助: `run.latest-message-edit`、`main.steer-controls`、`main.goal-query`、`main.palette-run-controls`、`review.uncommitted-controls`。
+
+自動補助: `prompt-review.entries-enhanced`、`prompt-review.raw-interaction`、`prompt-review.submit-raw`、`prompt-review.submit-enhanced`。推敲画面からの送信は、入力した文を使う場合と、書き直した文を使う場合を分ける。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -109,14 +119,18 @@
 | R10 | `formal-verification` `enable-verification` | このPCの新規チャット、入力中 / ONの会話 | スイッチの確認を取り消し、再度開いてONにする。同じ会話で押し、新しいチャットを開く | 取消時はOFF。確定時はつまみが右へ動き、どちらも下書きを保つ。会話中はOFFへ戻せない理由が分かり、新しい会話はOFFで始まる |
 | R11 | `toggle-token-meter` | 会話の記録あり / 新規チャット | 入力欄の割合を押し、Escape・外側のクリックでも閉じる | コンテキストの内訳と、このチャットの累計が開く。閉じても下書きを保つ。記録がないときは「—」と理由が出る |
 | R12 | `project-memory` | ローカルのプロジェクトあり | プロジェクトの行のメモリを選び、内容を見て閉じる | 選んだプロジェクトのメモリだけが開く。閉じると元の画面へ戻り、下書きを保つ |
-| R13 | `memory-settings` | 設定を開いた状態 | 「メモリの設定」を選び、内容を見て閉じる | メモリの設定が開く。閉じると設定へ戻り、未保存の入力を保つ |
-| R14 | `toggle-next-prompt` | 設定を開いた状態、オン / オフ | 「次の依頼の候補を出す」を切り替え、仕事を一つ終える | オンのときだけ、空の入力欄に候補が出る。オフではAIへの追加の問い合わせをしない |
+| R13 | `memory-settings` | 初回 / オフにして再起動 | 「メモリの設定」を開き、状態を切り替え、Escで閉じる | 初回はオン。オフは再起動後もオフ。閉じると設定へ戻り、未保存の入力を保つ |
+| R14 | `toggle-next-prompt` | オン / オフ / 入力中に候補が到着 | 「次の依頼の候補を出す」を切り替え、仕事の終了後にTabを押す | 空欄なら候補を入力するだけで送信しない。入力中は書き換えない。オフではAIへの追加の問い合わせをしない |
 
 自動補助: `shell.formal-verification`
 
 ### C: 初回設定、Provider、Global / Session Settings
 
-自動補助: `settings.initial-setup`, `settings.preferences`, `settings.session`, `settings.docling-readiness`, `manual.provider-openai-compatible`, `manual.provider-lm-studio-thinking`。Globalの一時適用、global file保存、個別session設定を別caseにする。
+自動補助: `settings.initial-setup`、`settings.initial-setup-personal`、`settings.initial-setup-approve`、`settings.initial-setup-hub`、`settings.initial-setup-hub-preferences-failure`、`settings.preferences`、`settings.preferences-config`、`settings.memory`、`settings.session`、`settings.docling-readiness`。
+
+自動補助: `settings.field-controls`、`settings.initial-field-controls`、`settings.session-field-controls`、`settings.additional-controls`、`settings.initial-additional-controls`、`settings.temporary-apply-controls`、`settings.session-discard-close`。一時適用、共通設定ファイルへの保存、個別の会話の設定を別々に確認する。
+
+手動試験: `manual.provider-openai-compatible`、`manual.provider-lm-studio-thinking`。指定した接続先を使用する。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -148,7 +162,7 @@
 
 ### I: 画像入力
 
-自動補助は frontend attachment tests。native dialogの成功、実画像、実モデル対応可否は実画面で補う。
+手動試験: `manual.case2`。添付の単体試験と分けて、実際のファイル選択、画像の表示、指定したモデルが受け取れるかを確認する。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -160,7 +174,11 @@
 
 ### A: 権限・受入側承認
 
-自動補助: `permission.restart-guardian`, `permission.restart-guardian-chat`, `permission.temp-write`, `manual.permission-*`。自動reviewの成否と人の承認ボタン操作は別の証拠である。
+自動補助: `permission.restart-guardian`、`permission.restart-guardian-chat`、`permission.guardian-handoff-approve`、`permission.guardian-handoff-abort`、`permission.guardian-handoff-comment`、`permission.guardian-handoff-stop`。代理承認の成否と、本人が確認カードで許可・拒否・返信・停止した結果を区別する。
+
+自動補助: `permission.temp-write`、`permission.shell-projection-success`、`permission.shell-projection-failure`。後片付けに成功したか、命令が成功したかを分けて確認する。
+
+手動試験: `manual.permission-temp-write-openai-compatible`、`manual.permission-temp-write-lm-studio`。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -174,12 +192,14 @@
 
 自動補助: `history.restart-prepend`, `history.terminal-reconcile`, `provider.chat-tool-continuation`, `output.history-navigation`, `file-view.tabs-diff-mermaid`。`file-view.tabs-diff-mermaid`は回答中のファイルリンクとMermaid、変更差分、内容と差分の切替、再読込、タブの切替と閉じる操作を扱う。`output.history-navigation`は **manualGate: pending**。機械判定・スクリーンショット取得後も目視reviewを別途残す。
 
+自動補助: `history.rail-controls`、`history.tool-operation-failure`、`provider.responses-compaction-retry`。履歴内の移動、ツールの失敗、要約して続行した後の結果を確認する。
+
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
 | H01 | `export-transcript` | 表示中履歴 / Running / 空 | F9またはパレットの保存を実行し、画面の保存先表示と作成ファイルを確認 | 表示対象のMarkdownをsessionのcwd配下 `.moyai/transcript-exports/` へ直接保存。実行中不可の理由、Unicode本文とファイル名を確認。保存dialog・取消操作はない |
 | H02 | `export-history` | 選択session、別sessionも存在 | 対象sessionの履歴保存を実行し、保存先表示と本文を読む | `.moyai/history-exports/` の選んだsessionの履歴であり、別対象を混ぜない。保存失敗は明示。保存dialog・取消操作はない |
 | H03 | `load-previous-turn-page` | 長い履歴、最古未取得 / 最古 / loading | 以前の履歴を繰り返し取得 | 古い履歴が正しい順序で増え、既読位置とdraftを保持。最古/処理中は二重取得しない |
-| H04 | `load-next-turn-page` | 前ページ閲覧 / 最新 / loading | 新しい履歴へ移動 | 対象ページへ戻り重複・欠落なし。末尾到達時のボタン状態が正しい |
+| H04 | `load-next-turn-page` | 「以前の履歴」を追加した会話 / 読み込み中 / 最新 | 会話を下にスクロールし、読み込み前の発言から最新までをたどる | 発言の重複・欠落がなく、新しいページに置き換えるボタンは出ない。内部コマンドの対象と位置、実行できない条件は `gui_action_contract.test.ts` で別に確かめる |
 | H05 | `toggle-artifact-pane` | 出力 / Side / Agent、開 / 閉 | paneを開閉し元の入力へ戻る | 一貫した幅とfocus。閉じる際のmode整理後もMain / Sideの内容を失わない |
 | H06 | `show-output-pane` | Side / Agent表示中 | 出力へ戻る | 現在のMainの活動・成果物を表示し、別sessionを選択しない |
 | H07 | `jump-history-anchor` | Running、対象details閉 / 開、すでに末尾。Completedへの遷移も確認 | 出力の実行一覧にある「会話履歴で詳細を開く」と、会話欄の履歴マーカーをpointerとTab→Enterで操作。完了後は実行中専用ボタンが消え、会話内の同じ履歴summaryをTab→Enterで開く | 正しいturnの詳細が開き、見える位置とsummary focusへ移る。末尾でも明確な反応。poll後もdraft・選択・details保持。完了後のnative summary操作を旧actionの継続表示と混同しない |
@@ -235,7 +255,7 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 | U04 | `device-network-import` | 未設定 / 承認待ち / 登録済 | 接続ファイルを読み込みHubで許可 | token/AI URL入力なしで接続情報と候補が反映される |
 | U05 | `hub-refresh` | 接続中 / stale / 未接続、dirty選択 | 最新情報取得。Hub側でmodel改訂し再取得 | 接続・revision・差分を更新。未保存選択とfocusを保持し、更新を無断承認しない |
 | U06 | `device-network-reset` | Hub停止 / 別CA / pending | 影響を確認し、取消と実行を別に操作 | 旧Hubの応答なしで解除。手入力設定・履歴・成果を保持。新Hubは再承認が必要 |
-| U07 | モデルDDDW | 標準あり / なし / 保存候補削除 | 標準または明示モデルを選択 | 未保存を保存済みにしない。候補消失は説明し暗黙fallbackしない |
+| U07 | モデルの選択欄 | 標準あり / なし / 保存候補削除 | 標準または明示モデルを選択 | 未保存を保存済みにしない。候補消失は説明し暗黙fallbackしない |
 | U08 | `hub-save-main` | Main dirty / 実行中 / stale | Mainモデルを保存、共有仕事を投入 | Main確認値だけ保存。Runnerは受付時の選択を使用し、Sideを変更しない |
 | U09 | `hub-save-side` | Side選択有効 / 不正、Mainとは別revision | Sideを確認保存 | Sideだけ保存・再確認を確定し、Mainの選択やbaselineは不変 |
 | U10 | 接続中断と復旧 | Hub停止 / 復旧 | AI欄を開いたままHubを停止・再開 | 再接続待ちを表示し、手入力先へ切り替えない |
@@ -247,7 +267,7 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 
 ### N: Hub参加、実行PC設定、旧仕事の保守
 
-自動補助は current device-network / diagnostics / artifacts unit tests と、registryにある実Hub browser enrollment scenarioの実際のassertion。以下は実Hubブラウザーとの操作を併用し、実WinA / WinBは別receiptを残す。保存済み仕事のN10–N12は互換保守として確認する。
+自動補助: `hub.browser-enrollment`、`hub.join-config-cold`、`hub.join-config-warm`、`hub.join-retry-controls`。Hubの管理画面と組み合わせ、起動前と起動中の参加、失敗後の再試行を区別する。別の実機での結果は別に記録する。N14は `hub.offline-reset` で、2件の端末IDと公開IDを照合して取り消し、1件の削除、残る1件の保存までを確認する。同じ表示名で順序だけが変わる場合の確認欄とボタンは、画面更新の単体試験で確かめる。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
@@ -256,7 +276,6 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 | N03 | `device-network-join` | 申請未完 / 不通復旧 / pending | 到達可能へ戻して再試行、重ねて押す | 同じ申請を追跡し不要な重複登録をしない。失効/管理者停止の理由と可能な対処を区別 |
 | N04 | `device-network-diagnose-hub` | 接続成功 / 不通 / 未設定 | Hub接続を診断しdetails展開のままpoll | 保存済Hubの到達・認証結果を表示。detailsの反復開閉なし、FWを自動変更しない |
 | N13 | `device-network-leave` | member、確認未 / 済、active jobあり | 一時解除detailsでcheckbox→解除。再接続する | ID・公開対象・権限・利用先を保持。再接続は同一端末、受付再開は手動。実行中の禁止理由を示す |
-
 | N14 | `device-network-delete-peer` | 旧保存先あり / Hub一覧に不在 / 実行中 | 詳細で対象ID・公開先を確認し取消→削除→再起動 | 指定した保存先だけ削除し、履歴・進行中job・他peer・Hub権限を保持 |
 | N15 | `device-execution-prepare` / `device-execution-enable` | 承認済 / 未割当 / 再登録 | 保存先をnative pickerで選び権限を確認 | 準備とHub用途割当を区別。リセット前の同意を新Hubへ転用しない |
 | N16 | `device-network-diagnose-gateway` | 接続済 / 未承認 / 不通 / dirty | AIへの接続診断を実行、接続先変更後に再確認 | 保存済みの対象への結果を表示。診断はモデル選択の保存や権限変更を兼ねない |
@@ -287,6 +306,8 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 
 自動補助: `settings.shared-work-continuation`、`settings.project-folder-recovery`、`onboarding.win-a-to-win-b`。各シナリオが実際に取得した操作だけを結果へ対応させる。表のすべてが自動化済みとは扱わない。
 
+自動補助: `settings.shared-work`、`settings.shared-work-isolation`、`project.four-device-acceptance`。複数の試験用環境を同じPCに用意した場合は、物理的に別のPCで試した結果とは分ける。
+
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
 | Q01 | `edit-local-message` | ローカル最新完了依頼 / 実行中 / 古い依頼 | 編集を選び入力→再送 | 元の会話を保持して新しい分岐へ送信。共有編集と混同しない |
@@ -313,16 +334,16 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 | Q22 | `shared-approve` / `shared-deny` / `shared-reconfirm-approval` | 承認待ち / 失効 / 再接続 / 他人対象 | 許可・拒否・再確認を別caseで実行 | 表示した対象・内容・世代にだけ決定。失効した承認を再利用しない |
 | Q23 | `shared-prepare-sample` / `shared-upload-inputs` / `shared-remove-input` | 空draft / 既存入力 / picker取消 / file不正 | サンプル準備、追加・削除を行い送信前後を比較 | 選んだ入力と本文だけ更新。取消・失敗で既存入力を失わず、未送信で仕事を開始しない |
 | Q24 | `shared-save-asset` / `shared-import-asset` | 成果あり / 0件 / 失効 / 保存先競合 | native保存先を取消→保存、取り込みを別caseで操作 | 表示jobの成果だけ扱う。保存と作業場所への取り込みを区別し、秘密・任意pathを露出しない |
-| Q25 | `shared-transcript-next` / `shared-history-next` | 履歴0件/複数page / 別会話へ移動 | 次pageを読み、会話を切替 | 同一会話の順序を保持し、旧応答を別会話へ追加しない |
+| Q25 | `shared-transcript-next` / `shared-history-next` | 履歴0件/複数page / 別会話へ移動 | 次のページを読み、直近50件より古い仕事を開いてから会話を切替 | 更新後も選んだ回答と読み込んだ順序を保つ。旧応答を別会話へ追加しない |
 | Q26 | `shared-inbox-open` / `shared-inbox-next` / `shared-inbox-latest` | 未処理あり/なし / 古い項目 / page末尾 | 受信一覧を開き、次page・最新へ戻る | 対象project/会話/承認状態を正しく表示し、通知だけで承認や送信をしない |
 
 ### M: MCP履歴
 
-自動補助は current `mcp_history*` / `mcp_activity*` tests。実履歴の生成と、seedした多数行の表示試験は別々に記録する。指示側の最終観測、実行側の正本、Hubが取得した時点のsnapshotを区別する。
+`navigation.menu-entry-controls` では、履歴が空のときにメニューから開く、指示と実行を切り替える、更新する、という操作を試す。選択中の方向、フォーカス、空の案内、無効な操作、読み取り対象を照合する。行がある場合の遅れや停止との競合は `mcp_history*` / `mcp_activity*` の単体試験を参照。実履歴の生成と、seedした多数行の表示試験は別々に記録する。指示側の最終観測、実行側の正本、Hubが取得した時点のsnapshotを区別する。
 
 | Case | action ID | 状態 | 操作手順 | 期待する画面・結果 |
 |---|---|---|---|---|
-| M01 | `show-mcp-history` | 0件 / あり、任意Main選択 | rail / menu / paletteからMCP履歴を開く | 指示・実行の分類と説明が読める。旧「MCPを配信」が入口として復活しない |
+| M01 | `show-mcp-history` | 0件 / あり、任意Main選択 | 「表示」メニュー、コマンドパレット、設定の「過去の連携履歴」から開く | 指示・実行の分類と説明が読める。旧「MCPを配信」が入口として復活しない |
 | M02 | `show-mcp-execution-history` | Main任意、MCP running / 待機 / 承認 / 停止 / 取得不能 | メインのMCP活動表示から履歴を開く | 実行方向へ直接移動。選択chatに無関係な受入状態が赤系loaderと文言で見え、Main青表示と区別 |
 | M03 | `mcp-history-direction` | instruction / execution、遅延読込 | 方向を交互に切替、片方向0件も試す | 見出し・行・peer役割・詳細が同じ方向。旧方向の遅延応答を表示しない |
 | M04 | `mcp-history-select` | 複数行 / 長文 / 詳細error | 行A→Bをpointer/keyboardで選びdetailsを読む | 選択ID、方向、相手、対象場所、本文が一致。行Aの遅い本文がBへ出ない |
@@ -338,6 +359,8 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 
 ## 4. action ID 以外のGUI機能と横断ケース
 
+手動試験: `manual.suite`、`manual.case1`、`manual.case3`、`manual.case4`、`manual.case5`、`manual.case5_2`、`manual.case6`、`manual.case7`。[手動試験の手順](../manual_ST/README.md)に従う。画像入力のCase 2はIを参照。モデルに任せた仕事の評価は、画面操作の自動判定とは別に行う。
+
 上のID表だけでは次の入力・OS操作・表示を覆わない。表の全件を実行しても、本節と対象状態が未完了なら「全GUI合格」としない。
 
 | Case | 対象 / 状態 | 具体的な操作 | 合格条件 |
@@ -345,12 +368,12 @@ H07 の具体的な再現: `current_time` を一度完了し次の応答を保�
 | X01 | Main / Side / 検索 / review / settingsのIME | 日本語IMEで未確定→候補変換→Enter確定→再編集。Main/SideではCtrl+Enterも未確定中・確定後に試す | 確定用Enterが送信/選択へ漏れない。日本語・絵文字・改行・paste・選択範囲を保持 |
 | X02 | OS pickerの全consumer | project追加、workspace参照、画像、通常TOML、初回TOML、初回Hub、端末Hub共通設定、実行場所、共有projectの既存作業folder・新規作成先、共有入力ファイル、共有成果の保存・取り込み、MCP履歴保存を個別に開く。各取消→成功→不正/保存不能。pickerを使わないtranscript・session履歴の直接保存はH01/H02で扱う | native dialogの所有windowが正しく、取消後に操作を再開。取消は変更0、成功の対象・ファイル・保存先が一致。folder pickerの1件PASSを全consumerへ流用しない。旧委任成果書出しcommandは現行GUI入口がないため実行対象へ数えない |
 | X03 | 全modalのbackdrop / focus trap | 下のoverlay表の各画面で内部余白・外側・Tab循環・Esc・明示閉じるを試す | 下表の保持/取消に従い、背面buttonを発火しない。二段確認は背面inert、閉じた後にfocusが行方不明にならない |
-| X04 | 全設定field・分類リンク | GlobalのMain、入力上限/モデル機能、Sub、Approve、権限、エージェント、ツール、ファイル、詳細、現在のチャット、ウィンドウを順に移動。表示された全fieldをキー単位で記録し、種類ごとに下記matrixを適用 | 到達不能fieldなし。label/help/継承/dirty/エラーを表示し、変更を指定scopeへ保存。画面の項目一覧をtask evidenceへ保存し、分類を開いただけで全項目PASSにしない |
+| X04 | 全設定field・分類リンク | Main、入力の上限・モデル機能、Sub、Approve、メモリ、権限、エージェント、ツール、ファイル、詳細設定、現在のチャット、ウィンドウを目次から開く。選択中のリンク、見出し、フォーカスと下書きを確認。表示された項目をキー単位で記録し、種類ごとに下表を適用 | 到達不能fieldなし。label/help/継承/dirty/エラーを表示し、変更を指定scopeへ保存。画面の項目一覧をtask evidenceへ保存し、分類を開いただけで全項目PASSにしない |
 | X05 | Directモデル一覧 | profileとURLをA→B→A。0件、削除済保存ID、読込失敗、古い応答を作り、Main / Side / 初回 / Sessionを比較 | 接続先と候補が一致。保存済だが候補外のIDは状態として説明し、存在する候補へ偽装しない。外部ホストのload/unloadを勝手に変更しない |
-| X06 | Hubモデルfield・差分 | Main/Sub/Approve別に標準モデル・明示モデルのDDDWを変更。Hub側で追加/削除/機能改訂し再取得 | 各contextのbefore/after・未保存・再確認が明確。old response、poll、tab移動でdraft/focus/detailsが戻らない。未設定から保存した後の継承案内も閉じずに確認 |
+| X06 | Hubモデルfield・差分 | Main、Sub、Approveの各選択欄で標準モデルと個別モデルを切り替える。Hub側で追加/削除/機能改訂し再取得 | 各contextのbefore/after・未保存・再確認が明確。old response、poll、tab移動でdraft/focus/detailsが戻らない。未設定から保存した後の継承案内も閉じずに確認 |
 | X09 | MCP活動表示 | 受入待機→実行→承認→停止→終端、複数受入、状態取得不能。Main同時実行中にchat切替 | 赤系共通indicatorと文言/件数が一致。全終了で消え、取得不能を、実行中の仕事がない状態と同じ表示にしない。Mainの青表示と同時に識別可能 |
 | X10 | MCP履歴の大量/長文/エラー | page超の行、空方向、長いID/path、Markdown code/table/長文、本文省略、peer不通を表示。本文途中でpoll・方向切替 | 一覧はbounded、本文・page・選択の対応が正しい。読書位置/details保持、拡張子等の文字が欠けず、停止要求/確認/最終観測を区別 |
-| X11 | Main履歴rail / details / scroll | streaming中は末尾と途中を交互に読む。User/Assistant/tool/work/error/usage等のdetails、rail hover/移動、以前のページを操作 | 読んでいる位置を強制的に末尾へ戻さず、末尾追従は意図どおり。canonical化後の重複・欠落・順序逆転なし |
+| X11 | Main履歴rail / details / scroll | 受信中は末尾と途中を交互に読む。回答の一部を選び、続きを待つ。User/Assistant/tool/work/error/usage等のdetails、rail hover/移動、以前のページを操作 | 読んでいる位置を強制的に末尾へ戻さず、末尾追従は意図どおり。回答が伸びても選択範囲が保たれる（`provider.responses-progress`）。canonical化後の重複・欠落・順序逆転なし |
 | X12 | ペインと引用、表示リンク | 出力/Side/Agentを狭幅で切替。Markdownリンク、code、table、長いpath、引用selectionを実操作 | 読みやすい折返し/横scroll。pane切替・引用でMain owner不変。外部link等は実装された範囲を明記し、未提供操作を暗黙に合格にしない |
 | X13 | window / tray / opacity / zoom | タイトルバーdrag、dialog表示中のdrag、最小化復帰、最大化復元、tray復帰、opacity両端、OS DPI100/125/150%と運用zoomを試す | 誤クリックでwindow controlを発火せず、入力focusを維持。主button・close・状態文言が欠けない。環境がないDPIは未実施と明記 |
 | X14 | startup・互換データ | 新規、既存sessionあり、旧手動配信profileあり、Hub pending/停止状態を再起動 | 明瞭なsetup/通常shell。旧配信は再開せず履歴は読める。参加コードや手動鍵の入力を新版の必須手順へ戻さない |

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ActionContext } from "../src/actions.ts";
-import { bindProjectFolder, deviceExecutionAction, deviceExecutionActionEnabled, projectFolderBindingEnabled, refreshDeviceExecution, renderDeviceExecution, type DeviceExecutionProjection } from "../src/device_execution.ts";
+import { dispatchAction, type ActionContext } from "../src/actions.ts";
+import { actionContext } from "./action_context_fixture.ts";
+import { desktopState } from "./desktop_state_fixture.ts";
+import { bindProjectFolder, deviceExecutionActionEnabled, projectFolderBindingEnabled, refreshDeviceExecution, renderDeviceExecution, type DeviceExecutionProjection } from "../src/device_execution.ts";
 import { acceptDeviceNetworkProjection, editDeviceNetworkField } from "../src/device_network_state.ts";
 import { deviceProjection, deviceUiFixture } from "./device_network_fixture.ts";
 
@@ -14,10 +16,15 @@ function unknown(attempt = "attempt-a", generation = 1) {
 }
 function fixture(p = projection()) {
   const local = deviceUiFixture(); local.execution = p;
-  const view = { overlay: "hub" };
-  const context = { uiState: { deviceNetwork: local }, getViewState: () => view, rerender() {} } as unknown as ActionContext;
+  const view = desktopState({ overlay: "hub" });
+  const context = actionContext(view);
+  context.uiState.deviceNetwork = local;
   return { local, view, context };
 }
+async function execute(context: ActionContext, action: string, value = "") {
+  assert.equal(await dispatchAction("device-execution-" + action, context, { index: -1, value }), true, action);
+}
+
 test("local consent hands off to the administrator without claiming AI or project readiness", () => {
   const { local } = fixture(projection({ state: "not_selected" }));
   let html = renderDeviceExecution(local);
@@ -43,13 +50,39 @@ test("sign-in autostart is explicit, limited to a consented PC and sent with its
   assert.equal(deviceExecutionActionEnabled(local, "install-autostart"), true);
   const calls: unknown[] = [];
   await withInvoke(async (_name, args) => { calls.push(args); return projection({ revision: "2", directory: "C:/Approved", autostart: true, state: "ready" }); }, async () => {
-    await deviceExecutionAction(context, "install-autostart");
+    await execute(context, "install-autostart");
   });
   assert.deepEqual(calls, [{ expectedRevision: "1", request: { kind: "install_autostart" } }]);
   assert.equal(deviceExecutionActionEnabled(local, "install-autostart"), false);
   assert.equal(deviceExecutionActionEnabled(local, "remove-autostart"), true);
   assert.match(renderDeviceExecution(local), /サインアウト中/);
 });
+test("pause, resume and changing autostart use the latest capability and revision", async () => {
+  const ready = projection({ state: "ready", directory: "C:/Approved", can_pause: true, autostart: true });
+  const { context, local } = fixture(ready);
+  const issued: unknown[] = [];
+  await withInvoke(async (name, args) => {
+    assert.equal(name, "device_execution_command");
+    issued.push(args);
+    if (issued.length === 1) return { ...ready, revision: "2", state: "paused", can_pause: false, can_resume: true };
+    return { ...ready, revision: String(issued.length + 1), autostart: issued.length !== 3 };
+  }, async () => {
+    await execute(context, "resume");
+    await execute(context, "pause");
+    assert.match(renderDeviceExecution(local), /data-action="device-execution-resume"/);
+    await execute(context, "pause");
+    await execute(context, "resume");
+    await execute(context, "remove-autostart");
+    await execute(context, "remove-autostart");
+    assert.match(renderDeviceExecution(local), /data-action="device-execution-install-autostart"/);
+  });
+  assert.deepEqual(issued, [
+    { expectedRevision: "1", request: { kind: "pause" } },
+    { expectedRevision: "2", request: { kind: "resume" } },
+    { expectedRevision: "3", request: { kind: "remove_autostart" } },
+  ]);
+});
+
 async function withInvoke(invoke: (name: string, args: Record<string, unknown>) => Promise<unknown>, run: () => Promise<void>) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke } } });
@@ -63,11 +96,11 @@ test("execution setup sends one native review and enables only that review with 
   assert.match(renderDeviceExecution(local), /フォルダーの作成先を選ぶ/);
   assert.doesNotMatch(renderDeviceExecution(local), /Runnerを起動|ひな形をHubに公開|templateId/);
   await withInvoke(async (_name, args) => { calls.push(args); return projection({ revision: String(calls.length + 1), review }); }, async () => {
-    await deviceExecutionAction(context, "prepare");
+    await execute(context, "prepare");
     editDeviceNetworkField(local, "execution_access", "full_access", false);
-    await deviceExecutionAction(context, "enable"); assert.equal(calls.length, 1);
+    await execute(context, "enable"); assert.equal(calls.length, 1);
     editDeviceNetworkField(local, "execution_access", "auto_review", false);
-    await deviceExecutionAction(context, "enable");
+    await execute(context, "enable");
     assert.deepEqual(calls, [
       { expectedRevision: "1", request: { kind: "prepare", access_mode: "auto_review" } },
       { expectedRevision: "2", request: { kind: "enable", review_id: "review-a" } },
@@ -82,7 +115,7 @@ test("new execution after a connection reset requires a separate local stop and 
   editDeviceNetworkField(local,"execution_reset_confirmed","",true);
   assert.equal(deviceExecutionActionEnabled(local,"enable"),true);
   const calls: unknown[]=[];
-  await withInvoke(async (_name,args)=>{calls.push(args);return projection({revision:"2",state:"ready",reset_review_required:false});}, async()=>{await deviceExecutionAction(context,"enable");});
+  await withInvoke(async (_name,args)=>{calls.push(args);return projection({revision:"2",state:"ready",reset_review_required:false});}, async()=>{await execute(context,"enable");});
   assert.deepEqual(calls,[{expectedRevision:"1",request:{kind:"enable",review_id:"new-review",previous_execution_confirmed:true}}]);
   assert.equal(local.executionResetConfirmed,false);
 });
@@ -307,8 +340,8 @@ test("stop evidence belongs to the selected attempt and cannot be reused for ano
   assert.equal(deviceExecutionActionEnabled(local, "reconcile", b.attempt_id), false);
   const calls: Record<string, unknown>[] = [];
   await withInvoke(async (_name, args) => { calls.push(args); return projection({ revision: "2", unknown_attempts: [b] }); }, async () => {
-    await deviceExecutionAction(context, "reconcile", b.attempt_id); assert.equal(calls.length, 0);
-    await deviceExecutionAction(context, "reconcile", a.attempt_id);
+    await execute(context, "reconcile", b.attempt_id); assert.equal(calls.length, 0);
+    await execute(context, "reconcile", a.attempt_id);
     assert.deepEqual(calls[0], { expectedRevision: "1", request: { kind: "reconcile", attempt_id: a.attempt_id, generation: 1,
       reason: "現地で停止を確認", evidence: { kind: "operator_confirmed_stopped", effects_reviewed: true, processes_stopped: true } } });
     editDeviceNetworkField(local, "execution_recovery_target", JSON.stringify([b.attempt_id, b.generation]), false);

@@ -98,14 +98,22 @@ function Evidence([string]$Name, $Value) {
   return $path
 }
 function Rejects([scriptblock]$Action) { try { & $Action | Out-Null; return $false } catch { return $true } }
-$tests = [ordered]@{ git_commit = $commit; source_clean = $true; exit_code = 0; results = @('test result: ok. 3 passed; 0 failed'); failures = @()
-  runner_gate = [ordered]@{ exit_code = 0; executed = 6; results = @('test result: ok. 6 passed; 0 failed'); failures = @() } }
+# Child processes may report their own filtered run before the parent total.
+$childResult = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.01s'
+$tests = [ordered]@{ git_commit = $commit; source_clean = $true; exit_code = 0; failures = @()
+  results = @($childResult, 'test result: ok. 9 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.05s')
+  runner_gate = [ordered]@{ exit_code = 0; executed = 6; failures = @()
+    results = @('test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s') } }
 $accepted = Read-MoyaiReleaseTestEvidence (Evidence 'tests' $tests) $commit
 Check ($accepted.git_commit -ceq $commit -and @($accepted.runner_results).Count -eq 1) 'Passing library and Runner tests of the packaged commit are accepted'
 foreach ($case in @(
   @{ name = 'other-commit'; change = { param($v) $v.git_commit = 'b' * 40 } },
   @{ name = 'dirty'; change = { param($v) $v.source_clean = $false } },
   @{ name = 'library-failed'; change = { param($v) $v.exit_code = 101; $v.failures = @('x::y') } },
+  @{ name = 'library-filtered'; change = { param($v) $v.results = @($childResult) } },
+  @{ name = 'library-empty'; change = { param($v) $v.results = @('test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;') } },
+  @{ name = 'runner-filtered'; change = { param($v) $v.runner_gate.results = @($childResult); $v.runner_gate.executed = 1 } },
+  @{ name = 'runner-miscount'; change = { param($v) $v.runner_gate.executed = 1 } },
   @{ name = 'no-runner'; change = { param($v) $v.runner_gate = $null } },
   @{ name = 'runner-empty'; change = { param($v) $v.runner_gate.executed = 0 } })) {
   $value = $tests | ConvertTo-Json -Depth 6 | ConvertFrom-Json
@@ -114,14 +122,24 @@ foreach ($case in @(
   Check (Rejects { Read-MoyaiReleaseTestEvidence $path $commit }) "Test evidence is rejected: $($case.name)"
 }
 $sha = 'c' * 64
-$suite = [ordered]@{ suite = 'release'; status = 'pass'; expected_cases = 2; passed_automation_cases = 2
-  cases = @([ordered]@{ scenario = 'run.stop'; automation = 'pass'; binary_sha256 = $sha }, [ordered]@{ scenario = 'run.next-turn'; automation = 'pass'; binary_sha256 = $sha }) }
+$listed = & node (Join-Path $PSScriptRoot '../tests/desktop_e2e/run_suite.mjs') --suite release --list
+if ($LASTEXITCODE -ne 0) { throw 'Cannot list the current release suite.' }
+$ids = @(($listed -join [Environment]::NewLine | ConvertFrom-Json).cases)
+$suite = [ordered]@{ suite = 'release'; status = 'pass'; automation = 'pass'; pending_manual_cases = 0
+  expected_cases = $ids.Count; executed_cases = $ids.Count; passed_automation_cases = $ids.Count
+  cases = @($ids | ForEach-Object { [ordered]@{ scenario = $_; classification = 'pass'; automation = 'pass'; manual = 'not_required'; binary_sha256 = $sha } }) }
 $gui = Read-MoyaiReleaseGuiSuite (Evidence 'suite' $suite) $sha
-Check ($gui.suite -ceq 'release' -and ($gui.cases -join ',') -ceq 'run.stop,run.next-turn') 'A passing release suite on the packaged binary is accepted'
+Check ($gui.suite -ceq 'release' -and ($gui.cases -join ',') -ceq ($ids -join ',')) 'The current release suite on the packaged binary is accepted'
 foreach ($case in @(
   @{ name = 'other-binary'; change = { param($v) $v.cases[1].binary_sha256 = 'd' * 64 } },
   @{ name = 'review-required'; change = { param($v) $v.status = 'review_required' } },
   @{ name = 'incomplete'; change = { param($v) $v.cases = @($v.cases[0]) } },
+  @{ name = 'short-self-consistent'; change = { param($v)
+    $v.cases = @($v.cases[0]); $v.expected_cases = 1; $v.executed_cases = 1; $v.passed_automation_cases = 1 } },
+  @{ name = 'duplicate'; change = { param($v) $v.cases[1].scenario = $v.cases[0].scenario } },
+  @{ name = 'retired'; change = { param($v) $v.cases[0].scenario = 'retired.case' } },
+  @{ name = 'case-pending'; change = { param($v) $v.cases[0].manual = 'pending'; $v.cases[0].classification = 'manual_pending' } },
+  @{ name = 'wrong-total'; change = { param($v) $v.passed_automation_cases-- } },
   @{ name = 'smoke-suite'; change = { param($v) $v.suite = 'smoke' } },
   @{ name = 'case-failed'; change = { param($v) $v.cases[0].automation = 'fail' } })) {
   $value = $suite | ConvertTo-Json -Depth 6 | ConvertFrom-Json

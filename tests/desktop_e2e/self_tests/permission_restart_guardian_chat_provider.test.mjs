@@ -78,10 +78,10 @@ function guardianPayload(call) {
     execution_facts: {
       workspace_root: "C:/fixture/workspace",
       access: "shell",
-      outside_workspace: true,
+      outside_workspace: false,
       targets: ["C:/fixture/workspace"],
       risks: [],
-      process_sandbox_after_approval: "unrestricted",
+      process_sandbox_after_approval: "workspace_write",
     },
     action_evidence: {
       kind: "shell_execution",

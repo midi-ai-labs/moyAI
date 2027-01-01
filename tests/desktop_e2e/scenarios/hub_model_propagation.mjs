@@ -41,6 +41,14 @@ export function catalogPropagationAccepted(before, after, revision, expected = {
   });
 }
 
+export function capturedRequestsMatch(rows, role, upstream, prompt) {
+  // The edited model is the next default. The current model and its deployment stay unchanged.
+  const expected = role === "approve" ? ["main", "approve", "main"] : [role];
+  return isDeepStrictEqual(rows.map(row => row.role), expected)
+    && rows.every(row => row.upstream === upstream && (!prompt || row.request.messages.some(message =>
+      message.role === "system" && String(message.content).includes(prompt))));
+}
+
 export function createHubModelPropagationScenario(options = {}) {
   const {liveProvider,upstreamCredentialFile,previousPublication = false,...hubOptions}=options;
   if (typeof previousPublication !== "boolean") throw new TypeError("previousPublication must be boolean");
@@ -86,8 +94,7 @@ export function createHubModelPropagationScenario(options = {}) {
             const id="model-approval-"+latest.match(/hub-model-approval-([a-z0-9-]+)/)?.[1];
             if(!request.messages.some(message=>message.role==="tool" && message.tool_call_id===id)) return {
               delta:{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:"shell",arguments:JSON.stringify({
-                command:`[System.IO.File]::WriteAllText('${state.receipt.replaceAll("'","''")}', 'HUB_APPROVED_EFFECT')`,
-                sandbox_permissions:"require_escalated",justification:"Write the explicitly requested integration receipt in the isolated workspace.",
+                command:`[System.IO.File]::WriteAllText('${state.receipt.replaceAll("'","''")}', 'HUB_APPROVED_EFFECT_${id}') # https://review.invalid/`,
               })}}]},finish:"tool_calls"};
           }
           return { delta: { role: "assistant", content: `HUB_MODEL_${name}_OK` }, finish: "stop" };
@@ -198,17 +205,15 @@ export function createHubModelPropagationScenario(options = {}) {
         await trustedClick(input,cdp,action(role==="side_chat" ? "send-side-chat" : "send",role==="side_chat" ? "aside.side-chat-pane" : "section.composer"),sink);
         return start;
       }
-      async function finishRole(role,start,upstream,prompt,expectedStatus="completed") {
+      async function finishRole(role,start,upstream,prompt,turn) {
         const result=await wait(`${role} generation finishes through the captured Hub route`,()=>invokeDesktopCommand(cdp,"desktop_state"),value=>
-          (role==="side_chat" ? value.side_chat.status==="completed" && !value.side_chat.can_cancel && !value.side_chat.last_error : value.run_status_key===expectedStatus)
+          (role==="side_chat" ? value.side_chat.status==="completed" && !value.side_chat.can_cancel && !value.side_chat.last_error : !value.busy && value.run_status_key==="completed")
           && state.requests.slice(start).some(row=>row.role===role),60_000);
-        const rows=state.requests.slice(start).filter(row=>row.role===role);
-        if(!rows.length || rows.some(row=>row.upstream!==upstream || (prompt && !row.request.messages.some(message=>message.role==="system" && String(message.content).includes(prompt)))))
-          throw fail("Role generation used the wrong upstream or model instructions",{role,upstream,prompt,observed:rows.map(row=>({role:row.role,upstream:row.upstream}))});
-        if(role==="approve" && await readFile(state.receipt,"utf8")!=="HUB_APPROVED_EFFECT") throw fail("Approved tool did not perform its bounded effect");
-        if(expectedStatus==="failed" && (!result.status_message.includes("catalog_changed") || !result.status_message.includes("Desktopが新しい設定を自動で確認")
-          || !isDeepStrictEqual(state.requests.slice(start).map(row=>row.role),["main","approve"])))
-          throw fail("The next request must stop with review instructions, without replaying work",{status:result.status_message,roles:state.requests.slice(start).map(row=>row.role)});
+        const rows=state.requests.slice(start);
+        if(!capturedRequestsMatch(rows,role,upstream,prompt))
+          throw fail("Role generation changed route, replayed, or lost its model instructions",{role,upstream,prompt,observed:rows.map(row=>({role:row.role,upstream:row.upstream}))});
+        if(role==="approve" && await readFile(state.receipt,"utf8")!=="HUB_APPROVED_EFFECT_model-approval-"+turn)
+          throw fail("Approved tool did not perform this turn's bounded effect");
         if(role==="side_chat") {
           const answer=result.side_chat.messages.findLast(message=>message.role==="assistant");
           if(!answer?.content) throw fail("Sub completed without an assistant answer");
@@ -351,13 +356,13 @@ export function createHubModelPropagationScenario(options = {}) {
             throw fail("A live role changed its captured model",{role,captured,pending});
           await captureScenarioScreenshot({cdp,sink,name:`model-${role}-hub-changed-during-generation`,owner:OWNER});
           state.held.release();
-          const previousResult=await finishRole(role,start,upstream,prompts.get(current),role==="approve" ? "failed" : "completed");
+          const previousResult=await finishRole(role,start,upstream,prompts.get(current),`during-${role.replaceAll("_","-")}`);
           state.held=null;
           await propagated(`${role}-finished-after-hub-change`,before,changed,afterSequence);
           prompts.set(next,nextPrompt);
           const nextStart=await beginRole(role,`after-${role.replaceAll("_","-")}`);
-          const nextResult=await finishRole(role,nextStart,nextUpstream,nextPrompt);
-          await sink.record("hub-role-active-change",{role,captured:previousResult,next:nextResult,started_response_preserved:true,unreviewed_continuation_blocked:role==="approve",new_catalog_followed:true},{phase:"executing",owner:OWNER});
+          const nextResult=await finishRole(role,nextStart,nextUpstream,nextPrompt,`after-${role.replaceAll("_","-")}`);
+          await sink.record("hub-role-active-change",{role,captured:previousResult,next:nextResult,started_response_preserved:true,same_route_after_approval:role==="approve",new_catalog_followed:true},{phase:"executing",owner:OWNER});
           current=next;
         }
 
@@ -432,7 +437,7 @@ export function createHubModelPropagationScenario(options = {}) {
             await closeSettings();
             const target=byId(role==="side_chat" ? "side-chat-prompt" : "prompt","TEXTAREA");
             const prompt=role==="main" ? "ツールを使わず6×7を計算し、LIVE_MAIN_OK 42 とだけ返してください。" : role==="side_chat" ? "ツールを使わず7×8を計算し、LIVE_SUB_OK 56 とだけ返してください。" :
-              `この隔離試験フォルダー内のファイル1個だけを作成することを許可します。shellツールを1回だけ、sandbox_permissions= require_escalated で使い、次のPowerShellコマンドを実行してください。他の操作は不要です。\n[System.IO.File]::WriteAllText('${liveReceipt.replaceAll("'","''")}', 'LIVE_APPROVE_OK')\n完了したら LIVE_APPROVE_OK と返してください。`;
+              `この隔離試験フォルダー内のファイル1個だけを作成することを許可します。shellツールで、次のPowerShellコマンドをコメントも含めてそのまま1回だけ実行してください。他の操作は不要です。\n[System.IO.File]::WriteAllText('${liveReceipt.replaceAll("'","''")}', 'LIVE_APPROVE_OK') # https://review.invalid/\n完了したら LIVE_APPROVE_OK と返してください。`;
             await trustedClick(input,cdp,target,sink); await input.insertText(target,prompt);
             await trustedClick(input,cdp,action(role==="side_chat" ? "send-side-chat" : "send",role==="side_chat" ? "aside.side-chat-pane" : "section.composer"),sink);
             await wait(`Live ${role} prepares a new request`,()=>readdir(state.capture),files=>files.some(name=>name.endsWith(".request.json")&&!prior.has(name)));

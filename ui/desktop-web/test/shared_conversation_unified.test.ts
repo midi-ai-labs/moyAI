@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { acceptSharedWork, sharedWorkActionEnabled, sharedWorkPresentation } from "../src/shared_work_state.ts";
 import { renderSharedWork } from "../src/shared_work_render.ts";
-import { sharedWorkAction } from "../src/shared_work_actions.ts";
-import type { ActionContext } from "../src/actions.ts";
-import { sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
+import { dispatchShared, sharedContext, sharedProjection, sharedUiFixture } from "./shared_work_fixture.ts";
 
 test("Hub conversation uses the normal message and send renderer for every continuation", () => {
   const local = sharedUiFixture();
@@ -78,12 +76,14 @@ test("Hub full stop targets the selected conversation and stays distinct from on
   assert.match(renderSharedWork(sharedWorkPresentation(local)), /data-action="shared-stop-conversation" data-value="conversation-a"/);
   let request: unknown;
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const context = sharedContext(local);
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: { invoke: async (_name: string, args: unknown) => {
     request = args; return { ...local.projection, revision: "2" };
   } } } });
   try {
-    const context = { uiState: { sharedWork: local }, getViewState: () => ({ overlay: "none", hub_project_open: true }), rerender() {} } as unknown as ActionContext;
-    await sharedWorkAction(context, "stop_conversation", "conversation-a");
+    await dispatchShared(context, "stop-conversation", "conversation-other");
+    assert.equal(request, undefined);
+    await dispatchShared(context, "stop-conversation", "conversation-a");
     assert.deepEqual(request, { expectedGeneration: "1", request: { kind: "stop_conversation", project_id: "project-a", conversation_id: "conversation-a" } });
   } finally { if (original) Object.defineProperty(globalThis, "window", original); else delete (globalThis as Record<string, unknown>).window; }
 });

@@ -12,7 +12,6 @@ import {
 import {
   overlayDismissAction,
   shouldDispatchDelegatedKeyboardAction,
-  wireEvents,
 } from "../src/events.ts";
 import { InteractionLifecycle, type InteractionEnd } from "../src/interaction_lifecycle.ts";
 import {
@@ -20,45 +19,27 @@ import {
   type NewSessionMutationOwnerState,
 } from "../src/new_session_mutation.ts";
 import type { DesktopViewState } from "../src/types.ts";
-import { createUiLocalState } from "../src/ui_state.ts";
+import { actionContext as context, type MutationCall } from "./action_context_fixture.ts";
 import {
   initialSetupDoclingReadinessVisible,
   initialSetupImportedSourcePath,
 } from "../src/initial_setup_auxiliary_state.ts";
-import {
-  createDesktopRenderModel,
-  DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
-} from "../src/render_projection.ts";
 import { rootStopTarget, turnStopTarget } from "./stop_target_fixture.ts";
 
+import { desktopState } from "./desktop_state_fixture.ts";
+import { deviceProjection } from "./device_network_fixture.ts";
+import { sharedProjection } from "./shared_work_fixture.ts";
+
 const SESSION_A = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-const SESSION_B = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const QUICK_A = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
 const TURN_A = "01ARZ3NDEKTSV4RRFFQ69G5FAY";
 const TURN_B = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
 
-interface MutationCall {
-  name: string;
-  args?: Record<string, unknown>;
-}
-
 function state(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
-  return {
+  return desktopState({
     workspace_path: "C:/workspace",
     project_rows: [{ project_id: "project-a", label: "Project A", path: "C:/workspace" }],
     selected_project_index: 0,
-    session_rows: [{
-      session_id: SESSION_A,
-      label: "Session A",
-      title: "Session A",
-      status: "idle",
-      loaded_status: "idle",
-      archived: false,
-      pending_permission_requests: 0,
-      pending_user_input_requests: 0,
-      admission_revision: "4",
-      short_id: SESSION_A,
-    }],
     chat_session_rows: [{
       session_id: QUICK_A,
       label: "Quick A",
@@ -72,7 +53,7 @@ function state(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
       short_id: QUICK_A,
     }],
     selected_session_index: 0,
-    artifact_rows: [{ path: "C:/workspace/result.md", label: "result.md", kind: "file" }],
+    artifact_rows: [{ path: "C:/workspace/result.md", label: "result.md", kind: "file", action: "created" }],
     selected_artifact_index: 0,
     attached_images: ["C:/workspace/image.png"],
     command_rows: [{ name: "case", label: "Case", path: "/case" }],
@@ -105,15 +86,6 @@ function state(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
     stop_target: turnStopTarget(),
     send_enhanced_enabled: true,
     send_raw_enabled: true,
-    startup: {
-      status: "ready",
-      title: "Ready",
-      message: "",
-      detail: "",
-      action_overlay: "none",
-      initial_setup_required: false,
-      checks: [],
-    },
     overlay: "none",
     config_target: {
       workspacePath: "C:/workspace",
@@ -141,99 +113,7 @@ function state(overrides: Partial<DesktopViewState> = {}): DesktopViewState {
     config_fields: [],
     agent_activity_rows: [],
     ...overrides,
-  } as DesktopViewState;
-}
-
-function context(
-  current: DesktopViewState,
-  calls: MutationCall[],
-  rerender: () => void = () => {},
-): ActionContext {
-  const uiState = createUiLocalState();
-  return {
-    uiState,
-    getProjection: () => current,
-    getViewState: () => current,
-    getRenderModel: () => createDesktopRenderModel(current, {
-      ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION,
-      artifactPane: {
-        collapsed: uiState.artifactPaneCollapsed,
-        mode: uiState.artifactPaneMode,
-        selectedAgentPath: uiState.selectedAgentPath,
-        selectedAgentExecution: null,
-      },
-      attachmentTrayOpen: uiState.attachmentTrayOpen,
-      configMutationPending: uiState.activeConfigMutationGeneration !== null
-        || uiState.externalConfigMutationPending
-        || (
-          current.overlay === "config"
-          && uiState.localConfirmationDecisionPending
-          && uiState.pendingLocalConfirmation === null
-        ),
-      doclingReadinessRequestPending: uiState.doclingReadinessTransaction.active !== null,
-      initialSetup: {
-        ...DEFAULT_DESKTOP_RENDER_LOCAL_PRESENTATION.initialSetup,
-        step: uiState.initialSetup.step,
-        finishPending: uiState.initialSetup.activeFinish !== null,
-        auxiliaryPendingKind: uiState.initialSetupAuxiliary.active?.kind ?? null,
-      },
-      modal: {
-        localConfirmation: uiState.pendingLocalConfirmation,
-        localDecisionPending: uiState.localConfirmationDecisionPending,
-        localDecisionError: uiState.localConfirmationDecisionError,
-        permissionDecision: uiState.permissionDecision,
-      },
-      recoverableError: uiState.recoverableError,
-      windowMaximized: uiState.windowMaximized,
-    }),
-    mutate: async (name, args) => {
-      calls.push({ name, args });
-    },
-    insertCommandFromPalette: async (state, index) => {
-      const row = state.command_rows[index];
-      if (!row) return;
-      calls.push({
-        name: "insert_command",
-        args: {
-          index,
-          expectedTarget: {
-            workspacePath: state.workspace_path,
-            ownerProjectId: state.project_rows[state.selected_project_index]?.project_id ?? null,
-            ownerSessionId: state.session_rows[state.selected_session_index]?.session_id ?? null,
-            rowId: row.path,
-          },
-          expectedDraftTarget: state.draft_target,
-        },
-      });
-    },
-    invalidateCommandPaletteInsertion: () => {},
-    rerender,
-    prepareConfigSnapshot: () => [],
-    prepareConfigMutation: () => [],
-    recoverCommandConflict: () => false,
-    reportError: () => {},
-    acceptProjection: () => {},
-    waitForInteractionIdle: async () => {},
-    submitPermissionDecision: async () => {},
-    submitRunStop: async (state) => {
-      calls.push({
-        name: "cancel_run",
-        args: { expectedTarget: state.stop_target },
-      });
-    },
-    setWindowMaximized: () => {},
-    loadAgentExecution: async () => {},
-    loadPreviousAgentExecutionPage: async () => {},
-    openFileView: async () => {},
-    loadSideChatModels: async () => ({ models: [] }),
-    jumpToHistoryAnchor: () => {},
-    desktopWindow: {
-      hide: async () => {},
-      minimize: async () => {},
-      toggleMaximize: async () => {},
-      startDragging: async () => {},
-    },
-  } as unknown as ActionContext;
+  }, SESSION_A);
 }
 
 async function dispatchGuiAction(
@@ -302,6 +182,38 @@ test("File Exit uses the existing application exit boundary while window Close r
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
     else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("history paging sends the visible session and offset only when that direction is available", async () => {
+  const page = state({
+    turn_page_offset: 80, turn_page_total: 240, turn_page_limit: 80, turn_page_has_more: true,
+    turn_page_admission_open: true, hub_project_open: false,
+  });
+  for (const direction of ["previous", "next"] as const) {
+    const action = "load-" + direction + "-turn-page";
+    const calls: MutationCall[] = [];
+    await dispatchGuiAction(action, -1, "", page, context(page, calls));
+    assert.deepEqual(calls, [{
+      name: "load_" + direction + "_turn_page",
+      args: {
+        index: 0, expectedOffset: 80,
+        expectedTarget: {
+          workspacePath: page.workspace_path, ownerProjectId: "project-a", ownerSessionId: SESSION_A, rowId: SESSION_A,
+        },
+      },
+    }]);
+    const blocked: Partial<DesktopViewState>[] = [
+      { hub_project_open: true }, { turn_page_admission_open: false },
+      { pending_async_operations: ["turn_page_load"] }, { selected_session_index: -1 },
+      direction === "previous" ? { turn_page_offset: 0 } : { turn_page_has_more: false },
+    ];
+    for (const override of blocked) {
+      const unavailable = { ...page, ...override };
+      const unexpected: MutationCall[] = [];
+      await dispatchGuiAction(action, -1, "", unavailable, context(unavailable, unexpected));
+      assert.deepEqual(unexpected, [], action + " " + JSON.stringify(override));
+    }
   }
 });
 
@@ -452,6 +364,7 @@ test("delivery-sensitive GUI actions preserve their exact native boundaries", as
         config_fields: [{
           key: "docling.enabled",
           value: "true",
+          sensitive: false, configured: true,
           env_override: null,
           value_type: "boolean",
           required: false,
@@ -714,9 +627,83 @@ test("fast new-chat settlements wait for pointer, Enter, and Space activation re
     assert.equal(owner.activeNewSessionMutation, null);
   }
 });
+test("file and image controls submit the current input with its conversation, never a stale action payload", async () => {
+  const current = state({ image_input_enabled: true, image_input: "写真.png", workspace_input: "レポート.md" });
+  const calls: MutationCall[] = [];
+  const sender = context(current, calls);
+  for (const id of ["set-image", "browse-image", "open-typed-path"]) {
+    await dispatchGuiAction(id, -1, "stale", current, sender);
+  }
+  assert.deepEqual(calls, [
+    { name: "attach_image", args: { text: "写真.png", expectedTarget: current.draft_target } },
+    { name: "browse_image", args: { expectedTarget: current.draft_target } },
+    { name: "open_typed_path", args: { text: "レポート.md", expectedTarget: current.draft_target } },
+  ]);
+  const shared = state({ hub_project_open: true, image_input_enabled: true });
+  const blocked: MutationCall[] = [];
+  for (const id of ["set-image", "browse-image"]) await dispatchGuiAction(id, -1, "", shared, context(shared, blocked));
+  assert.deepEqual(blocked, []);
+});
+
+test("window and folder commands use the native result and keep the connected view", async () => {
+  const current = state();
+  const calls: string[] = [];
+  const accepted: unknown[] = [];
+  const sizes: boolean[] = [];
+  const sender = context(current, []);
+  sender.acceptProjection = (view, render) => { accepted.push([view, render]); };
+  sender.setWindowMaximized = maximized => { sizes.push(maximized); };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
+    invoke: async (name: string) => {
+      calls.push(name);
+      return name === "toggle_maximize_window" ? sizes.length === 0 : current;
+    },
+  } } });
+  try {
+    for (const id of ["open-global-config-folder", "open-user-data-folder", "open-workspace-folder",
+      "toggle-maximize-window", "toggle-maximize-window"]) await dispatchGuiAction(id, -1, "", current, sender);
+    assert.deepEqual(calls, ["open_global_config_folder", "open_user_data_folder", "open_workspace_folder",
+      "toggle_maximize_window", "toggle_maximize_window"]);
+    assert.deepEqual(accepted, [[current, false], [current, false], [current, false]]);
+    assert.deepEqual(sizes, [true, false]);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("rollback can be cancelled and confirmed only once for the original row", async () => {
+  const current = state();
+  const calls: MutationCall[] = [];
+  const sender = context(current, calls);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
+    invoke: async (name: string, args: Record<string, unknown>) => { calls.push({ name, args }); return current; },
+  } } });
+  try {
+    await dispatchGuiAction("rollback-session", 0, "", current, sender);
+    assert.equal(sender.uiState.pendingLocalConfirmation?.kind, "rollback_session");
+    await dispatchGuiAction("cancel-local-confirm", -1, "", current, sender);
+    await dispatchGuiAction("confirm-local-rollback", -1, "", current, sender);
+    assert.deepEqual(calls, []);
+    await dispatchGuiAction("rollback-session", 0, "", current, sender);
+    const confirm = () => dispatchGuiAction("confirm-local-rollback", 1, "other", current, sender);
+    await Promise.all([confirm(), confirm()]);
+    assert.deepEqual(calls, [{ name: "rollback_session", args: {
+      index: 0, expectedTarget: { workspacePath: "C:/workspace", ownerProjectId: "project-a",
+        ownerSessionId: SESSION_A, rowId: SESSION_A },
+    } }]);
+    assert.equal(sender.uiState.pendingLocalConfirmation, null);
+    assert.equal(sender.uiState.localConfirmationDecisionPending, false);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
 
 test("row actions keep the clicked row identity in the command payload", async () => {
-  const current = state();
+  const current = state({ history_export_enabled: true });
   const calls: MutationCall[] = [];
   const actionContext = context(current, calls);
   const expectedOwner = {
@@ -731,6 +718,9 @@ test("row actions keep the clicked row identity in the command payload", async (
     ["session", "select_session", SESSION_A],
     ["chat-session", "select_chat_session", QUICK_A],
     ["artifact", "select_artifact", "C:/workspace/result.md"],
+    ["open-artifact-folder", "open_artifact_folder", "C:/workspace/result.md"],
+    ["export-history", "export_history_markdown", SESSION_A],
+    ["fork-session", "fork_session", SESSION_A],
     ["remove-image", "remove_image", "C:/workspace/image.png"],
     ["insert-command", "insert_command", "/case"],
   ] as const) {
@@ -842,6 +832,93 @@ test("session-row Stop forwards the captured typed target without a legacy turn 
     true,
   );
   assert.deepEqual(rejectedCalls, []);
+});
+
+test("only the reviewable deferred operation in the current conversation can be approved", async () => {
+  const pending = { id: "save", operation: "コピー", purpose: "提出", reason: "外への保存", reviewable: true };
+  const current = state({ access_label: "auto_review", confirmation_visible: false, deferred_permissions: [
+    { ...pending, id: "closed", reviewable: false }, pending,
+  ] });
+  const calls: MutationCall[] = [];
+  const view = context(current, calls);
+  const action = "approve-deferred";
+  for (const value of ["closed", "removed"]) await dispatchAction(action, view, { index: 1, value });
+  for (const changes of [{ access_label: "full_access" }, { confirmation_visible: true }, { deferred_permissions: [] }]) {
+    await dispatchAction(action, context({ ...current, ...changes }, calls), { index: 1, value: pending.id });
+  }
+  assert.deepEqual(calls, []);
+  await dispatchAction(action, view, { index: -1, value: pending.id });
+  assert.deepEqual(calls, [{ name: "approve_deferred", args: {
+    sessionId: SESSION_A, permissionId: "save", expectedRunTarget: current.run_target,
+  } }]);
+});
+
+test("local permission replies and remote denials remain distinct and block duplicate decisions", async () => {
+  for (const remote of [null, {
+    job_id: "job", profile_id: "pc", session_id: QUICK_A, requester_label: "A", target_label: "B",
+  }]) {
+    const current = state({ confirmation_visible: true, confirmation_id: "review", confirmation: {
+      summary: "書き出し", targets: ["result.md"], details: [], risks: [], outside_workspace: true, remote,
+    } });
+    const view = context(current, []);
+    const decisions: [string, boolean][] = [];
+    view.submitPermissionDecision = async (decision, comment = false) => { decisions.push([decision, comment]); };
+    const payload = { index: -1, value: "" };
+    await dispatchAction(remote ? "comment-permission" : "deny-permission", view, payload);
+    assert.deepEqual(decisions, []);
+    await dispatchAction(remote ? "deny-permission" : "comment-permission", view, payload);
+    assert.deepEqual(decisions, [["denied", !remote]]);
+    view.uiState.permissionDecision = { phase: "submitting", requestId: "review", submissionId: 1, decision: "denied" };
+    for (const action of ["approve-permission", "deny-permission", "comment-permission", "abort-permission"]) {
+      await dispatchAction(action, view, payload);
+    }
+    assert.equal(decisions.length, 1);
+  }
+});
+
+test("closing a background tab preserves the active agent, and closing the active tab preserves the chat draft", async () => {
+  const current = state();
+  const calls: MutationCall[] = [];
+  let renders = 0;
+  const view = context(current, calls, () => { renders++; });
+  const ui = view.uiState;
+  ui.paneTabs = { sideChat: true, agents: true };
+  ui.artifactPaneMode = "agents";
+  ui.selectedAgentPath = "root/research";
+  ui.sideChatDrafts.set(QUICK_A, {
+    chatId: QUICK_A, text: "下書き", revision: 2, persistedText: "", persistedQuote: null, persistedRevision: "1",
+    saveTimer: null, saveInFlight: false, savePromise: null, saveQueued: false, pendingQuote: null,
+  });
+  const pages: unknown[] = [];
+  view.loadPreviousAgentExecutionPage = async (owner, path) => { pages.push([owner, path]); };
+  const close = (value: string) => dispatchAction("close-pane-tab", view, { index: -1, value });
+  await close("side_chat");
+  await close("side_chat");
+  assert.deepEqual(ui.paneTabs, { sideChat: false, agents: true });
+  assert.equal(ui.artifactPaneMode, "agents");
+  assert.equal(ui.selectedAgentPath, "root/research");
+  await dispatchAction("load-previous-agent-execution-page", view, { index: -1, value: "root/research" });
+  assert.deepEqual(pages, [[current, "root/research"]]);
+  await close("agents");
+  assert.deepEqual(ui.paneTabs, { sideChat: false, agents: false });
+  assert.equal(ui.artifactPaneMode, "output");
+  assert.equal(ui.selectedAgentPath, null);
+  assert.equal(ui.sideChatDrafts.get(QUICK_A)?.text, "下書き");
+  assert.equal(renders, 2);
+  assert.deepEqual(calls, []);
+});
+
+test("selecting a provider model edits only the draft, and a missing option leaves it intact", async () => {
+  const current = state({ provider_model_ids: ["first-id", "second-id"] });
+  const calls: MutationCall[] = [];
+  let renders = 0;
+  const view = context(current, calls, () => { renders++; });
+  const initialRevision = view.uiState.drafts.providerRevision;
+  for (const index of [1, 2]) await dispatchAction("select-provider-model", view, { index, value: "first-id" });
+  assert.equal(view.uiState.drafts.provider.selectedModelId, "second-id");
+  assert.equal(view.uiState.drafts.providerRevision, initialRevision + 1);
+  assert.equal(renders, 1);
+  assert.deepEqual(calls, []);
 });
 
 test("review, menu, and overlay actions enforce their gates and exact payloads", async () => {
@@ -1040,6 +1117,7 @@ test("Docling readiness admits only one invoke across rapid double activation", 
     config_fields: [{
       key: "docling.enabled",
       value: "true",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "boolean",
       required: false,
@@ -1061,7 +1139,7 @@ test("Docling readiness admits only one invoke across rapid double activation", 
   const first = dispatchGuiAction("check-docling-readiness", -1, "", ready, actionContext);
   assert.notEqual(actionContext.uiState.doclingReadinessTransaction.active, null);
   await dispatchGuiAction("check-docling-readiness", -1, "", ready, actionContext);
-  assert.deepEqual(calls, [{
+  assert.deepEqual([...calls], [{
     name: "check_docling_readiness",
     args: { expectedTarget: ready.config_target },
   }]);
@@ -1106,6 +1184,7 @@ test("Initial Setup Import is read-only, exact-targeted, complete, and single-fl
       {
         key: "model.model",
         value: "model-a",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "string",
         required: true,
@@ -1116,6 +1195,7 @@ test("Initial Setup Import is read-only, exact-targeted, complete, and single-fl
       {
         key: "docling.enabled",
         value: "false",
+        sensitive: false, configured: true,
         env_override: null,
         value_type: "boolean",
         required: false,
@@ -1187,6 +1267,81 @@ test("Initial Setup Import is read-only, exact-targeted, complete, and single-fl
   }
 });
 
+test("the four setup choices use both owners and open only their own workflow", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  try {
+    for (const purpose of ["personal", "team", "execution", "hosting"] as const) {
+      const setup = { workspacePath: "C:/workspace", globalConfigPath: "C:/config/config.toml", setupGeneration: "3" };
+      const wizard = state({ overlay: "initial_setup", startup: { ...state().startup, action_overlay: "initial_setup",
+        initial_setup_required: true, initial_setup_reason: "config_missing", setup_target: setup } });
+      const view = context(wizard, []);
+      const observed: string[] = [];
+      const sent: MutationCall[] = [];
+      const accepted: unknown[] = [];
+      view.acceptProjection = next => {
+        accepted.push(next);
+        Object.assign(wizard, next);
+      };
+      const next = { ...wizard, startup: { ...wizard.startup, onboarding_intent: purpose },
+        hub_project_open: purpose === "team", overlay: purpose === "execution" ? "hub" : purpose === "team" ? "none" : "initial_setup" };
+      Object.defineProperty(globalThis, "window", { configurable: true, value: {
+        localStorage: { getItem: () => null }, __TAURI_INTERNALS__: { invoke: async (name: string, args: Record<string, unknown>) => {
+          observed.push(name);
+          if (name === "choose_initial_setup_purpose") { sent.push({ name, args }); return next; }
+          if (name === "device_network_projection") return deviceProjection();
+          if (name === "device_execution_projection") return { revision: "1", state: "needs_setup", projects: [], review: null, unknown_attempts: [] };
+          if (name === "device_network_jobs") return { incoming: [], outgoing: [] };
+          if (name === "shared_work_projection") return sharedProjection({ connected: false });
+          throw new Error(name);
+        } },
+      } });
+      const click = (action: string) => dispatchAction("initial-setup-" + action, view, { index: -1, value: "" });
+      const first = click(purpose);
+      await click(purpose === "personal" ? "execution" : "personal");
+      await first;
+      assert.deepEqual(sent, [{ name: "choose_initial_setup_purpose",
+        args: { purpose, expectedSetupTarget: setup, expectedConfigTarget: wizard.config_target } }]);
+      assert.deepEqual(accepted, [next]);
+      const extra = purpose === "execution" ? ["device_network_projection", "device_execution_projection", "device_network_jobs"]
+        : purpose === "team" ? ["shared_work_projection"] : [];
+      assert.deepEqual(observed, ["choose_initial_setup_purpose", ...extra]);
+      const local = view.uiState.initialSetup;
+      assert.equal(local.guided, purpose === "personal");
+      if (purpose !== "personal") continue;
+      assert.equal(local.step, "provider");
+      await click("next");
+      assert.equal(local.step, "model");
+      await click("next");
+      assert.equal(local.step, "finish");
+      await click("back");
+      assert.equal(local.step, "model");
+      await click("back");
+      await click("back");
+      assert.equal(local.step, "start");
+      assert.equal(local.guided, false);
+      assert.equal(sent.length, 1);
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else delete (globalThis as Record<string, unknown>).window;
+  }
+});
+
+test("PC model selection opens the common editor only after connection updates finish", async () => {
+  const calls: MutationCall[] = [];
+  const view = context(state({ overlay: "hub" }), calls);
+  const open = () => dispatchAction("hub-tab-models", view, { index: -1, value: "" });
+  view.uiState.deviceNetwork.pending = "load";
+  await open();
+  view.uiState.deviceNetwork.pending = null;
+  view.uiState.hub.pending = "refresh";
+  await open();
+  assert.equal(calls.length, 0);
+  view.uiState.hub.pending = null;
+  await open();
+  assert.deepEqual(calls, [{ name: "show_config_editor", args: undefined }]);
+});
+
 test("Initial Setup Hub import uses both native owners once and preserves draft on cancellation or stale settlement", async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   try {
@@ -1231,6 +1386,7 @@ test("Initial Setup Docling check sends the complete draft and admits only its e
     {
       key: "docling.enabled",
       value: "true",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "boolean" as const,
       required: false,
@@ -1241,6 +1397,7 @@ test("Initial Setup Docling check sends the complete draft and admits only its e
     {
       key: "docling.base_url",
       value: "http://127.0.0.1:5001/",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string" as const,
       required: true,
@@ -1362,6 +1519,7 @@ test("discard-and-close validates the exact config owner with its Rust baseline 
     config_fields: [{
       key: "model.model",
       value: "draft-model",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
@@ -1414,7 +1572,7 @@ test("discard-and-close validates the exact config owner with its Rust baseline 
     sequence.push("settled:interaction-idle");
   };
   actionContext.acceptProjection = (next) => {
-    currentView = next as DesktopViewState;
+    currentView = { ...next, config_draft: next.config_draft_capabilities.clean };
     accepted.push({
       overlay: currentView.overlay,
       localConfirmationOpen: actionContext.uiState.pendingLocalConfirmation !== null,
@@ -1490,6 +1648,7 @@ test("discard-and-close never crosses a config target change that wins the reset
     config_fields: [{
       key: "model.model",
       value: "draft-model",
+      sensitive: false, configured: true,
       env_override: null,
       value_type: "string",
       required: true,
