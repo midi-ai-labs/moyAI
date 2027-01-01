@@ -19,6 +19,8 @@ test("Hub conversation uses the normal message and send renderer for every conti
       { job: second, input: { prompt: "次を調べて" }, result: { text: "結果二" }, artifacts: [{ id: "asset-b", project_id: "project-a", job_id: second.id, kind: "artifact", name: "result.md", sha256: "a".repeat(64), byte_length: 9, created_at_ms: 2, version: 1, base_sha256: null, purged_at_ms: null }], more_artifacts: false },
       { job: first, input: { prompt: "最初の依頼" }, result: { text: "結果一" }, artifacts: [], more_artifacts: false },
     ], next_before: 1 };
+  const versions = local.projection!.conversation_history.jobs[0].artifacts;
+  versions.push({ ...versions[0], id: "asset-c", version: 2 }, { ...versions[0], id: "asset-d", name: "more.md" });
   const html = renderSharedWork(sharedWorkPresentation(local));
   assert.ok(html.indexOf("最初の依頼") < html.indexOf("結果一"));
   assert.ok(html.indexOf("結果一") < html.indexOf("次を調べて"));
@@ -26,7 +28,8 @@ test("Hub conversation uses the normal message and send renderer for every conti
   assert.equal((html.match(/class="message user"/g) ?? []).length, 2);
   assert.equal((html.match(/class="message assistant"/g) ?? []).length, 2);
   assert.match(html, /data-action="shared-history-next"/);
-  assert.match(html, /result\.md/);
+  assert.match(html, /成果ファイル: result\.md、more\.md 右側から保存できます/);
+  assert.equal(versions.length, 3);
   assert.match(html, /<textarea id="shared-followup"/);
   assert.match(html, /data-action="send" title="送信"/);
   assert.doesNotMatch(html, /data-action="shared-continue"|data-action="shared-submit"/);

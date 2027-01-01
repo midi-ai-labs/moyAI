@@ -5,9 +5,6 @@ name: Desktop MSI
 # a release stays a separate, explicit step after the installed MSI has been
 # checked on a real PC (UAC and the installer screens cannot be tested here).
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 permissions:

@@ -36,7 +36,8 @@ export async function observeJoinRetry(cdp){
     const visible=e=>Boolean(e?.isConnected&&e.getClientRects().length&&!e.closest('[hidden],[aria-hidden="true"],[inert]'));
     const nodes=[...document.querySelectorAll('#device-network-join')],button=nodes[0];
     const feedback=document.querySelector('#device-network-feedback');
-    return {network,join:{count:nodes.length,visible:visible(button),enabled:Boolean(button&&!button.disabled),focused:document.activeElement===button},
+    const primary=[...document.querySelectorAll('.device-network-actions button.main')].filter(visible).map(e=>e.id);
+    return {network,primary,join:{count:nodes.length,visible:visible(button),enabled:Boolean(button&&!button.disabled),focused:document.activeElement===button},
       errorVisible:visible(feedback)&&feedback.dataset.error==='true'&&Boolean(feedback.textContent.trim()),
       enrollmentText:document.querySelector('[data-settings-passive="device-network-enrollment"]')?.textContent.trim()??'',
       feedback:visible(feedback)?feedback.textContent.trim():null};
@@ -112,6 +113,7 @@ export function createHubJoinRetryControlsScenario(options={}){
         await page.locator('#join-project-save').click();
         await page.locator('#join-project-dialog').waitFor({state:'hidden'});
         const active=await wait('Approval adopts exactly one registered device',async()=>({surface:await observeJoinRetry(cdp),snapshot:await hub.observeNetwork()}),v=>acceptedRetryIdentity(v.surface.network,v.snapshot)&&!v.surface.join.enabled&&v.surface.enrollmentText.includes('Hubに接続済み'),45_000);
+        if(active.surface.primary.join()!=='device-network-open-shared')throw product('Only Hub projects is highlighted after connecting',active.surface.primary);
         const deviceId=active.surface.network.device_id,stableStart=performance.now();
         do{
           const current=await observeJoinRetry(cdp),snapshot=await hub.observeNetwork();

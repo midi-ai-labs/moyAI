@@ -139,6 +139,9 @@ impl DeviceNetworkService {
             .device_id
             .is_some();
         if registered {
+            if self.inner.state.lock().unwrap().status == "membership_expired" {
+                return self.refresh_rejoin(Some((revision, generation))).await;
+            }
             return self.refresh().await;
         }
         let projection = self.refresh_join(Some((revision, generation))).await?;

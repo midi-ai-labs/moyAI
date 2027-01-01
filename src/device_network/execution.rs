@@ -162,7 +162,7 @@ pub enum DeviceExecutionCommand {
 }
 #[derive(Default)]
 pub(super) struct ExecutionOwner {
-    started: AtomicBool,
+    pub(super) started: AtomicBool,
     /// This process paused intake for an update; its own marker must not be resumed here.
     update_pause_owned: AtomicBool,
     pub(super) lane: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -240,13 +240,7 @@ struct Connection {
 }
 
 impl DeviceNetworkService {
-    pub(super) async fn quiesce_endpoint_change(&self) -> Result<(), super::DeviceError> {
-        let installed = OperationsStore::open(&self.inner.store.paths().data_dir)
-            .map_err(|_| super::DeviceError::Storage)?
-            .installed;
-        if installed.settings.is_none() {
-            return Ok(());
-        }
+    fn saved_execution_binding(&self) -> Result<String, super::DeviceError> {
         let binding = {
             let state = self
                 .inner
@@ -269,6 +263,58 @@ impl DeviceNetworkService {
                 Sha256::digest(state.shared.ca_certificate_pem.as_bytes())
             )
         };
+        Ok(binding)
+    }
+
+    // Called under the execution and device lanes. Use the Runner's durable
+    // Pause, never the update pause which would resume on the next launch.
+    pub(super) async fn pause_for_rejoin(&self, adopting: bool) -> Result<(), super::DeviceError> {
+        use super::DeviceError::{EndpointChangeBusy, EndpointChangeRunnerUnconfirmed, Storage};
+        let installed = OperationsStore::open(&self.inner.store.paths().data_dir)
+            .map_err(|_| Storage)?
+            .installed;
+        if installed.settings.is_none() {
+            return Ok(());
+        }
+        let binding = self.saved_execution_binding()?;
+        let matches = |saved: Option<&str>| {
+            saved.is_some_and(|value| desktop_consent_matches(value, &binding))
+        };
+        if !matches(installed.desktop_binding.as_deref()) {
+            return Err(EndpointChangeBusy);
+        }
+        let status = ensure_status()
+            .await
+            .map_err(|_| EndpointChangeRunnerUnconfirmed)?;
+        if status.mode != "shared" || !matches(status.desktop_binding.as_deref()) {
+            return Err(EndpointChangeRunnerUnconfirmed);
+        }
+        remove_update_pause_marker(&self.inner.directory).map_err(|_| Storage)?;
+        let paused = request_operation(status.runner_id, RunnerOperation::Pause)
+            .await
+            .map_err(|_| EndpointChangeRunnerUnconfirmed)?;
+        if paused.accepting
+            || paused.state != "paused"
+            || !matches(paused.desktop_binding.as_deref())
+        {
+            return Err(EndpointChangeRunnerUnconfirmed);
+        }
+        if adopting {
+            // The old worker holds the expired TLS client. Retire it only
+            // at its normal idle boundary, before the new leaf is saved.
+            self.quiesce_endpoint_change().await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn quiesce_endpoint_change(&self) -> Result<(), super::DeviceError> {
+        let installed = OperationsStore::open(&self.inner.store.paths().data_dir)
+            .map_err(|_| super::DeviceError::Storage)?
+            .installed;
+        if installed.settings.is_none() {
+            return Ok(());
+        }
+        let binding = self.saved_execution_binding()?;
         if !installed
             .desktop_binding
             .as_deref()

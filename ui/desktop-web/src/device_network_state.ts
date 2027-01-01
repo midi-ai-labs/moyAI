@@ -27,7 +27,7 @@ export interface DeviceNetworkProjection {
   local_hostname: string;
   request_id: string | null;
   local_ipv4: string | null;
-  enrollment: "unconfigured" | "not_enrolled" | "pending" | "active" | "stopped" | "expired" | "disconnected" | "revoked" | "error";
+  enrollment: "unconfigured" | "not_enrolled" | "pending" | "active" | "stopped" | "expired" | "membership_expired" | "rejoining" | "rejoin_unsupported" | "disconnected" | "revoked" | "error";
   receiver: {
     profile_id: string;
     enabled: boolean;
@@ -154,7 +154,9 @@ export function acceptDeviceNetworkProjection(
   }
   if (!projection.peers.some(peer => peer.selected && devicePeerKey(peer) === state.deletePeerKey)) state.deletePeerKey = "";
   if (previous && previous.enrollment !== "active" && projection.enrollment === "active") {
-    state.notice = "Hubへの参加が承認され、接続しました。管理者がこのPCを操作PCに指定したプロジェクトが、左の一覧に表示されます。";
+    state.notice = previous.enrollment === "rejoining"
+      ? "同じPCとしてHubに接続しました。仕事を受け付けるには「受付を再開」を押してください。"
+      : "Hubへの参加が承認され、接続しました。管理者がこのPCを操作PCに指定したプロジェクトが、左の一覧に表示されます。";
   }
   for (const [key, result] of Object.entries(state.diagnostics)) {
     if (result.revision !== projection.revision || result.generation !== projection.generation

@@ -86,7 +86,8 @@ export async function quiesceDeviceExecutionResources({ runner, provider, resour
   return result;
 }
 export function createDeviceExecutionScenario(options = {}) {
-  const { runnerBinary, runnerTestBinary, ...hubOptions } = options;
+  const { runnerBinary, runnerTestBinary, expireBeforeRestart = false, ...hubOptions } = options;
+  if (typeof expireBeforeRestart !== "boolean") throw new TypeError("expireBeforeRestart must be a boolean");
   for (const value of [runnerBinary, runnerTestBinary]) if (value && !path.isAbsolute(value)) throw new TypeError("Runner fixture paths must be absolute");
   const settings = normalizeHubBrowserOptions(hubOptions);
   const state = { resource: null, provider: null, input: null, commands: null, context: null, environment: {}, runner: null,
@@ -239,13 +240,44 @@ export function createDeviceExecutionScenario(options = {}) {
         await captureScenarioScreenshot({ cdp, sink, name: "execution-chat-result", owner: OWNER });
         await sink.record("device-execution-first-job", { job_id: completed.detail.id, state: completed.detail.state, provider_calls: state.provider.requests.length }, { phase: "executing", owner: OWNER });
         await settleInput();
-        let previousRunnerExited = null;
+        let previousRunnerExited = null, previousCertificate = null;
         const restart = await host.restart({ context, scenario: this, sink, driver: cdp, beforeRelaunch: async () => {
-          previousRunnerExited = await state.runner.verifyExited();
-          if (!previousRunnerExited.pass) throw fail("Desktop exited while its captured Runner was still running");
+          previousRunnerExited = await wait("Captured Runner exits after Desktop closes its connection",
+            () => state.runner.verifyExited(), result => result.pass, 25000);
+          if (expireBeforeRestart) previousCertificate = await state.resource.expireRegistration(enrolled.network.device_id);
         } });
         cdp = restart.driver; currentRuntime = restart.runtime; await attach(); await openSetup();
-        const restored = await wait("Desktop restart keeps the same execution consent automatically", projection, p => managedExecutionReady(p, projectId), 45000);
+        if (expireBeforeRestart) {
+          const membership = () => invokeDesktopCommand(cdp, "device_network_projection");
+          await wait("Expiry is actionable on the same PC", membership, p => p.device_id === enrolled.network.device_id && p.enrollment === "membership_expired" && p.can_join);
+          await wait("Reapply is visible", () => cdp.evaluate('document.querySelector("#device-network-rejoin:not([hidden]):enabled")?.textContent'), label => label === "もう一度参加を申請");
+          if ((await hub.observeNetwork()).join_requests.length) throw fail("An expiry check sent a request before the user's click");
+          await captureScenarioScreenshot({ cdp, sink, name: "membership-expired", owner: OWNER });
+          await trustedClick(state.input, cdp, byId("device-network-rejoin"), sink);
+          await wait("Desktop waits for the administrator", membership, p => p.enrollment === "rejoining" && !p.can_join, 45000);
+          await captureScenarioScreenshot({ cdp, sink, name: "membership-pending", owner: OWNER });
+          await page.locator('nav a[href="#clients"]').click();
+          const request = page.locator('[data-id^="request:"]').filter({ hasText: "参加期限が切れたPCからの再申請" });
+          await request.waitFor();
+          if (await page.getByText(/同名の登録があります|同名の登録あり/).isVisible()) throw fail("One PC reapplying must not conflict with itself");
+          await state.resource.screenshot("membership-hub-reapply");
+          await request.locator("button[data-network-action]").click();
+          await wait("One approval replaces only this PC's certificate", async () => ({ pc: await membership(), snap: await hub.observeNetwork() }),
+            ({ pc, snap }) => pc.enrollment === "active" && pc.device_id === enrolled.network.device_id
+              && !snap.join_requests.length && snap.devices.length === 1 && snap.devices[0].device_id === pc.device_id
+              && snap.devices[0].certificate_sha256 !== previousCertificate, 60000);
+          await wait("Only Hub projects is highlighted", () => cdp.evaluate('document.querySelector("#device-network-open-shared")?.classList.contains("main") && !document.querySelector("#device-network-import")?.classList.contains("main")'), Boolean);
+        }
+        const restored = await wait("Desktop restart preserves the project and the expected intake mode", projection,
+          p => expireBeforeRestart ? p.state === "paused" && !p.accepting && p.can_resume
+            && p.projects.some(row => row.id === projectId && row.can_control && row.can_execute && row.environment_id === environmentId)
+            : managedExecutionReady(p, projectId), 45000);
+        if (expireBeforeRestart) {
+          await captureScenarioScreenshot({ cdp, sink, name: "membership-recovered-paused", owner: OWNER });
+          await sink.record("expired-membership-restored", { device_id: enrolled.network.device_id, project_id: projectId, environment_id: environmentId,
+            directory_preserved: sameFolder(restored.projects.find(row => row.id === projectId)?.directory), accepting: restored.accepting, can_resume: restored.can_resume },
+            { phase: "executing", owner: OWNER });
+        }
         const after = (await state.runner.capture(currentRuntime.desktop_process_id)).identity;
         state.consentParentProcessId = currentRuntime.desktop_process_id;
         const calls = [...state.priorCalls, ...(await state.commands.snapshot()).calls];
@@ -262,7 +294,11 @@ export function createDeviceExecutionScenario(options = {}) {
           comparison: document.querySelector("#shared-admin-comparison")?.textContent?.trim() || "",
         })).then(value => sink.record("device-execution-hub-form-failure", value, { phase: "executing", owner: OWNER })).catch(() => {});
         await state.resource.screenshot("execution-hub-failure").catch(() => {});
-        await sink.record("device-execution-failure", { desktop: await invokeDesktopCommand(cdp, "desktop_state"), execution: await projection() }, { phase: "executing", owner: OWNER }).catch(() => {});
+        // During a restart the previous WebView is already gone. Preserve the
+        // original failure if its state can no longer be queried.
+        const desktop = await invokeDesktopCommand(cdp, "desktop_state").catch(() => null);
+        const execution = await projection().catch(() => null);
+        await sink.record("device-execution-failure", { desktop, execution }, { phase: "executing", owner: OWNER }).catch(() => {});
         await captureScenarioScreenshot({ cdp, sink, name: "execution-failure", owner: OWNER }).catch(() => {});
         if (state.consentRequested && (!state.runner.identity || state.consentParentProcessId !== currentRuntime.desktop_process_id)) {
           await state.runner.capture(currentRuntime.desktop_process_id).then(() => { state.consentParentProcessId = currentRuntime.desktop_process_id; }).catch(() => {});

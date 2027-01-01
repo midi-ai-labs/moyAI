@@ -110,9 +110,32 @@ impl JoinFixture {
                     let body: serde_json::Value =
                         serde_json::from_slice(&bytes).unwrap_or_default();
                     let path = headers.split_whitespace().nth(1).unwrap();
+                    let mut http_status = "200 OK";
                     let reply = {
                         let mut script = script.lock().unwrap();
                         match path {
+                            "/v1/network/renew" => {
+                                http_status = "401 Unauthorized";
+                                serde_json::json!({"error":"unauthorized"})
+                            }
+                            "/v1/network/join/request" if !body["rejoin"].is_null() => {
+                                if script.status == "legacy" {
+                                    http_status = "422 Unprocessable Entity";
+                                    serde_json::Value::Null
+                                } else {
+                                    if body["rejoin"] == "submit" {
+                                        assert_eq!(script.status, "expired");
+                                        script
+                                            .requests
+                                            .push(body["csr_pem"].as_str().unwrap().into());
+                                        script.status = "pending";
+                                    }
+                                    let receipt = matches!(script.status,"pending"|"approved").then(||serde_json::json!({
+                                        "hub_id":hub_id,"request_id":"request-local","challenge":"challenge-local","expires_at_ms":expires
+                                    }));
+                                    serde_json::json!({"hub_id":hub_id,"device_id":device_id,"status":script.status,"receipt":receipt})
+                                }
+                            }
                             "/v1/network/join/request" => {
                                 let csr = body["csr_pem"].as_str().unwrap().to_owned();
                                 assert!(csr.contains("CERTIFICATE REQUEST"));
@@ -160,7 +183,7 @@ impl JoinFixture {
                         }
                     };
                     let body = serde_json::to_vec(&reply).unwrap();
-                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.ok()?;
+                    stream.write_all(format!("HTTP/1.1 {http_status}\r\nDate: Fri, 01 Jan 2027 00:00:00 GMT\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.ok()?;
                     stream.write_all(&body).await.ok()?;
                     stream.shutdown().await.ok()?;
                     Some(())
@@ -188,6 +211,84 @@ async fn configure(service: &DeviceNetworkService, shared: SharedHubConfig) {
         .await
         .unwrap();
     service.inner.global_config.lock().unwrap().device_network = shared;
+}
+
+async fn reopen_device(service: &DeviceNetworkService) -> DeviceNetworkService {
+    service.shutdown().await;
+    let config = service.inner.global_config.lock().unwrap().clone();
+    DeviceNetworkService::for_workspace(
+        service.inner.directory.clone(),
+        service
+            .inner
+            .directory
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("workspace"),
+        service.inner.store.clone(),
+        config,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn expired_membership_checks_both_clocks_and_reopens_only_after_approval() {
+    let (_temp, service) = lifecycle_tests::fixture().await;
+    let identity = service.inner.identity.load_or_create().unwrap();
+    let hub = JoinFixture::start(&identity).await;
+    configure(&service, hub.shared.clone()).await;
+    hub.script.lock().unwrap().status = "approved";
+    let p = service.projection_now();
+    let active = service
+        .request_join(&p.revision, &p.generation)
+        .await
+        .unwrap();
+    assert_eq!(active.enrollment, "active");
+    let key = std::fs::read(service.inner.directory.join("identity.json")).unwrap();
+    let mut saved = service.inner.settings.load().unwrap();
+    // Simulate the previous leaf and expiration, without touching the system clock.
+    saved.expires_at_ms = Some("1000".into());
+    saved.certificate_sha256 = Some("0".repeat(64));
+    service.inner.settings.save(&saved).unwrap();
+    let service = reopen_device(&service).await;
+    hub.script.lock().unwrap().status = "current";
+    let skew = service.resume().await.unwrap();
+    assert!(!skew.can_join);
+    assert_ne!(skew.enrollment, "membership_expired");
+    hub.script.lock().unwrap().status = "legacy";
+    let legacy = service.refresh().await.unwrap();
+    assert_eq!(legacy.enrollment, "rejoin_unsupported");
+    assert!(!legacy.can_join);
+    hub.script.lock().unwrap().status = "expired";
+    let expired = service.refresh().await.unwrap();
+    assert_eq!(expired.enrollment, "membership_expired");
+    assert!(expired.can_join);
+    assert_eq!(hub.script.lock().unwrap().requests.len(), 1);
+    let pending = service
+        .request_join(&expired.revision, &expired.generation)
+        .await
+        .unwrap();
+    assert_eq!(pending.enrollment, "rejoining");
+    assert!(!pending.can_join);
+    assert_eq!(pending.device_id, active.device_id);
+    assert!(!pending.receiver.enabled);
+    let service = reopen_device(&service).await;
+    assert_eq!(service.resume().await.unwrap().enrollment, "rejoining");
+    hub.script.lock().unwrap().status = "approved";
+    let restored = service.refresh().await.unwrap();
+    assert_eq!(restored.enrollment, "active");
+    assert!(!restored.receiver.enabled);
+    assert_eq!(restored.device_id, active.device_id);
+    assert_eq!(
+        std::fs::read(service.inner.directory.join("identity.json")).unwrap(),
+        key
+    );
+    assert_eq!(hub.script.lock().unwrap().requests.len(), 2);
+    assert_eq!(hub.script.lock().unwrap().proofs, 2);
+    service.shutdown().await;
+    hub.stop().await;
 }
 
 #[tokio::test]

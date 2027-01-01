@@ -17,6 +17,24 @@ test("endpoint change failures distinguish retained trust, busy execution and an
   assert.match(deviceNetworkError("endpoint_change_not_saved"), /自動再開しません/);
 });
 
+test("expired membership offers one reapplication and distinguishes old Hubs and pending applications", () => {
+  const local = createDeviceNetworkUiState();
+  const render = (enrollment: "membership_expired" | "rejoining" | "rejoin_unsupported") => {
+    acceptDeviceNetworkProjection(local, deviceProjection({ device_id: "same-pc", enrollment, can_join: enrollment === "membership_expired" }));
+    return renderDeviceNetwork(local);
+  };
+  const expired = render("membership_expired");
+  assert.match(expired, /参加の期限が切れています/);
+  assert.match(expired, /id="device-network-rejoin" class="main" data-action="device-network-join"\s*>もう一度参加を申請/);
+  const pending = render("rejoining");
+  assert.match(pending, /申請を送りました。Hub管理者の許可を待っています/);
+  assert.match(pending, /id="device-network-rejoin"[^>]+hidden disabled/);
+  const oldHub = render("rejoin_unsupported");
+  assert.match(oldHub, /このHubでは再申請できません/);
+  assert.match(oldHub, /古い登録の削除.*接続設定をリセット/);
+  assert.equal(deviceCanJoin(local), false);
+});
+
 test("approval enrollment never grants reception or selects peers automatically", () => {
   const local = createDeviceNetworkUiState();
   acceptDeviceNetworkProjection(local, deviceProjection({ device_id: null, enrollment: "not_enrolled", can_join: true }));

@@ -20,6 +20,7 @@ use crate::storage::StoreBundle;
 
 mod configuration;
 mod enrollment;
+mod rejoin;
 pub use configuration::{PreparedDeviceConfiguration, PreparedDeviceReset};
 #[cfg(test)]
 mod enrollment_tests;
@@ -807,7 +808,7 @@ impl DeviceNetworkService {
             peers,
             can_join: !state.closing
                 && state.shared.configured()
-                && state.settings.device_id.is_none()
+                && (state.settings.device_id.is_none() || state.status == "membership_expired")
                 && !matches!(state.status, "pending" | "revoked" | "stopped")
                 && state.error != Some(DeviceError::JoinSuperseded),
             can_leave: !state.closing
@@ -1113,12 +1114,17 @@ impl DeviceNetworkService {
             state.status = "active";
         }
         if let Err(error) = self.refresh_certificate().await {
-            let mut state = self.inner.state.lock().unwrap();
-            state.status = "error";
-            state.error = Some(error);
-            drop(state);
+            let expired = {
+                let mut state = self.inner.state.lock().unwrap();
+                state.status = "error";
+                state.error = Some(error);
+                state.locally_expired()
+            };
             drop(_lane);
             self.start_heartbeat();
+            if expired {
+                return self.refresh_rejoin(None).await;
+            }
             return Ok(self.projection_now());
         }
         drop(_lane);
@@ -1147,6 +1153,12 @@ impl DeviceNetworkService {
             let result = self.refresh_join(None).await;
             self.start_heartbeat();
             return result;
+        }
+        if matches!(
+            self.inner.state.lock().unwrap().status,
+            "membership_expired" | "rejoining" | "rejoin_unsupported"
+        ) {
+            return self.refresh_rejoin(None).await;
         }
         let reconnect = {
             let state = self
@@ -1484,7 +1496,8 @@ impl DeviceNetworkService {
                     .upgrade()
                     .map(|service| {
                         let state = service.inner.state.lock().unwrap();
-                        if state.status == "pending" && state.error.is_none() {
+                        if matches!(state.status, "pending" | "rejoining") && state.error.is_none()
+                        {
                             2
                         } else {
                             10
@@ -1516,6 +1529,25 @@ impl DeviceNetworkService {
                         && state.shared.configured()
                         && state.status != "revoked"
                 };
+                // Runner also owns a heartbeat, but only Desktop manages
+                // enrollment and may coordinate the local execution host.
+                let rejoin = {
+                    let state = service.inner.state.lock().unwrap();
+                    state.locally_expired()
+                        && (matches!(
+                            state.status,
+                            "membership_expired" | "rejoining" | "rejoin_unsupported"
+                        ) || (service
+                            .inner
+                            .execution
+                            .started
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            && matches!(state.status, "error" | "revoked" | "stopped")))
+                };
+                if rejoin {
+                    let _ = service.refresh_rejoin(None).await;
+                    continue;
+                }
                 if pending {
                     let _ = service.refresh_join(None).await;
                 } else {

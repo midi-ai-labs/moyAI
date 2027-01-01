@@ -136,6 +136,8 @@ pub enum DeviceError {
     Stopped,
     #[error("device_name_conflict")]
     DeviceNameConflict,
+    #[error("rejoin_unsupported")]
+    RejoinUnsupported,
     #[error("join_superseded")]
     JoinSuperseded,
     #[error("policy_denied")]

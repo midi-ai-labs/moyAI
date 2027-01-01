@@ -119,7 +119,7 @@ function renderConversationHistory(local: SharedWorkPresentation, selectedJobId:
         ...(answer ? [messageRow(answer.kind, answer.text, `${job.id}:result`)] : []),
       ];
       const status = `<div class="shared-history-status"><span>${esc(workStateLabel(job.state))} · ${esc(job.device_label ?? job.environment_label)}</span>${selected ? "" : button("detail", "この仕事を開く", job.id, Boolean(local.pending))}${job.can_cancel ? button("cancel", "実行を停止", job.id, Boolean(local.pending)) : ""}${selected && sharedWorkActionEnabled(local, "start-revise", job.id) ? button("start-revise", "依頼を編集して再送", job.id, Boolean(local.pending)) : ""}</div>`;
-      const files = artifacts.length || more_artifacts ? `<p class="shared-history-assets">成果ファイル: ${artifacts.map(asset => esc(asset.name)).join("、")}${more_artifacts ? " ほかにもあります。" : ""}${selected ? " 右側から保存できます。" : " この仕事を開くと保存できます。"}</p>` : "";
+      const files = artifacts.length || more_artifacts ? `<p class="shared-history-assets">成果ファイル: ${[...new Set(artifacts.map(asset => asset.name))].map(name => esc(name)).join("、")}${more_artifacts ? " ほかにもあります。" : ""}${selected ? " 右側から保存できます。" : " この仕事を開くと保存できます。"}</p>` : "";
       const recovery = selected && answer?.kind === "error" && job.can_continue && local.projection && selectedSharedJobIsLatest(local.projection)
         ? '<p>原因を解消してから、この会話で続きの依頼を送れます。 <a href="#shared-followup">続きの依頼へ</a></p>' : "";
       const unknown = result != null && !answer ? `<details data-details-key="hub-result-${esc(job.id)}"><summary>結果の詳細</summary><pre>${esc(JSON.stringify(result, null, 2))}</pre></details>` : "";

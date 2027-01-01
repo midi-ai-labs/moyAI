@@ -204,7 +204,13 @@ Windowsの利用者データは `%LOCALAPPDATA%\midi-ai-labs\moyai-data` に集�
 
 ## 配布を作る担当者向け
 
-MSIは、リポジトリーの `.github/workflows/msi.yml` がタグから作ります。`msiexec /qn` による無人導入は、まだ確認していません。
+v4のMSIは、形式検証の部品を用意した配布用PCで作ります。`.github/workflows/msi.yml` は手動実行専用です。
+
+1. 配布するマージ済みコミットに未コミットの変更がないことを確かめ、`npm ci`、`npm run build:desktop-web`、`cargo build --locked --release --bins` を順に実行します。
+2. `scripts/stage-fre.ps1` に承認済みの部品の場所を `-LeanRoot`、`-LhlRoot`、`-Z3Root` で渡し、`-Destination target/release/fre` にまとめます。出力先には未使用の場所を使います。
+3. `dotnet build installer/moyAI.wixproj -c Release` を実行し、出力された `moyAI.msi` のSHA-256と元のコミット番号を記録します。
+
+`msiexec /qn` による無人導入は、まだ確認していません。
 
 `Setup-moyAI.cmd` は対話操作用で、成功・失敗ともキー入力を待ち、確認後も元の終了コードを返します。自動配布や検査には、配布物内の `scripts/Setup-moyAI.ps1` を直接実行してください。通常は初期画面の起動確認まで行います。非対話の集中配布では `-SkipStartupCheck` を指定すると配置だけを行い、起動確認を省略したことを表示します。`-CheckOnly` は検査だけ、`-Uninstall` は削除だけを行い、どちらも起動しません。`-NoShortcuts` を指定した場合は、次回から導入先の `Start-moyAI.cmd` で開けます。
 

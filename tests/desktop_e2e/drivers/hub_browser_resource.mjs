@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, realpath, rename } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -91,6 +91,30 @@ export async function startHubBrowserResource({ context, sink, phase = "prepared
     async function stopHosting() {
       if (!(await hub.close()).pass) throw new Error("The original Hub did not close all listeners");
     }
+    // Called only at the restart boundary with Desktop and its Runner closed.
+    // Alter both fixture clocks' expiry records, never the machine clock.
+    async function expireRegistration(deviceId) {
+      await stopHosting();
+      const hubFile = path.join(root, "data/device-network.json");
+      const desktopFile = path.join(context.paths.config, "device-network/device.json");
+      for (const file of [hubFile, desktopFile]) {
+        const actual = await realpath(file);
+        if (actual !== path.join(await realpath(context.root), path.relative(context.root, file))
+          || path.relative(context.root, actual).startsWith("..")) throw new Error("Expiry data must stay in this fixture");
+      }
+      const network = JSON.parse(await readFile(hubFile, "utf8"));
+      const desktop = JSON.parse(await readFile(desktopFile, "utf8"));
+      const registration = network.devices[deviceId];
+      if (!registration || desktop.device_id !== deviceId || desktop.hub_id !== network.hub_id
+        || registration.certificate_sha256 !== desktop.certificate_sha256
+        || registration.expires_at_ms !== Number(desktop.expires_at_ms)) throw new Error("Expiry fixture identity mismatch");
+      registration.expires_at_ms = Date.now() - 60000;
+      desktop.expires_at_ms = String(registration.expires_at_ms);
+      await writeFile(hubFile, JSON.stringify(network));
+      await writeFile(desktopFile, JSON.stringify(desktop));
+      await restartHosting();
+      return registration.certificate_sha256;
+    }
     async function restartHostingWithBackup() {
       await stopHosting();
       await runHub("--backup-dir", backup);
@@ -108,7 +132,7 @@ export async function startHubBrowserResource({ context, sink, phase = "prepared
       await runHub("--restore-from", backup, "--acknowledge-runners-stopped");
       return restartHosting();
     }
-    return Object.freeze({ hub: readOnlyHub, page, provider, downloads, close, administrator, restartHostingWithBackup, restoreWithStoppedRunner,
+    return Object.freeze({ hub: readOnlyHub, page, provider, downloads, close, administrator, expireRegistration, restartHostingWithBackup, restoreWithStoppedRunner,
       pageErrors: () => [...pageErrors],
       screenshot: async name => {
         evidencePhase = "executing";

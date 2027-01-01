@@ -73,12 +73,18 @@ impl DeviceIdentity {
         {
             return Err(DeviceError::InvalidResponse);
         }
+        self.signed_request(ip, format!("moyAI join {hub_id} {request_id} {challenge}"))
+    }
+    pub(super) fn signed_request(
+        &self,
+        ip: Ipv4Addr,
+        subject: String,
+    ) -> Result<String, DeviceError> {
         let mut params = rcgen::CertificateParams::new(vec![ip.to_string()])
             .map_err(|_| DeviceError::InvalidIdentity)?;
-        params.distinguished_name.push(
-            rcgen::DnType::CommonName,
-            format!("moyAI join {hub_id} {request_id} {challenge}"),
-        );
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, subject);
         params
             .serialize_request(&self.key()?)
             .and_then(|csr| csr.pem())

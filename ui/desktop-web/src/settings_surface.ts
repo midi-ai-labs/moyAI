@@ -272,6 +272,9 @@ export function synchronizeRetainedSettingsSurface(
     const disabled = configMutationPending || next.disabled;
     current.disabled = disabled;
     current.hidden = next.hidden;
+    if (current.id === "device-network-import" || current.id === "device-network-open-shared") {
+      current.classList.toggle("main", next.classList.contains("main"));
+    }
     synchronizeRetainedAvailabilityAnnotation(current, next, "aria-busy");
     synchronizeRetainedAvailabilityAnnotation(current, next, "aria-haspopup");
     synchronizeRetainedAvailabilityAnnotation(current, next, "aria-pressed");

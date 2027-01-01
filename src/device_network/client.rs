@@ -289,6 +289,14 @@ impl DeviceClient {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<T, DeviceError> {
+        self.request_at_expiry(path, body, None).await
+    }
+    async fn request_at_expiry<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        rejoin_expiry: Option<u64>,
+    ) -> Result<T, DeviceError> {
         let mut url = self.endpoint.clone();
         url.set_path(path);
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -299,6 +307,20 @@ impl DeviceClient {
             };
             let response = request.send().await.map_err(|_| DeviceError::Unavailable)?;
             let status = response.status();
+            // Older Hubs reject the extra field before dispatch. Never infer
+            // unsupported recovery from a timeout or a rejected identity.
+            if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+                && let Some(expiry) = rejoin_expiry
+                && response
+                    .headers()
+                    .get(reqwest::header::DATE)
+                    .and_then(|date| date.to_str().ok())
+                    .and_then(|s| httpdate::parse_http_date(s).ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .is_some_and(|age| age.as_millis() >= u128::from(expiry))
+            {
+                return Err(DeviceError::RejoinUnsupported);
+            }
             if status.is_redirection() {
                 return Err(DeviceError::InvalidResponse);
             }
@@ -362,6 +384,22 @@ impl DeviceClient {
         self.request(
             "/v1/network/join/request",
             Some(&json!({"label":label,"csr_pem":csr_pem,"windows_username":windows_username()})),
+        )
+        .await
+    }
+    pub(super) async fn rejoin<T: DeserializeOwned>(
+        &self,
+        csr_pem: &str,
+        submit: bool,
+        expiry: u64,
+    ) -> Result<T, DeviceError> {
+        self.request_at_expiry(
+            "/v1/network/join/request",
+            Some(&json!({
+                "label":"moyAI Desktop","windows_username":windows_username(),"csr_pem":csr_pem,
+                "rejoin": if submit {"submit"} else {"check"}
+            })),
+            Some(expiry),
         )
         .await
     }
