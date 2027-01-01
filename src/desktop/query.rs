@@ -378,6 +378,7 @@ struct TurnTranscriptGroup {
     tool_rows: Vec<(crate::session::ToolCallId, String)>,
     file_change_items: Vec<crate::protocol::TurnItem>,
     system_rows: Vec<DesktopTranscriptRow>,
+    review_warnings: Vec<DesktopTranscriptRow>,
     agent_rows: Vec<DesktopTranscriptRow>,
     terminal_outcome: Option<crate::protocol::TurnTerminalOutcome>,
 }
@@ -389,6 +390,7 @@ impl TurnTranscriptGroup {
             || !self.tool_rows.is_empty()
             || !self.file_change_items.is_empty()
             || !self.system_rows.is_empty()
+            || !self.review_warnings.is_empty()
             || !self.agent_rows.is_empty()
             || self.terminal_outcome.is_some()
     }
@@ -582,7 +584,14 @@ pub(super) fn transcript_rows_from_turn_items_with_context_and_elapsed_and_roots
                 }
             }
             crate::protocol::TurnItemPayload::DurableFeedback { feedback } => {
-                current.system_rows.push(desktop_transcript_row(
+                // An interrupted review qualifies the report we kept, even on replay.
+                let rows =
+                    if *feedback == crate::session::DurableRuntimeFeedback::review_incomplete() {
+                        &mut current.review_warnings
+                    } else {
+                        &mut current.system_rows
+                    };
+                rows.push(desktop_transcript_row(
                     if feedback.severity == crate::session::DurableFeedbackSeverity::Error {
                         DesktopTranscriptRowKind::Error
                     } else {
@@ -774,6 +783,7 @@ fn flush_turn_transcript_group(
         row.stable_history_identity = source_item_id.map(|item_id| item_id.to_string());
         rows.push(row);
     }
+    rows.append(&mut group.review_warnings);
     if !file_changes.is_empty() {
         let first_source_item_id = group
             .file_change_items
@@ -1168,6 +1178,7 @@ fn transcript_rows_with_context(
         crate::session::DurableRuntimeFeedback::verification_follow_up(),
         crate::session::DurableRuntimeFeedback::completion_review(),
     ];
+    let warning = crate::session::DurableRuntimeFeedback::review_incomplete();
     let mut completed_answers = std::collections::HashSet::new();
     let base_rows = if state.transcript_entries.is_empty() {
         vec![desktop_transcript_row(
@@ -1193,6 +1204,19 @@ fn transcript_rows_with_context(
                 {
                     completed_answers.insert(answer);
                 }
+                continue;
+            }
+            if row_kind == DesktopTranscriptRowKind::System
+                && entry.body == warning.display_message()
+                && entry.title == warning.public_title()
+            {
+                base_rows.push(desktop_transcript_row(
+                    row_kind,
+                    String::new(),
+                    entry.title.clone(),
+                    entry.body.clone(),
+                    Vec::new(),
+                ));
                 continue;
             }
             if is_internal_transcript_projection(row_kind, &entry.title) {
@@ -4420,6 +4444,71 @@ mod tests {
     #[test]
     fn completion_review_keeps_the_report_and_the_short_reply() {
         assert_review_transcript(crate::session::DurableRuntimeFeedback::completion_review());
+    }
+
+    #[test]
+    fn incomplete_review_warning_follows_the_report_live_and_on_reopen() {
+        use crate::session::DurableRuntimeFeedback as Feedback;
+
+        let mut session = test_session_record("interrupted review");
+        session.status = SessionStatus::Completed;
+        let turn_id = crate::protocol::TurnId::new();
+        let feedback = |feedback| TurnItemPayload::DurableFeedback { feedback };
+        let other = Feedback::compaction_unavailable();
+        let warning = Feedback::review_incomplete();
+        let items = [
+            TurnItemPayload::UserMessage {
+                text: "内容を確認してください。".into(),
+            },
+            feedback(other.clone()),
+            TurnItemPayload::AgentMessage {
+                text: "確認した内容です。".into(),
+            },
+            feedback(Feedback::completion_review()),
+            feedback(warning.clone()),
+            TurnItemPayload::Terminal {
+                outcome: crate::protocol::TurnTerminalOutcome::Completed,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, payload)| TurnItem {
+            id: crate::protocol::TurnItemId::new(),
+            session_id: session.id,
+            turn_id,
+            source_item_id: Some(crate::protocol::HistoryItemId::new()),
+            sequence_no: index as i64 + 1,
+            payload,
+        })
+        .collect::<Vec<_>>();
+        let mut state = AppState::default();
+        state.run_status = RunStatus::Completed;
+        state.last_summary = Some(completed_run_summary_fixture(session.id, 0, 0));
+        state.transcript_entries = crate::tui::state::transcript_entries_from_turn_items(&items);
+        let stored = transcript_rows_from_turn_items_with_context(&session, &items);
+        let ordinary = stored
+            .iter()
+            .position(|row| row.body == other.display_message())
+            .unwrap();
+        let summary = stored
+            .iter()
+            .position(|row| row.row_kind == DesktopTranscriptRowKind::WorkSummaryCompleted)
+            .unwrap();
+        assert!(ordinary < summary);
+        for rows in [transcript_rows(&state), stored] {
+            let report = rows
+                .iter()
+                .position(|row| row.body == "確認した内容です。")
+                .unwrap();
+            assert_eq!(rows[report + 1].body, warning.display_message());
+            assert_eq!(rows[report + 1].title, warning.public_title());
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.body == warning.display_message())
+                    .count(),
+                1
+            );
+        }
     }
 
     fn assert_review_transcript(marker: crate::session::DurableRuntimeFeedback) {

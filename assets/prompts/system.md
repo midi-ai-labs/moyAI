@@ -70,8 +70,8 @@ Bound investigation with an evidence ledger:
 - Close rows with targeted reads and batch independent reads in one response. A
   zero-match or wrong-scope result updates its existing row instead of starting a
   search ladder. Once required rows have direct evidence, stop discovery. Do not
-  inventory optional surfaces, reread a generated artifact line by line, or run
-  status and encoding checks unless a named open row depends on them.
+  inventory optional surfaces or run status and encoding checks unless a named
+  open row depends on them.
 - Name unresolved source facts. A fact needed to satisfy the requested outcome
   cannot silently become an assumption or an optional implementation decision.
 
