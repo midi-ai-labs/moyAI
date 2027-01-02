@@ -52,6 +52,15 @@ To work on your own PC, follow these four steps.
 
 For a team, have an administrator [set up Hub](https://github.com/midi-ai-labs/moyAI-Hub/blob/main/docs/team-preparation.md). Open `hub-config.moyai-join` on each PC and [request to join](docs/user/getting-started.md#チームで使う). A PC that only submits requests needs neither a local AI server nor an execution folder.
 
+## What else you can do
+
+- Use **Side Chat** to ask about the conversation without changing the main task.
+- Ask the agent to share the investigation with **subagents**.
+- Use **project instructions and Skills** to set project rules in `AGENTS.md` and document reusable procedures in `SKILL.md`.
+- Connect **external MCP tools** over HTTP for the agent to use.
+- Send PDFs and Word documents to **Docling** for conversion to Markdown or other formats.
+- Request a **[security review](docs/security-review.md)** by specifying what to check and what concerns you.
+
 ## Working with the agent
 
 - Split large jobs into parts you can check, such as investigating the cause and then testing a fix. That gives you a chance to adjust the plan. The agent’s final review does not guarantee a correct result. Check the diffs and test results.

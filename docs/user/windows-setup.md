@@ -232,10 +232,29 @@ Windowsの利用者データは `%LOCALAPPDATA%\midi-ai-labs\moyai-data` に集�
 
 Desktop 4.0.0のMSIは、形式検証の部品を用意した配布用PCで作ります。`.github/workflows/msi.yml` は手動実行専用で、Gitのタグを追加しても動きません。
 
-1. 配布するマージ済みコミットに未コミットの変更がないことを確かめ、`npm ci`、`npm run build:desktop-web`、`cargo build --locked --release --bins` を順に実行します。
-2. `scripts/stage-fre.ps1` の `-LeanRoot` にLean 4.36.0、`-Z3Root` にZ3 5.5.0の展開先、`-LhlRoot` にLHL（`1cd8c69c00f9`、親フォルダーに `lhl-source.json`）を指定し、`-Destination target/release/fre` にまとめます。承認済みのローカル資材を使い、出力先には未使用の場所を指定してください。実行時のダウンロードはありません。
-3. WiX v7と.NET SDKを使い、`dotnet build installer/moyAI.wixproj -c Release -t:Rebuild` で作り直します。別の場所に部品をまとめた場合は `-p:FreRoot=出力先` を指定します。
-4. `./scripts/test-msi-uninstall.ps1 -PackageFile <出力されたmoyAI.msiのパス>` で削除・更新の実行条件を確認します。配布名は `moyAI-4.0.0-x64.msi` です。SHA-256と元のコミット番号を記録します。
+公開用のMSIでは、**最初から利用者名を含まない絶対パスにCargoの `target` を置きます**。Rust側でホームフォルダーのパスを置き換えても、QuickJSのCコードにはビルド時のパスが残ることがあります。ビルド後に実行ファイルを移しても消えません。
+
+1. 配布するマージ済みコミットに未コミットの変更がないことを確かめ、リポジトリのルートで `npm ci`、`npm run build:desktop-web` を順に実行します。
+2. 同じPowerShellで、未使用の出力先を指定してビルドします。`$leanRoot`、`$z3Root`、`$lhlRoot` には、承認済みのLean 4.36.0、Z3 5.5.0、LHL（`1cd8c69c00f9`、親フォルダーに `lhl-source.json`）の展開先をそれぞれ絶対パスで設定しておきます。
+
+   ```powershell
+   $target = 'C:\build\moyai-4.0.0\target'
+   $bin = Join-Path $target 'release'
+   $fre = Join-Path $bin 'fre'
+   $remap = "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$HOME=~']"
+   cargo build --locked --release --bins --target-dir $target --config $remap
+   if ($LASTEXITCODE -ne 0) { throw 'ビルドに失敗しました' }
+   .\scripts\stage-fre.ps1 -LeanRoot $leanRoot -Z3Root $z3Root -LhlRoot $lhlRoot -Destination $fre
+   ```
+
+3. `$bin` の `moyai.exe`、`moyai-desktop.exe`、`moyai-runner.exe`、`moyai-sandbox.exe`、`moyai-cleanup-desktop.exe` の中を、UTF-8とUTF-16LEの両方で検索します。ビルドした利用者名やユーザープロファイルのフォルダー名が残っていたら、配布を止め、元のパスを見直して新しい出力先でビルドし直してください。
+4. WiX v7と.NET SDKを使い、検査した実行ファイルの場所を `DesktopBinDir`、形式検証の部品の場所を `FreRoot` に指定します。
+
+   ```powershell
+   dotnet build installer/moyAI.wixproj -c Release -t:Rebuild "-p:DesktopBinDir=$bin" "-p:FreRoot=$fre"
+   ```
+
+5. `./scripts/test-msi-uninstall.ps1 -PackageFile <出力されたmoyAI.msiのパス>` で削除・更新の実行条件を確認します。配布名は `moyAI-4.0.0-x64.msi` です。SHA-256と元のコミット番号を記録します。
 
 `msiexec /qn` による無人導入は、まだ確認していません。
 
@@ -248,7 +267,7 @@ Desktop 4.0.0のMSIは、形式検証の部品を用意した配布用PCで作�
   -NoProfile -ExecutionPolicy Bypass -File .\scripts\Setup-moyAI.ps1 -CheckOnly
 ```
 
-ZIPにも同じ形式検証の部品が必要です。上の手順で用意した `target/release/fre` を使います。別の出力先を使う場合は `-FreRoot 出力先` を渡します。
+ZIPにも同じ形式検証の部品が必要です。`scripts/package-release.ps1` は既定で `target/release/fre` を参照します。上のMSI用に用意した部品を使う場合は、次の配布コマンドに `-FreRoot $fre` を追加します。
 
 `scripts/package-release.ps1` は既定で閉域用の同梱ランタイムを要求します。配布許諾を確認した**展開済みx64固定版WebView2のディレクトリー**を `-WebView2FixedRuntimePath`、**app-local再配布用のx64 VC++ DLLディレクトリー**を `-VcRuntimePath` に指定します。VC++資材のDLLは直下の `vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll` の3本に限定します。別のDLLや不足があればpackage作成前に拒否し、余分なDLLを黙ってコピー・除外しません。システムにあるDLLを自動採取しません。必要な配布元のライセンス・通知類は資材ディレクトリーとともに保管・提供してください。
 
