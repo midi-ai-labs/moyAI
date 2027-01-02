@@ -16,7 +16,7 @@ use crate::tool::PermissionRequest;
 use crate::tui::state::{PromptReviewPhase, RunStatus, ToolStatusView, tool_action_label};
 
 const MOYAI_PRODUCT_NAME: &str = "moyAI";
-const MOYAI_DESKTOP_CODENAME: &str = "LYNX";
+const MOYAI_DESKTOP_CODENAME: &str = "FRE";
 const BUNDLED_LICENSE_TEXT: &str = include_str!("../../LICENSE");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2864,6 +2864,7 @@ mod tests {
 
         assert_eq!(about.product_name, "moyAI");
         assert_eq!(about.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(about.codename, "FRE");
         assert_eq!(about.license_identifier, env!("CARGO_PKG_LICENSE"));
         assert!(about.copyright_notice.starts_with("Copyright"));
         assert!(

@@ -110,7 +110,7 @@ export function createShellAboutScenario() {
     async prepare(args) {
       await prepareShellBaseline(args);
       const manifest = JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8"));
-      expected = { version: manifest.version, codename: "LYNX" };
+      expected = { version: manifest.version, codename: "FRE" };
     },
     requestGracefulExit,
     quiesce: quiesceShellBaseline,

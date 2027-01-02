@@ -4,14 +4,14 @@ import test from "node:test";
 import { aboutMetadataReady } from "../scenarios/shell_about.mjs";
 
 test("About requires visible exact metadata matching the Rust projection", () => {
-  const expected = { version: "3.0.0", codename: "LYNX" };
+  const expected = { version: "4.0.0", codename: "FRE" };
   const ready = {
     overlay: "about", dialog_count: 1, dialog_visible: true, aria_modal: "true",
     focus_inside_dialog: true, title: "moyAIについて", fatal_count: 0,
     about: { product_name: "moyAI", ...expected },
     rows: [
-      { label: "バージョン", value: "3.0.0", visible: true },
-      { label: "コードネーム", value: "LYNX", visible: true },
+      { label: "バージョン", value: "4.0.0", visible: true },
+      { label: "コードネーム", value: "FRE", visible: true },
     ],
   };
   assert.equal(aboutMetadataReady(ready, expected), true);
