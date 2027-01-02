@@ -18,7 +18,7 @@ function Update-MoyaiReleaseGuideLinks([string]$PackageRoot, [string]$DesktopSou
     if ($relative.StartsWith('docs/release/')) { continue }
     $content = Get-Content -LiteralPath $guide.FullName -Raw -Encoding UTF8
     if ($relative -in @('README.md', 'README.en.md', 'README.ja.md')) {
-      $content = $content.Replace('src="logo/', 'src="app/logo/')
+      $content = $content.Replace('src="logo/', 'src="app/logo/').Replace('srcset="logo/', 'srcset="app/logo/')
       $content = [regex]::Replace($content, '\]\(docs/release/[^)]+\.md\)', '](RELEASE_NOTES.md)')
     }
     if ($relative -eq 'RELEASE_NOTES.md') {

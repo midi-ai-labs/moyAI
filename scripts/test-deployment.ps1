@@ -155,7 +155,7 @@ Assert-Fails { Copy-MoyaiReleaseGuides $guideSource $missingSetupOutput $missing
 Assert-That (-not (Test-Path -LiteralPath $missingSetupOutput)) 'missing Hub setup guide fails before output is created'
 $guideHashesAfter = @(Get-ChildItem -LiteralPath $guideSource -Recurse -File | Get-FileHash | ForEach-Object { $_.Hash })
 Assert-That (($guideHashes -join ',') -ceq ($guideHashesAfter -join ',')) 'packaging preserves source guide contents and repository-relative links'
-Write-MoyaiUtf8 (Join-Path $package 'README.md') '<img src="logo/preview.png">
+Write-MoyaiUtf8 (Join-Path $package 'README.md') '<source srcset="logo/preview.png"> <img src="logo/preview.png">
 [Notes](docs/release/v1.0.md)
 [Security review](docs/security-review.md)
 [Source](src/)
@@ -192,7 +192,7 @@ $notes = Get-Content -LiteralPath (Join-Path $package 'RELEASE_NOTES.md') -Raw -
 $integration = Get-Content -LiteralPath (Join-Path $package 'docs/hub-integration.md') -Raw -Encoding UTF8
 $runnerGuide = Get-Content -LiteralPath (Join-Path $package 'docs/runner-local.md') -Raw -Encoding UTF8
 Assert-That ($readme.Contains("/blob/$hubSourceCommit/docs/testing-windows-sandbox.md)") -and $runnerGuide.Contains("/blob/$hubSourceCommit/docs/testing-windows-sandbox.md)")) 'native sandbox test instructions link to the packaged Desktop source identity from README and Runner guides'
-Assert-That ($readme.Contains('src="app/logo/preview.png"') -and $readme.Contains('](RELEASE_NOTES.md)') -and $notes.Contains('](docs/user/getting-started.md)')) 'README images, release-note entry and release-note links follow the package layout'
+Assert-That ($readme.Contains('srcset="app/logo/preview.png"') -and $readme.Contains(' src="app/logo/preview.png"') -and $readme.Contains('](RELEASE_NOTES.md)') -and $notes.Contains('](docs/user/getting-started.md)')) 'README images, release-note entry and release-note links follow the package layout'
 Assert-That ($englishReadme.Contains('src="app/logo/preview.png"') -and $englishReadme.Contains('](RELEASE_NOTES.md)') -and $englishReadme.Contains("/moyAI/tree/$hubSourceCommit/src/") -and $englishReadme.Contains('](README.md)')) 'English README uses the package image and release-note layout while retaining its Japanese README link'
 Assert-That ($readme.Contains('](docs/security-review.md)') -and $notes.Contains('](docs/security-review.md)') -and (Test-Path -LiteralPath (Join-Path $package 'docs/security-review.md') -PathType Leaf)) 'README and release notes link to the bundled security review guide'
 Assert-That ($readme.Contains("/moyAI/tree/$hubSourceCommit/src/") -and $readme.Contains("/moyAI/blob/$hubSourceCommit/tests/manual_ST/README.md") -and $integration.Contains("/moyAI/blob/$hubSourceCommit/docs/design/multi-device-session.md")) 'Desktop source, tests and design references use the packaged source commit'

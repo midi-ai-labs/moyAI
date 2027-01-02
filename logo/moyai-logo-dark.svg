@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="207 6 860 724" role="img" aria-label="moyAI">
+  <title>moyAI</title>
+  <g transform="translate(227 -211) scale(1.6016)">
+    <g fill="none" stroke-width="42" stroke-linecap="round">
+      <path stroke="#fafafa" d="M222 209c0-23-19-40-44-40H88c-37 0-66 29-66 66v48c0 37 29 66 66 66h90c25 0 44-17 44-40"/>
+      <path stroke="#fafafa" d="M290 209c0-23 19-40 44-40h90c37 0 66 29 66 66v48c0 37-29 66-66 66h-90c-25 0-44-17-44-40"/>
+    </g>
+    <path fill="#fafafa" d="M163 241h186v33H163z"/>
+    <circle fill="#fafafa" cx="163" cy="257" r="31"/>
+    <circle fill="#fafafa" cx="349" cy="257" r="31"/>
+  </g>
+  <g fill="none" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#fafafa" d="M256 627V507M256 555a48 48 0 0 1 96 0v72M352 555a48 48 0 0 1 96 0v72"/>
+    <circle stroke="#fafafa" cx="563" cy="567" r="59"/>
+    <path stroke="#fafafa" d="M676 507v62a54.500 54.500 0 0 0 109 0M785 507v130a54 54 0 0 1-54 54c-18 0-32-5-46-14"/>
+    <path stroke="#fafafa" d="M841 627l67-149 67 149M864 585h88M1030 478v149"/>
+  </g>
+</svg>

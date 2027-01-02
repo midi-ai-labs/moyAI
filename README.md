@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="logo/moyai_3d_logo.png" alt="moyAI logo" width="520">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logo/moyai-logo-dark.svg">
+    <img src="logo/moyai-logo-light.svg" alt="moyAI" width="300">
+  </picture>
 </p>
 
 <h1 align="center">moyAI</h1>
@@ -14,9 +17,14 @@
   <a href="#license">ライセンス</a>
 </p>
 
-<p align="center"><img src="logo/moyai-screenshot-sample.jpg" alt="moyAI Desktop screenshot" width="920"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logo/moyai-desktop-dark.png">
+    <img src="logo/moyai-desktop-light.png" alt="moyAI Desktopの画面" width="920">
+  </picture>
+</p>
 
-<p align="center">Desktop 3.2.1 LYNX：作業の結果と、右ペインのファイルタブで開いた変更差分</p>
+<p align="center">Desktop 4.0.0：作業の結果と、右ペインのファイルタブで開いた変更差分</p>
 
 ## moyAI（もやい）とは
 
