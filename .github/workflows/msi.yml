@@ -78,6 +78,7 @@ jobs:
           dotnet build installer/moyAI.wixproj -c Release "-p:BaseOutputPath=$out\"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $msi = Get-ChildItem -LiteralPath $out -Recurse -Filter moyAI.msi | Select-Object -First 1
+          ./scripts/test-msi-uninstall.ps1 -PackageFile $msi.FullName
           $version = (Select-String -LiteralPath Cargo.toml -Pattern '^version = "([0-9.]+)"').Matches[0].Groups[1].Value
           $name = "moyAI-$version-x64.msi"
           $dist = Join-Path $env:RUNNER_TEMP 'desktop-dist'

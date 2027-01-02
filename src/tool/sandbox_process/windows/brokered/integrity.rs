@@ -546,8 +546,8 @@ fn restore(
             .map_err(database_error)?;
         for row in rows {
             let (sid, ws, path, snapshot) = row.map_err(database_error)?;
-            let root: SandboxPathSnapshot =
-                serde_json::from_str(&snapshot).map_err(|e| refused(e.to_string()))?;
+            let root: SandboxPathSnapshot = serde_json::from_str(&snapshot)
+                .map_err(|e| refused(format!("invalid sandbox registration at {path}: {e}")))?;
             if owner.is_none_or(|o| o == (sid.as_str(), ws.as_str())) && !keep.contains(&path) {
                 pending.push((sid, ws, path, root));
             } else {
@@ -568,6 +568,7 @@ fn restore(
     let empty = descriptor("S:")?;
     let mut missed = Vec::new();
     for (sid, ws, path, root) in pending {
+        let before = missed.len();
         let mut remove = || -> Result<()> {
             if !is_fixed_local_windows_path(&root.canonical) || key(&root.canonical) != path {
                 return Err(refused("invalid stored sandbox registration"));
@@ -643,13 +644,18 @@ fn restore(
             // Failure to visit a subtree must not strand the other registrations.
             missed.push(root.canonical.clone());
         }
+        // A retry needs the original root identity and the exceptions for labels
+        // that already existed when the workspace was registered.
+        if missed.len() != before {
+            continue;
+        }
         db.execute(
             "DELETE FROM registered WHERE sid=?1 AND workspace=?2 AND root=?3",
             params![sid, ws, path],
         )
         .map_err(database_error)?;
     }
-    if remaining.is_empty() {
+    if remaining.is_empty() && missed.is_empty() {
         db.execute("DELETE FROM preexisting_low", [])
             .map_err(database_error)?;
     }
@@ -665,16 +671,16 @@ pub(crate) fn release(owner: Option<(&str, &Utf8Path)>) -> Result<Vec<Utf8PathBu
     let Some(db) = database(false)? else {
         return Ok(Vec::new());
     };
-    let workspace = owner.map(|(_, path)| key(path)).unwrap_or_default();
-    let missed = restore(
-        &db,
-        owner.map(|(sid, _)| (sid, workspace.as_str())),
-        &[],
-        &CancellationToken::new(),
-    )?;
-    drop(db);
-    if owner.is_none() {
-        let dir = data_directory()?;
+    let Some((sid, path)) = owner else {
+        return restore_all(db, &data_directory()?);
+    };
+    restore(&db, Some((sid, &key(path))), &[], &CancellationToken::new())
+}
+
+fn restore_all(db: Connection, dir: &std::path::Path) -> Result<Vec<Utf8PathBuf>> {
+    let missed = restore(&db, None, &[], &CancellationToken::new())?;
+    if missed.is_empty() {
+        db.close().map_err(|(_, e)| database_error(e))?;
         std::fs::remove_file(dir.join("roots.sqlite")).map_err(|e| refused(e.to_string()))?;
         std::fs::remove_dir(dir).map_err(|e| refused(e.to_string()))?;
     }
@@ -696,8 +702,7 @@ mod tests {
         ace(&mut read_label(pin.raw()).unwrap()).unwrap()
     }
 
-    fn registered(root: &SandboxPathSnapshot) -> Connection {
-        let db = Connection::open_in_memory().unwrap();
+    fn registered(db: Connection, root: &SandboxPathSnapshot) -> Connection {
         db.execute_batch(
             "CREATE TABLE registered(sid TEXT, workspace TEXT, root TEXT, snapshot TEXT);
                           CREATE TABLE preexisting_low(identity BLOB PRIMARY KEY) WITHOUT ROWID;",
@@ -720,8 +725,12 @@ mod tests {
             .find(|r| r.requested == workspace)
             .unwrap();
         let cap = LocalSid::from_string(&capability_sid_for_root(root)).unwrap();
-        let db = registered(root);
-        let cancel = CancellationToken::new();
+        let register = workspace.parent().unwrap().join("labels");
+        std::fs::create_dir(&register).unwrap();
+        let file = register.join("roots.sqlite");
+        let db = registered(Connection::open(&file).unwrap(), root);
+        db.execute("INSERT INTO preexisting_low VALUES(zeroblob(20))", [])
+            .unwrap();
         let outside = workspace.parent().unwrap().join("outside");
         std::fs::write(&outside, b"outside").unwrap();
         let explicit = workspace.join(".agents");
@@ -775,7 +784,7 @@ mod tests {
             0
         );
         let inaccessible = open_walk_object(&locked, READ_CONTROL | FILE_READ_ATTRIBUTES).is_err();
-        let result = restore(&db, None, &[], &cancel);
+        let result = restore_all(db, register.as_std_path());
         assert_ne!(
             unsafe {
                 SetKernelObjectSecurity(
@@ -787,8 +796,27 @@ mod tests {
             0
         );
         assert!(inaccessible);
-        assert_eq!(result.unwrap(), vec![locked]);
+        assert_eq!(result.unwrap(), vec![locked.clone()]);
+        let db = Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .unwrap();
+        assert_eq!(
+            db.query_row("SELECT root FROM registered", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            key(&workspace)
+        );
+        assert!(
+            db.query_row("SELECT EXISTS(SELECT 1 FROM preexisting_low)", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+        );
+        assert!(low(&label(&locked).unwrap()));
         assert!(label(&sibling).is_none() && label(&leaf).is_none());
+        assert!(restore_all(db, register.as_std_path()).unwrap().is_empty());
+        assert!(!register.exists());
+        assert!(label(&locked).is_none());
         assert_eq!(
             [label(&outside).unwrap(), label(&explicit).unwrap()],
             before
@@ -806,7 +834,7 @@ mod tests {
                 .find(|r| r.requested == workspace)
                 .unwrap();
             let cap = LocalSid::from_string(&capability_sid_for_root(root)).unwrap();
-            let db = registered(root);
+            let db = registered(Connection::open_in_memory().unwrap(), root);
             let cache = workspace.join("cache");
             std::fs::create_dir(&cache).unwrap();
             let prior = cache.join(".codex");
